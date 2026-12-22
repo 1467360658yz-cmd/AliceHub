@@ -314,6 +314,7 @@ export function buildInitialEnv(engine, {
   initialMixer = null,
   initialUpscaler = null,
   initialUiScale = null,
+  initialFontAdj = null,
 } = {}) {
   const env = { HOME: '/save' };
   const resolvedGothic = customFontPath || gothicFontPath || cjkFontPath || null;
@@ -353,11 +354,35 @@ export function buildInitialEnv(engine, {
     env.ALICEHUB_UPSCALER_GAMMA = String(Math.round(initialUpscaler.gamma ?? 100));
     env.ALICEHUB_UPSCALER_MIN_SCALE = '100';
   }
-  if (engine === ENGINES.XSYSTEM35 && initialUiScale) {
-    const fPct = Math.max(80, Math.min(160, Math.round(initialUiScale.fontPct ?? 100)));
+  if (engine === ENGINES.XSYSTEM35 && (initialUiScale || initialFontAdj)) {
+    const fPct = Math.max(75, Math.min(160, Math.round(initialFontAdj?.fontPct ?? initialUiScale?.fontPct ?? 100)));
     if (fPct !== 100) {
       env.XSYS35_FONT_SCALE = String(fPct);
     }
+    if (initialFontAdj) {
+      const ls = Math.max(50, Math.min(200, Math.round(initialFontAdj.letterSpacingPct ?? 100)));
+      const lh = Math.max(50, Math.min(200, Math.round(initialFontAdj.lineSpacingPct ?? 100)));
+      if (ls !== 100) env.XSYS35_LETTER_SPACING = String(ls);
+      if (lh !== 100) env.XSYS35_LINE_SPACING = String(lh);
+      if (initialFontAdj.overflowGuard === false) env.XSYS35_OVERFLOW_GUARD = '0';
+    }
+  }
+  if (engine === ENGINES.XSYSTEM4 && initialFontAdj) {
+    const fPct = Math.max(75, Math.min(160, Math.round(initialFontAdj.fontPct ?? 100)));
+    const ls = Math.max(50, Math.min(200, Math.round(initialFontAdj.letterSpacingPct ?? 100)));
+    const lh = Math.max(50, Math.min(200, Math.round(initialFontAdj.lineSpacingPct ?? 100)));
+    if (fPct !== 100) env.XSYS4_FONT_SCALE = String(fPct);
+    if (ls !== 100) env.XSYS4_LETTER_SPACING = String(ls);
+    if (lh !== 100) env.XSYS4_LINE_SPACING = String(lh);
+    if (initialFontAdj.overflowGuard === false) env.XSYS4_OVERFLOW_GUARD = '0';
+  } else if (engine === ENGINES.XSYSTEM35 && initialFontAdj) {
+    const fPct = Math.max(75, Math.min(160, Math.round(initialFontAdj.fontPct ?? 100)));
+    const ls = Math.max(50, Math.min(200, Math.round(initialFontAdj.letterSpacingPct ?? 100)));
+    const lh = Math.max(50, Math.min(200, Math.round(initialFontAdj.lineSpacingPct ?? 100)));
+    if (fPct !== 100) env.XSYS35_FONT_SCALE = String(fPct);
+    if (ls !== 100) env.XSYS35_LETTER_SPACING = String(ls);
+    if (lh !== 100) env.XSYS35_LINE_SPACING = String(lh);
+    if (initialFontAdj.overflowGuard === false) env.XSYS35_OVERFLOW_GUARD = '0';
   }
   return env;
 }
@@ -436,6 +461,7 @@ export async function launchGameRuntime({
   let userMasterMuted = Boolean(initialMixer && ((initialMixer.muteMask | 0) & 1) !== 0);
   const initialUpscaler = launchOptions.upscaler || null;
   const initialUiScale = launchOptions.uiScale || null;
+  const initialFontAdj = launchOptions.fontAdj || null;
   const initialDisplaySize = launchOptions.initialDisplaySize || null;
 
   const checkAborted = () => {
@@ -662,6 +688,7 @@ export async function launchGameRuntime({
         initialMixer,
         initialUpscaler,
         initialUiScale,
+        initialFontAdj,
       });
       Object.assign(mod.ENV, initialEnv);
     };
@@ -1208,8 +1235,8 @@ export async function launchGameRuntime({
   }
 
   function setUiScale(fontPct, scrollbarPct = 100) {
-    const f = Math.max(80, Math.min(160, Math.round(fontPct ?? 100)));
-    const s = Math.max(80, Math.min(180, Math.round(scrollbarPct ?? 100)));
+    const f = Math.max(75, Math.min(160, Math.round(fontPct ?? 100)));
+    const s = Math.max(75, Math.min(300, Math.round(scrollbarPct ?? 100)));
     if (!wasmModule || stopped) return { fontPct: f, scrollbarPct: s };
     if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule._alicehub_xsystem4_set_ui_scale === 'function') {
       wasmModule._alicehub_xsystem4_set_ui_scale(f, s);
@@ -1217,6 +1244,42 @@ export async function launchGameRuntime({
       wasmModule._xsystem35_set_font_scale(f);
     }
     return { fontPct: f, scrollbarPct: s };
+  }
+
+  function setFontAdjustments({ letterSpacingPct = 100, lineSpacingPct = 100, overflowGuard = true } = {}) {
+    const ls = Math.max(50, Math.min(200, Math.round(letterSpacingPct ?? 100)));
+    const lh = Math.max(50, Math.min(200, Math.round(lineSpacingPct ?? 100)));
+    const og = overflowGuard ? 1 : 0;
+    if (!wasmModule || stopped) return { letterSpacingPct: ls, lineSpacingPct: lh, overflowGuard: Boolean(og) };
+    if (game.engine === ENGINES.XSYSTEM4) {
+      if (typeof wasmModule._alicehub_xsystem4_set_letter_spacing === 'function') wasmModule._alicehub_xsystem4_set_letter_spacing(ls);
+      if (typeof wasmModule._alicehub_xsystem4_set_line_spacing === 'function') wasmModule._alicehub_xsystem4_set_line_spacing(lh);
+      if (typeof wasmModule._alicehub_xsystem4_set_overflow_guard === 'function') wasmModule._alicehub_xsystem4_set_overflow_guard(og);
+    } else if (game.engine === ENGINES.XSYSTEM35) {
+      if (typeof wasmModule._xsystem35_set_letter_spacing === 'function') wasmModule._xsystem35_set_letter_spacing(ls);
+      if (typeof wasmModule._xsystem35_set_line_spacing === 'function') wasmModule._xsystem35_set_line_spacing(lh);
+      if (typeof wasmModule._xsystem35_set_overflow_guard === 'function') wasmModule._xsystem35_set_overflow_guard(og);
+    }
+    return { letterSpacingPct: ls, lineSpacingPct: lh, overflowGuard: Boolean(og) };
+  }
+
+  function getFontAdjustments() {
+    if (!wasmModule || stopped) return { letterSpacingPct: 100, lineSpacingPct: 100, overflowGuard: true };
+    if (game.engine === ENGINES.XSYSTEM4) {
+      return {
+        letterSpacingPct: typeof wasmModule._alicehub_xsystem4_get_letter_spacing === 'function' ? wasmModule._alicehub_xsystem4_get_letter_spacing() : 100,
+        lineSpacingPct: typeof wasmModule._alicehub_xsystem4_get_line_spacing === 'function' ? wasmModule._alicehub_xsystem4_get_line_spacing() : 100,
+        overflowGuard: typeof wasmModule._alicehub_xsystem4_get_overflow_guard === 'function' ? Boolean(wasmModule._alicehub_xsystem4_get_overflow_guard()) : true,
+      };
+    }
+    if (game.engine === ENGINES.XSYSTEM35) {
+      return {
+        letterSpacingPct: typeof wasmModule._xsystem35_get_letter_spacing === 'function' ? wasmModule._xsystem35_get_letter_spacing() : 100,
+        lineSpacingPct: typeof wasmModule._xsystem35_get_line_spacing === 'function' ? wasmModule._xsystem35_get_line_spacing() : 100,
+        overflowGuard: typeof wasmModule._xsystem35_get_overflow_guard === 'function' ? Boolean(wasmModule._xsystem35_get_overflow_guard()) : true,
+      };
+    }
+    return { letterSpacingPct: 100, lineSpacingPct: 100, overflowGuard: true };
   }
 
   function getUiScale() {
@@ -1357,6 +1420,9 @@ export async function launchGameRuntime({
     if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule._alicehub_xsystem4_modifier_current_game === 'function') {
       return readBorrowedWasmString(wasmModule, wasmModule._alicehub_xsystem4_modifier_current_game());
     }
+    if (game.engine === ENGINES.XSYSTEM35 && typeof wasmModule._xsystem35_modifier_current_game === 'function') {
+      return readBorrowedWasmString(wasmModule, wasmModule._xsystem35_modifier_current_game());
+    }
     if (game.engine === ENGINES.SYSTEM3 && typeof wasmModule._system3_mod_current_game === 'function') {
       return readBorrowedWasmString(wasmModule, wasmModule._system3_mod_current_game());
     }
@@ -1368,6 +1434,9 @@ export async function launchGameRuntime({
     if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule._alicehub_xsystem4_modifier_get_state_json === 'function') {
       return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._alicehub_xsystem4_modifier_get_state_json()));
     }
+    if (game.engine === ENGINES.XSYSTEM35 && typeof wasmModule._xsystem35_modifier_live_state_json === 'function') {
+      return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._xsystem35_modifier_live_state_json()));
+    }
     if (game.engine === ENGINES.SYSTEM3 && typeof wasmModule._system3_mod_get_live_state_json === 'function') {
       return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._system3_mod_get_live_state_json()));
     }
@@ -1376,6 +1445,11 @@ export async function launchGameRuntime({
 
   function getModifierLocks(gameId) {
     if (!wasmModule || stopped || !gameId) return 0;
+    if (game.engine === ENGINES.XSYSTEM35) {
+      return typeof wasmModule._xsystem35_modifier_get_locks === 'function'
+        ? (wasmModule._xsystem35_modifier_get_locks() | 0)
+        : 0;
+    }
     const fn =
       game.engine === ENGINES.XSYSTEM4
         ? wasmModule._alicehub_xsystem4_modifier_get_lock_mask
@@ -1394,6 +1468,11 @@ export async function launchGameRuntime({
 
   function setModifierLocks(gameId, mask) {
     if (!wasmModule || stopped || !gameId) return false;
+    if (game.engine === ENGINES.XSYSTEM35) {
+      if (typeof wasmModule._xsystem35_modifier_set_locks !== 'function') return false;
+      wasmModule._xsystem35_modifier_set_locks(mask | 0);
+      return true;
+    }
     const fn =
       game.engine === ENGINES.XSYSTEM4
         ? wasmModule._alicehub_xsystem4_modifier_set_lock_mask
@@ -1416,9 +1495,11 @@ export async function launchGameRuntime({
     const fn =
       game.engine === ENGINES.XSYSTEM4
         ? wasmModule._alicehub_xsystem4_modifier_apply_action
-        : game.engine === ENGINES.SYSTEM3
-          ? wasmModule._system3_mod_apply_action
-          : null;
+        : game.engine === ENGINES.XSYSTEM35
+          ? wasmModule._xsystem35_modifier_apply_action
+          : game.engine === ENGINES.SYSTEM3
+            ? wasmModule._system3_mod_apply_action
+            : null;
     if (typeof fn !== 'function') return false;
     const ptr = writeStringToWasm(wasmModule, String(payload));
     if (!ptr) return false;
@@ -1427,6 +1508,159 @@ export async function launchGameRuntime({
       return true;
     } finally {
       if (typeof wasmModule._free === 'function') wasmModule._free(ptr);
+    }
+  }
+
+  // The three WASM poll functions take an int64_t cursor local to this engine instance.
+  let captureSeq = 0n;
+  const capturedLines = [];
+
+  function setAiTranslateEnabled(enabled, captureEnabled = enabled) {
+    if (!captureEnabled) capturedLines.length = 0;
+    if (!wasmModule || stopped) return false;
+    const en = enabled ? 1 : 0;
+    const cap = captureEnabled ? 1 : 0;
+    if (game.engine === ENGINES.XSYSTEM4) {
+      if (typeof wasmModule._alicehub_xsystem4_wasm_set_ai_enabled === 'function') wasmModule._alicehub_xsystem4_wasm_set_ai_enabled(en, 0);
+      if (typeof wasmModule._alicehub_xsystem4_wasm_set_text_capture === 'function') wasmModule._alicehub_xsystem4_wasm_set_text_capture(cap);
+      return true;
+    }
+    if (game.engine === ENGINES.XSYSTEM35) {
+      if (typeof wasmModule._xsystem35_set_ai_enabled === 'function') wasmModule._xsystem35_set_ai_enabled(en, 0);
+      if (typeof wasmModule._xsystem35_set_text_capture_enabled === 'function') wasmModule._xsystem35_set_text_capture_enabled(cap);
+      return true;
+    }
+    if (game.engine === ENGINES.SYSTEM3) {
+      if (typeof wasmModule._alicehub_s3_set_ai_enabled === 'function') wasmModule._alicehub_s3_set_ai_enabled(en, 0);
+      if (typeof wasmModule._alicehub_s3_set_text_capture_enabled === 'function') wasmModule._alicehub_s3_set_text_capture_enabled(cap);
+      return true;
+    }
+    return false;
+  }
+
+  function pollCapturedText() {
+    if (!wasmModule || stopped) return null;
+    if (capturedLines.length) return capturedLines.shift();
+    let fn = null;
+    if (game.engine === ENGINES.XSYSTEM4) fn = wasmModule._alicehub_xsystem4_wasm_poll_captured_text;
+    else if (game.engine === ENGINES.XSYSTEM35) fn = wasmModule._xsystem35_poll_captured_text;
+    else if (game.engine === ENGINES.SYSTEM3) fn = wasmModule._alicehub_s3_poll_captured_text;
+    if (typeof fn !== 'function') return null;
+    const batch = readOwnedWasmString(wasmModule, fn(captureSeq));
+    if (!batch) return null;
+    const header = /^(\d+)\n/.exec(batch);
+    if (!header) return null;
+    const latest = BigInt(header[1]);
+    if (latest <= captureSeq) return null;
+    captureSeq = latest;
+
+    // Preserve whitespace and embedded newlines in the engine's exact cache key.
+    for (const record of batch.slice(header[0].length).split('\x1e')) {
+      if (!/^[LFP]\t/.test(record)) continue;
+      const text = record.slice(2);
+      if (text.trim()) capturedLines.push({ kind: record[0], text });
+    }
+    return capturedLines.shift() ?? null;
+  }
+
+  function submitAiTranslation(sourceText, translatedText) {
+    if (!wasmModule || stopped || !sourceText || !translatedText) return false;
+    let fn = null;
+    if (game.engine === ENGINES.XSYSTEM4) fn = wasmModule._alicehub_xsystem4_wasm_submit_ai_translation;
+    else if (game.engine === ENGINES.XSYSTEM35) fn = wasmModule._xsystem35_submit_ai_translation;
+    else if (game.engine === ENGINES.SYSTEM3) fn = wasmModule._alicehub_s3_submit_ai_translation;
+    if (typeof fn !== 'function') return false;
+    const pSrc = writeStringToWasm(wasmModule, String(sourceText));
+    const pDst = writeStringToWasm(wasmModule, String(translatedText));
+    if (!pSrc || !pDst) {
+      if (pSrc && typeof wasmModule._free === 'function') wasmModule._free(pSrc);
+      if (pDst && typeof wasmModule._free === 'function') wasmModule._free(pDst);
+      return false;
+    }
+    try {
+      fn(pSrc, pDst);
+      return true;
+    } finally {
+      if (typeof wasmModule._free === 'function') {
+        wasmModule._free(pSrc);
+        wasmModule._free(pDst);
+      }
+    }
+  }
+
+  function listLiveSaveFiles() {
+    if (!FS || stopped) return [];
+    const root = `/save/${game.saveKey}`;
+    const out = [];
+    const walk = (dir, prefix) => {
+      let names = [];
+      try { names = FS.readdir(dir); } catch { return; }
+      for (const name of names) {
+        if (name === '.' || name === '..' || name.startsWith('.')) continue;
+        const full = `${dir}/${name}`;
+        const rel = prefix ? `${prefix}/${name}` : name;
+        try {
+          const st = FS.stat(full);
+          if (FS.isDir(st.mode)) walk(full, rel);
+          else out.push({ name, relPath: rel, fullPath: full, size: st.size || 0 });
+        } catch {
+          // ignore
+        }
+      }
+    };
+    walk(root, '');
+    return out;
+  }
+
+  function readLocalSaveSummary(fsPath) {
+    if (!wasmModule || stopped || game.engine !== ENGINES.XSYSTEM4) return null;
+    if (typeof wasmModule._alicehub_xsystem4_read_local_save_summary !== 'function') return null;
+    const ptr = writeStringToWasm(wasmModule, String(fsPath || ''));
+    if (!ptr) return null;
+    try {
+      return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._alicehub_xsystem4_read_local_save_summary(ptr)));
+    } finally {
+      if (typeof wasmModule._free === 'function') wasmModule._free(ptr);
+    }
+  }
+
+  async function writeLocalSaveMod(fsPath, modObj) {
+    if (!wasmModule || stopped || game.engine !== ENGINES.XSYSTEM4) return false;
+    if (typeof wasmModule._alicehub_xsystem4_write_local_save_mod !== 'function') return false;
+    const pPath = writeStringToWasm(wasmModule, String(fsPath || ''));
+    const pMod = writeStringToWasm(wasmModule, JSON.stringify(modObj || {}));
+    if (!pPath || !pMod) return false;
+    try {
+      const ok = Boolean(wasmModule._alicehub_xsystem4_write_local_save_mod(pPath, pMod));
+      if (ok) await syncSaves();
+      return ok;
+    } finally {
+      if (typeof wasmModule._free === 'function') {
+        wasmModule._free(pPath);
+        wasmModule._free(pMod);
+      }
+    }
+  }
+
+  function exportPcSaveFile(fsPath) {
+    if (!wasmModule || !FS || stopped || game.engine !== ENGINES.XSYSTEM4) return null;
+    if (typeof wasmModule._alicehub_xsystem4_export_pc_save_file !== 'function') return null;
+    const tmpDst = '/tmp/alicehub_pc_save.asd';
+    const pSrc = writeStringToWasm(wasmModule, String(fsPath || ''));
+    const pDst = writeStringToWasm(wasmModule, tmpDst);
+    if (!pSrc || !pDst) return null;
+    try {
+      try { FS.unlink(tmpDst); } catch {}
+      const ok = Boolean(wasmModule._alicehub_xsystem4_export_pc_save_file(pSrc, pDst));
+      if (!ok) return null;
+      const bytes = FS.readFile(tmpDst);
+      try { FS.unlink(tmpDst); } catch {}
+      return bytes ? new Uint8Array(bytes) : null;
+    } finally {
+      if (typeof wasmModule._free === 'function') {
+        wasmModule._free(pSrc);
+        wasmModule._free(pDst);
+      }
     }
   }
 
@@ -1523,6 +1757,15 @@ export async function launchGameRuntime({
     getAudioMixer,
     setUiScale,
     getUiScale,
+    setFontAdjustments,
+    getFontAdjustments,
+    setAiTranslateEnabled,
+    pollCapturedText,
+    submitAiTranslation,
+    listLiveSaveFiles,
+    readLocalSaveSummary,
+    writeLocalSaveMod,
+    exportPcSaveFile,
     setUpscaler,
     supportsUpscaler: () =>
       game.engine === ENGINES.XSYSTEM4 && typeof wasmModule?._alicehub_xsystem4_set_upscaler_json === 'function',

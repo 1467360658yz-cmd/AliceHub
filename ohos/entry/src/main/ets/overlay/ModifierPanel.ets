@@ -9,6 +9,13 @@ import {
   ThemePalette,
   withAlphaHex
 } from '../model/Theme';
+import {
+  CatalogCharGroupSpec,
+  CatalogFieldSpec,
+  CatalogGameEntry,
+  findCatalogGame,
+  normalizeModifierGameId
+} from './ModifierCatalog';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubModifier';
@@ -313,6 +320,18 @@ function parseStrictInt(raw: string): number | null {
   return parsed;
 }
 
+class LiveCharEntry {
+  targetId: number;
+  displayName: string;
+  values: Record<string, number>;
+
+  constructor(targetId: number, displayName: string, values: Record<string, number>) {
+    this.targetId = targetId;
+    this.displayName = displayName;
+    this.values = values;
+  }
+}
+
 function defaultLocksForGame(gameId: string): ModifierLockItem[] {
   const id: string = gameId.trim().toLowerCase();
   if (id === 'rance10') {
@@ -463,6 +482,14 @@ function defaultLocksForGame(gameId: string): ModifierLockItem[] {
       new ModifierLockItem(1 << 2, '无限资金', false)
     ];
   }
+  const cat: CatalogGameEntry | null = findCatalogGame(id);
+  if (cat !== null && cat.locks.length > 0) {
+    const out: ModifierLockItem[] = [];
+    for (let i = 0; i < cat.locks.length; i++) {
+      out.push(new ModifierLockItem(cat.locks[i].bit, cat.locks[i].label, false));
+    }
+    return out;
+  }
   return [];
 }
 
@@ -531,7 +558,10 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
     return [
       new ModifierActionItem('r02_heal', '全员回满状态', '{"r02HealAll":true}'),
       new ModifierActionItem('r02_gold', '金钱 +10 万', '{"r02AddGold":100000}'),
-      new ModifierActionItem('r02_items', '补给道具补满', '{"r02SupplyItems":true}', true)
+      new ModifierActionItem('r02_items', '补给道具补满', '{"r02SupplyItems":true}', true),
+      new ModifierActionItem('r02_enc_clear', '清空遇敌计数', '{"r02EncountClear":true}'),
+      new ModifierActionItem('r02_enc_trig', '下一步强制遇敌', '{"r02EncountTrigger":true}'),
+      new ModifierActionItem('r02_gallery', '解锁全 CG 与通关标记', '{"r02UnlockGallery":true}', true)
     ];
   }
   if (id === 'rance03') {
@@ -583,6 +613,19 @@ function defaultActionsForGame(gameId: string): ModifierActionItem[] {
       new ModifierActionItem('gk_items_max', '持有道具补满 99', 'gk_items_max'),
       new ModifierActionItem('gk_stats_boost', '我方属性大幅强化', 'gk_stats_boost', true)
     ];
+  }
+  const cat: CatalogGameEntry | null = findCatalogGame(id);
+  if (cat !== null && cat.actions.length > 0) {
+    const out: ModifierActionItem[] = [];
+    for (let i = 0; i < cat.actions.length; i++) {
+      out.push(new ModifierActionItem(
+        cat.actions[i].actionId,
+        cat.actions[i].label,
+        cat.actions[i].payload,
+        cat.actions[i].highRisk
+      ));
+    }
+    return out;
   }
   return [];
 }
@@ -670,6 +713,15 @@ function numericFormForGame(gameId: string): NumericFormSpec | null {
       new NumericFieldSpec('r09SeimaPoint', 'seimaPoint', '圣魔点数 SeimaPt', '0~99999', 0, 99999, 0),
       new NumericFieldSpec('r09SeimaStone', 'seimaStone', '圣魔石 SeimaStone', '0~9999', 0, 9999, 0)
     ]);
+  }
+  const cat: CatalogGameEntry | null = findCatalogGame(id);
+  if (cat !== null && cat.resources.length > 0) {
+    const flds: NumericFieldSpec[] = [];
+    for (let i = 0; i < cat.resources.length; i++) {
+      const cf: CatalogFieldSpec = cat.resources[i];
+      flds.push(new NumericFieldSpec(cf.actionKey, cf.stateKey, cf.label, cf.rangeHint, cf.minVal, cf.maxVal, cf.defaultVal));
+    }
+    return new NumericFormSpec('数值与资源', flds);
   }
   return null;
 }
@@ -789,6 +841,12 @@ export struct ModifierPanel {
   @State pendingHighRiskPayload: string = '';
   @State rawStatePreview: string = '';
   @State customActionInput: string = '';
+  @State cheatCodeInput: string = '';
+  @State charGroups: CatalogCharGroupSpec[] = [];
+  @State activeCharGroupIdx: number = 0;
+  @State charEntries: LiveCharEntry[] = [];
+  @State selectedCharTargetId: number = -1;
+  @State charFormRevision: number = 0;
   @State showAdvanced: boolean = false;
   @State lastActionResult: string = '';
 
@@ -799,6 +857,9 @@ export struct ModifierPanel {
   private liveValues: Map<string, number> = new Map<string, number>();
   private draftValues: Map<string, string> = new Map<string, string>();
   private editedFields: Set<string> = new Set<string>();
+  private charDraftValues: Map<string, string> = new Map<string, string>();
+  private charEditedFields: Set<string> = new Set<string>();
+  private lastParsedStateRec: Record<string, Object> | null = null;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -1155,7 +1216,218 @@ export struct ModifierPanel {
     }
 
     this.syncNumericFormFromState(resolvedGame, parsedStateRec);
+    this.syncCharEditorFromState(resolvedGame, parsedStateRec);
     this.syncSrItemsFromState(parsedStateRec);
+  }
+
+  private isRance10Game(): boolean {
+    return normalizeModifierGameId(this.resolveTargetGameId()) === 'rance10';
+  }
+
+  private isRance02Game(): boolean {
+    return normalizeModifierGameId(this.resolveTargetGameId()) === 'rance02';
+  }
+
+  private applyRance10CheatCode(): void {
+    const code: string = this.cheatCodeInput.trim();
+    if (code.length === 0) {
+      this.showToast('请输入兰斯 10 作弊码');
+      return;
+    }
+    const payload: Record<string, string> = {};
+    payload['cheatCode'] = code;
+    this.runAction(JSON.stringify(payload), '作弊码: ' + code);
+  }
+
+  private applyRance02EncounterPreset(rate: number): void {
+    const payload: Record<string, number> = {};
+    payload['r02EncountRate'] = rate;
+    this.liveValues.set('r02EncountRate', rate);
+    this.draftValues.set('r02EncountRate', rate.toString());
+    this.editedFields.delete('r02EncountRate');
+    this.numericFormRevision += 1;
+    this.runAction(JSON.stringify(payload), `遇敌率设为 ${rate}%`);
+  }
+
+  private activeCharGroup(): CatalogCharGroupSpec | null {
+    if (this.charGroups.length === 0) {
+      return null;
+    }
+    const idx: number = Math.max(0, Math.min(this.charGroups.length - 1, this.activeCharGroupIdx));
+    return this.charGroups[idx];
+  }
+
+  private selectCharGroup(idx: number): void {
+    if (idx < 0 || idx >= this.charGroups.length || idx === this.activeCharGroupIdx) {
+      return;
+    }
+    this.activeCharGroupIdx = idx;
+    this.selectedCharTargetId = -1;
+    this.charDraftValues.clear();
+    this.charEditedFields.clear();
+    this.rebuildCharEntriesForActiveGroup(this.lastParsedStateRec);
+  }
+
+  private selectCharEntry(entry: LiveCharEntry): void {
+    this.selectedCharTargetId = entry.targetId;
+    this.charDraftValues.clear();
+    this.charEditedFields.clear();
+    const grp: CatalogCharGroupSpec | null = this.activeCharGroup();
+    if (grp !== null) {
+      for (let i = 0; i < grp.fields.length; i++) {
+        const f: CatalogFieldSpec = grp.fields[i];
+        const v: number | undefined = entry.values[f.stateKey];
+        this.charDraftValues.set(f.actionKey, (v !== undefined ? v : f.defaultVal).toString());
+      }
+    }
+    this.charFormRevision += 1;
+  }
+
+  private syncCharEditorFromState(gameId: string, stateRec: Record<string, Object> | null): void {
+    this.lastParsedStateRec = stateRec;
+    const cat: CatalogGameEntry | null = findCatalogGame(gameId);
+    const groups: CatalogCharGroupSpec[] = cat !== null ? cat.charGroups : [];
+    const changedGroupCount: boolean = groups.length !== this.charGroups.length ||
+      (groups.length > 0 && this.charGroups.length > 0 && groups[0].actionKey !== this.charGroups[0].actionKey);
+    if (changedGroupCount) {
+      this.charGroups = groups;
+      this.activeCharGroupIdx = 0;
+      this.selectedCharTargetId = -1;
+      this.charDraftValues.clear();
+      this.charEditedFields.clear();
+    }
+    this.rebuildCharEntriesForActiveGroup(stateRec);
+  }
+
+  private rebuildCharEntriesForActiveGroup(stateRec: Record<string, Object> | null): void {
+    const grp: CatalogCharGroupSpec | null = this.activeCharGroup();
+    if (grp === null || stateRec === null) {
+      this.charEntries = [];
+      return;
+    }
+    const rawArr: Object | undefined = stateRec[grp.stateArrayKey];
+    if (rawArr === undefined || !Array.isArray(rawArr)) {
+      this.charEntries = [];
+      return;
+    }
+    const items: Object[] = rawArr as Object[];
+    const parsed: LiveCharEntry[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const rec: Record<string, Object> = items[i] as Record<string, Object>;
+      if (rec === null || rec === undefined) {
+        continue;
+      }
+      const rawId: Object | undefined = rec[grp.idProp];
+      const targetId: number = (typeof rawId === 'number' && !Number.isNaN(rawId as number))
+        ? Math.floor(rawId as number)
+        : i;
+      const rawName: Object | undefined = rec['name'];
+      const nameStr: string = (typeof rawName === 'string' && (rawName as string).trim().length > 0)
+        ? (rawName as string).trim()
+        : ('#' + targetId.toString());
+      const vals: Record<string, number> = {};
+      for (let j = 0; j < grp.fields.length; j++) {
+        const sk: string = grp.fields[j].stateKey;
+        const rv: Object | undefined = rec[sk];
+        if (typeof rv === 'number' && !Number.isNaN(rv as number)) {
+          vals[sk] = Math.round(rv as number);
+        } else if (typeof rv === 'boolean') {
+          vals[sk] = (rv as boolean) ? 1 : 0;
+        }
+      }
+      parsed.push(new LiveCharEntry(targetId, nameStr, vals));
+    }
+    this.charEntries = parsed;
+
+    if (parsed.length === 0) {
+      this.selectedCharTargetId = -1;
+      return;
+    }
+    let current: LiveCharEntry | null = null;
+    for (let i = 0; i < parsed.length; i++) {
+      if (parsed[i].targetId === this.selectedCharTargetId) {
+        current = parsed[i];
+        break;
+      }
+    }
+    if (current === null) {
+      this.selectCharEntry(parsed[0]);
+      return;
+    }
+    if (this.charEditedFields.size === 0) {
+      let changed: boolean = false;
+      for (let i = 0; i < grp.fields.length; i++) {
+        const f: CatalogFieldSpec = grp.fields[i];
+        const v: number | undefined = current.values[f.stateKey];
+        const txt: string = (v !== undefined ? v : f.defaultVal).toString();
+        if (this.charDraftValues.get(f.actionKey) !== txt) {
+          this.charDraftValues.set(f.actionKey, txt);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.charFormRevision += 1;
+      }
+    }
+  }
+
+  private getCharFieldDraft(field: CatalogFieldSpec): string {
+    const _rev: number = this.charFormRevision;
+    const val: string | undefined = this.charDraftValues.get(field.actionKey);
+    if (val !== undefined) {
+      return _rev >= 0 ? val : val;
+    }
+    return field.defaultVal.toString();
+  }
+
+  private applyCharEditForm(): void {
+    const grp: CatalogCharGroupSpec | null = this.activeCharGroup();
+    if (grp === null || this.selectedCharTargetId < 0) {
+      this.showToast('请先选择角色');
+      return;
+    }
+    const inner: Record<string, number> = {};
+    inner[grp.targetProp] = this.selectedCharTargetId;
+    let count: number = 0;
+    for (let i = 0; i < grp.fields.length; i++) {
+      const f: CatalogFieldSpec = grp.fields[i];
+      const raw: string = (this.charDraftValues.get(f.actionKey) ?? '').trim();
+      if (raw.length === 0) {
+        continue;
+      }
+      const parsed: number | null = parseStrictInt(raw);
+      if (parsed === null || parsed < f.minVal || parsed > f.maxVal) {
+        this.showToast(`「${f.label}」请输入 ${f.minVal}~${f.maxVal} 的有效整数`);
+        return;
+      }
+      inner[f.actionKey] = parsed;
+      count += 1;
+    }
+    if (count === 0) {
+      this.showToast('未检测到有效数值');
+      return;
+    }
+    const wrapper: Record<string, Object> = {};
+    wrapper[grp.actionKey] = inner;
+    this.charEditedFields.clear();
+    this.runAction(JSON.stringify(wrapper), grp.title);
+  }
+
+  private boostSelectedChar(): void {
+    const grp: CatalogCharGroupSpec | null = this.activeCharGroup();
+    if (grp === null || this.selectedCharTargetId < 0 || grp.boostPayloadJson.length === 0) {
+      return;
+    }
+    try {
+      const parsed: Record<string, Object> = JSON.parse(grp.boostPayloadJson) as Record<string, Object>;
+      parsed[grp.targetProp] = this.selectedCharTargetId;
+      const wrapper: Record<string, Object> = {};
+      wrapper[grp.actionKey] = parsed;
+      this.charEditedFields.clear();
+      this.runAction(JSON.stringify(wrapper), '强化所选角色');
+    } catch (_err) {
+      this.showToast('构造强化指令失败');
+    }
   }
 
   private syncSrItemsFromState(stateRec: Record<string, Object> | null): void {
@@ -1581,6 +1853,260 @@ export struct ModifierPanel {
             .borderRadius(16)
             .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
             .clip(true)
+          }
+
+          // Rance 10 Cheat Code Input Section (Android FloatingModifierOverlay parity)
+          if (this.isRance10Game()) {
+            Column({ space: 8 }) {
+              Text('兰斯 10 作弊码')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .width('100%')
+
+              Row({ space: 8 }) {
+                TextInput({ text: this.cheatCodeInput, placeholder: '如：血量全满 / whosyourdaddy / 部队点数up10' })
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(12.5)
+                  .fontColor(this.palette.textPrimary)
+                  .placeholderColor(this.palette.textMuted)
+                  .backgroundColor(this.palette.background)
+                  .borderRadius(10)
+                  .border({ width: 1, color: this.palette.cardBorder })
+                  .padding({ left: 10, right: 10 })
+                  .onChange((val: string) => {
+                    this.cheatCodeInput = val;
+                  })
+
+                Button('执行')
+                  .type(ButtonType.Capsule)
+                  .height(36)
+                  .padding({ left: 14, right: 14 })
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.accentInk())
+                  .backgroundColor(this.accentColor)
+                  .onClick(() => {
+                    this.applyRance10CheatCode();
+                  })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.palette.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
+          }
+
+          // Rance 02 Encounter Rate Presets & Triggers
+          if (this.isRance02Game()) {
+            Column({ space: 8 }) {
+              Text('遇敌率快捷档位与控制')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.readableAccent())
+                .width('100%')
+
+              Row({ space: 6 }) {
+                ForEach(
+                  [0, 50, 100, 200],
+                  (rate: number) => {
+                    Button(rate.toString() + '%')
+                      .type(ButtonType.Capsule)
+                      .layoutWeight(1)
+                      .height(32)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.textPrimary)
+                      .backgroundColor(this.palette.surfaceVariant)
+                      .onClick(() => {
+                        this.applyRance02EncounterPreset(rate);
+                      })
+                  },
+                  (rate: number) => 'r02_rate_' + rate.toString()
+                )
+              }
+              .width('100%')
+
+              Row({ space: 8 }) {
+                Button('清空遇敌计数')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1)
+                  .height(32)
+                  .fontSize(11.5)
+                  .fontColor(this.readableAccent())
+                  .backgroundColor(withAlphaHex(this.readableAccent(), 0x22))
+                  .onClick(() => {
+                    this.runAction('{"r02EncountClear":true}', '清空遇敌计数');
+                  })
+
+                Button('下一步遇敌')
+                  .type(ButtonType.Capsule)
+                  .layoutWeight(1)
+                  .height(32)
+                  .fontSize(11.5)
+                  .fontColor(this.readableAccent())
+                  .backgroundColor(withAlphaHex(this.readableAccent(), 0x22))
+                  .onClick(() => {
+                    this.runAction('{"r02EncountTrigger":true}', '下一步遇敌');
+                  })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor(this.palette.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
+          }
+
+          // Per-Character / General / Worker Attribute Editor Section (Android parity)
+          if (this.inGame && this.charGroups.length > 0 && this.charEntries.length > 0) {
+            Column({ space: 10 }) {
+              Row({ space: 8 }) {
+                Text(this.activeCharGroup() !== null ? this.activeCharGroup()!.title : '角色属性编辑')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.readableAccent())
+                  .layoutWeight(1)
+
+                Text(`${this.charEntries.length} 名`)
+                  .fontSize(11)
+                  .fontColor(this.palette.textMuted)
+              }
+              .width('100%')
+
+              if (this.charGroups.length > 1) {
+                Row({ space: 8 }) {
+                  ForEach(
+                    this.charGroups,
+                    (grp: CatalogCharGroupSpec, idx: number) => {
+                      Button(grp.title)
+                        .type(ButtonType.Capsule)
+                        .layoutWeight(1)
+                        .height(32)
+                        .fontSize(12)
+                        .fontWeight(this.activeCharGroupIdx === idx ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.activeCharGroupIdx === idx ? this.accentInk() : this.palette.textSecondary)
+                        .backgroundColor(this.activeCharGroupIdx === idx ? this.accentColor : this.palette.surfaceVariant)
+                        .onClick(() => {
+                          this.selectCharGroup(idx);
+                        })
+                    },
+                    (grp: CatalogCharGroupSpec) => grp.groupKey
+                  )
+                }
+                .width('100%')
+              }
+
+              Scroll() {
+                Row({ space: 6 }) {
+                  ForEach(
+                    this.charEntries,
+                    (entry: LiveCharEntry) => {
+                      Button(entry.displayName)
+                        .type(ButtonType.Capsule)
+                        .height(30)
+                        .padding({ left: 12, right: 12 })
+                        .fontSize(11.5)
+                        .fontWeight(this.selectedCharTargetId === entry.targetId ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.selectedCharTargetId === entry.targetId ? this.accentInk() : this.palette.textPrimary)
+                        .backgroundColor(this.selectedCharTargetId === entry.targetId ? this.accentColor : this.palette.surfaceVariant)
+                        .onClick(() => {
+                          this.selectCharEntry(entry);
+                        })
+                    },
+                    (entry: LiveCharEntry) => 'char_' + entry.targetId.toString()
+                  )
+                }
+              }
+              .scrollable(ScrollDirection.Horizontal)
+              .scrollBar(BarState.Off)
+              .width('100%')
+
+              if (this.activeCharGroup() !== null) {
+                Column({ space: 8 }) {
+                  ForEach(
+                    this.activeCharGroup()!.fields,
+                    (cf: CatalogFieldSpec) => {
+                      Row({ space: 10 }) {
+                        Column({ space: 2 }) {
+                          Text(cf.label)
+                            .fontSize(12.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.palette.textPrimary)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(cf.rangeHint)
+                            .fontSize(10)
+                            .fontColor(this.palette.textMuted)
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+
+                        TextInput({
+                          text: this.getCharFieldDraft(cf),
+                          placeholder: cf.defaultVal.toString()
+                        })
+                          .type(InputType.Number)
+                          .width(112)
+                          .height(34)
+                          .fontSize(12.5)
+                          .fontColor(this.palette.textPrimary)
+                          .placeholderColor(this.palette.textMuted)
+                          .backgroundColor(this.palette.background)
+                          .borderRadius(10)
+                          .border({ width: 1, color: this.palette.cardBorder })
+                          .padding({ left: 10, right: 10 })
+                          .onChange((val: string) => {
+                            this.charDraftValues.set(cf.actionKey, val);
+                            this.charEditedFields.add(cf.actionKey);
+                          })
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                    },
+                    (cf: CatalogFieldSpec) => 'cf_' + cf.actionKey
+                  )
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  if (this.activeCharGroup()!.boostPayloadJson.length > 0) {
+                    Button('一键强化该角色')
+                      .type(ButtonType.Capsule)
+                      .layoutWeight(1)
+                      .height(34)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.readableAccent())
+                      .backgroundColor(withAlphaHex(this.readableAccent(), 0x22))
+                      .onClick(() => {
+                        this.boostSelectedChar();
+                      })
+                  }
+
+                  Button('应用到该角色')
+                    .type(ButtonType.Capsule)
+                    .layoutWeight(1.2)
+                    .height(34)
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.accentInk())
+                    .backgroundColor(this.accentColor)
+                    .onClick(() => {
+                      this.applyCharEditForm();
+                    })
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.palette.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: withAlphaHex(this.readableAccent(), 0x38) })
           }
 
           // Sengoku Rance Custom Item Picker Section

@@ -16,6 +16,19 @@ import {
   shouldSkipEntry,
 } from './detect.js';
 import { openZip } from './zip.js';
+import { isDiscImageName, openDiscImage } from './disc_image.js';
+import {
+  AI_PROVIDER_PRESETS,
+  createAiTranslator,
+  loadAiSettings,
+  saveAiSettings,
+} from './ai_translate.js';
+import {
+  loadWebDavSettings,
+  saveWebDavSettings,
+  syncSaveFilesWithWebDav,
+  testWebDavConnection,
+} from './webdav.js';
 import {
   closeOpfsWorker,
   deleteOpfsGame,
@@ -26,20 +39,30 @@ import {
   isOpfsSupported,
   listAllSaveSlots,
   listLibraryGames,
+  readSaveSlotFiles,
   removeLibraryGame,
   resolveGameFiles,
   saveLibraryGame,
   scanDirectoryHandleEntries,
   setSessionFiles,
   writeFileToOpfs,
+  writeSaveSlotFile,
 } from './storage.js';
 import { launchGameRuntime } from './runtime.js';
 import { createPlaybackAudioContext } from './audio_bridge.js';
 import {
+  addVpadControl,
   attachDpadController,
+  computeStickAxes,
   createRotatedCanvasInputBridge,
+  DEFAULT_VPAD_LAYOUT,
   detectMobileCapabilities,
+  loadVpadLayout,
+  removeVpadControl,
   resolveOrientationLayout,
+  saveVpadLayout,
+  updateVpadControl,
+  VPAD_PRESET_CONTROLS,
 } from './touch.js';
 import {
   deleteCustomFont,
@@ -49,14 +72,21 @@ import {
 import {
   computeCanvasBackingSize,
   computeCanvasDisplaySize,
+  computeFontContentHash,
   DEFAULT_AUDIO_MIXER,
   DEFAULT_DISPLAY_PREFS,
+  DEFAULT_FONT_ADJUSTMENT,
+  DEFAULT_HUD_MENU_ORDER,
   DEFAULT_UI_SCALE,
   formatPlayerTitle,
+  getFontAdjustmentForGame,
   getModifierSpec,
+  loadHudMenuOrder,
   loadPlayerPrefs,
   MIXER_MUTE_MASTER,
   normalizePlayerPrefs,
+  saveFontAdjustmentForGame,
+  saveHudMenuOrder,
   savePlayerPrefs,
   translateModifierLabel,
   UPSCALER_MODES,
@@ -167,6 +197,20 @@ const state = {
   modBusyGameId: null,
   officialModalGame: null,
   officialModalGen: 0,
+  hudOrder: loadHudMenuOrder(),
+  activeFontId: 'default',
+  activeFontAdj: { ...DEFAULT_FONT_ADJUSTMENT },
+  aiSettings: loadAiSettings(),
+  aiTranslator: createAiTranslator(),
+  aiPollTimer: null,
+  webDavSettings: loadWebDavSettings(),
+  vpadLayout: loadVpadLayout('default'),
+  vpadEditMode: false,
+  vpadCustomControllers: [],
+  modSelectedCharGroupIdx: 0,
+  modSelectedCharIdx: 0,
+  modSaveSelectedFile: '',
+  modSaveSummary: null,
 };
 
 const els = {};
@@ -711,8 +755,8 @@ async function persistExtractedFiles(detected, items, sourceLabel) {
 async function importFromZipFile(zipFile) {
   showToast(t('toast.importing', { name: zipFile.name }), { persist: true });
   try {
-    const zip = await openZip(zipFile);
-    const detected = await detectGameFromFiles(zip.entries, { sourceName: zipFile.name });
+    const archive = isDiscImageName(zipFile.name) ? await openDiscImage(zipFile) : await openZip(zipFile);
+    const detected = await detectGameFromFiles(archive.entries, { sourceName: zipFile.name });
     if (!detected) {
       showToast(t('toast.unrecognized'), { duration: 4200 });
       return;
@@ -720,7 +764,7 @@ async function importFromZipFile(zipFile) {
 
     const prefix = detected.rootPrefix ? `${detected.rootPrefix}/` : '';
     const selected = [];
-    for (const entry of zip.entries) {
+    for (const entry of archive.entries) {
       if (prefix && !entry.path.startsWith(prefix)) continue;
       const relPath = prefix ? entry.path.slice(prefix.length) : entry.path;
       if (!relPath) continue;
@@ -755,8 +799,8 @@ async function importFromFileList(fileList, fallbackName = 'game') {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
 
-  // Single .zip dropped or picked
-  if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
+  // Single .zip / .iso / .mdf dropped or picked
+  if (files.length === 1 && (/\.zip$/i.test(files[0].name) || isDiscImageName(files[0].name))) {
     await importFromZipFile(files[0]);
     return;
   }
@@ -864,7 +908,7 @@ async function handleDropEvent(event) {
       }
       if (handle?.kind === 'file') {
         const file = await handle.getFile();
-        if (/\.zip$/i.test(file.name)) {
+        if (/\.zip$/i.test(file.name) || isDiscImageName(file.name)) {
           await importFromZipFile(file);
           return;
         }
@@ -1167,6 +1211,9 @@ function releaseAllVirtualInputs() {
   for (const ctrl of state.holdButtonControllers) {
     ctrl?.release?.();
   }
+  for (const ctrl of state.vpadCustomControllers) {
+    ctrl?.release?.();
+  }
 }
 
 function updateVpadVisible(visible) {
@@ -1174,7 +1221,10 @@ function updateVpadVisible(visible) {
   els.vpadOverlay.hidden = !visible;
   els.btnVpad.classList.toggle('is-active', visible);
   if (!visible) {
+    state.vpadEditMode = false;
     releaseAllVirtualInputs();
+  } else {
+    renderVpadLayout();
   }
   requestAnimationFrame(fitCanvasToStage);
 }
@@ -1503,6 +1553,13 @@ async function startGame(game, options = {}) {
       abortBackToLibrary();
       return;
     }
+    const fontKey = launchGame.gameId || launchGame.id || 'default';
+    state.activeFontId = computeFontContentHash(customFontRow?.bytes);
+    state.activeFontAdj = getFontAdjustmentForGame(fontKey, state.activeFontId);
+    state.vpadLayout = loadVpadLayout(fontKey);
+    state.vpadEditMode = false;
+    applyHudMenuOrder();
+    if (state.vpadVisible) renderVpadLayout();
 
     // Compute initial physical HiDPI drawing-buffer target for System 4 fit mode
     // (capped at DPR <= 2 and 2560px desktop / 1920px mobile to avoid wasteful fillrate)
@@ -1592,7 +1649,11 @@ async function startGame(game, options = {}) {
             vibrance: state.prefs.display.upscalerVibrance,
             gamma: state.prefs.display.upscalerGamma,
           },
-          uiScale: state.prefs.uiScale,
+          uiScale: {
+            ...state.prefs.uiScale,
+            fontPct: state.activeFontAdj?.fontPct ?? state.prefs.uiScale.fontPct,
+          },
+          fontAdj: state.activeFontAdj,
           initialDisplaySize,
           remotePrefetchWindow: getRemotePrefetchWindowForMode(preloadMode),
           onChunkAccess: (ev) => Boolean(state.streamPreloader?.notifyAccess?.(ev)),
@@ -1684,6 +1745,8 @@ async function startGame(game, options = {}) {
       const supportsQuickSave = runtime.supportsQuickSave();
       if (els.btnQuickSave) els.btnQuickSave.hidden = !supportsQuickSave;
       if (els.btnQuickRestart) els.btnQuickRestart.hidden = !supportsQuickSave || !runtime.supportsRestart?.();
+      runtime.setFontAdjustments?.(state.activeFontAdj);
+      syncAiTranslationRuntime();
       setPlayerLoading(false);
       fitCanvasToStage();
       setTimeout(() => {
@@ -1764,6 +1827,7 @@ async function exitToLibrary() {
   state.launching = false;
   state.launchAbortController?.abort();
   state.launchAbortController = null;
+  stopAiTranslationPoller();
   stopStreamingPreload();
   resetStreamIndicator();
   flushPersistPrefs();
@@ -2014,6 +2078,7 @@ async function openSaveModal(focusSaveKey = null) {
   state.confirmDeleteSaveKey = null;
   els.saveModal.hidden = false;
   syncModalOpenClass();
+  renderWebDavConfigForm();
   state.saveSlots = await listAllSaveSlots().catch(() => []);
   renderSaveModal();
 }
@@ -2115,6 +2180,12 @@ function renderSaveModal() {
       els.saveZipInput.click();
     });
 
+    const syncBtn = document.createElement('button');
+    syncBtn.type = 'button';
+    syncBtn.className = 'btn btn-ghost';
+    syncBtn.textContent = t('webdav.sync');
+    syncBtn.addEventListener('click', () => handleWebDavSyncSlot(slot));
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     const armed = state.confirmDeleteSaveKey === slot.saveKey;
@@ -2143,7 +2214,7 @@ function renderSaveModal() {
       }
     });
 
-    actions.append(exportBtn, importBtn, delBtn);
+    actions.append(exportBtn, importBtn, syncBtn, delBtn);
     row.append(info, actions);
     els.saveList.appendChild(row);
   }
@@ -2266,7 +2337,7 @@ function selectPanelTab(tab) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   }
-  for (const paneId of ['audio', 'quicksave', 'display', 'modifier', 'shortcuts']) {
+  for (const paneId of ['audio', 'quicksave', 'display', 'modifier', 'ai', 'shortcuts']) {
     const pane = $(`panel-tab-${paneId}`);
     if (pane) pane.hidden = paneId !== tab;
   }
@@ -2275,6 +2346,7 @@ function selectPanelTab(tab) {
   else if (tab === 'quicksave') renderQuickSaveTab();
   else if (tab === 'display') renderDisplayTab();
   else if (tab === 'modifier') renderModifierTab();
+  else if (tab === 'ai') renderAiTab();
 }
 
 function applyAndPersistAudioMixer(next, { deferPersist = false } = {}) {
@@ -2507,7 +2579,89 @@ function applyUpscalerPrefsToRuntime() {
 
 function applyUiScalePrefsToRuntime() {
   const u = state.prefs.uiScale;
-  state.activeRuntime?.setUiScale?.(u.fontPct, u.scrollbarPct);
+  state.activeRuntime?.setUiScale?.(state.activeFontAdj?.fontPct ?? u.fontPct, u.scrollbarPct);
+  state.activeRuntime?.setFontAdjustments?.(state.activeFontAdj);
+}
+
+const HUD_MENU_META = Object.freeze([
+  { id: 'quicksave', btnId: 'btn-quicksave', labelKey: 'player.quicksave' },
+  { id: 'restart', btnId: 'btn-quick-restart', labelKey: 'mod.restart' },
+  { id: 'mixer', btnId: 'btn-mixer', labelKey: 'player.mixer' },
+  { id: 'panel', btnId: 'btn-player-panel', labelKey: 'player.settings' },
+  { id: 'screenshot', btnId: 'btn-screenshot', labelKey: 'player.screenshot' },
+  { id: 'save_sync', btnId: 'btn-save-sync', labelKey: 'player.saveSync' },
+  { id: 'save_export', btnId: 'btn-save-export', labelKey: 'player.saveExport' },
+  { id: 'fullscreen', btnId: 'btn-fullscreen', labelKey: 'player.fullscreen' },
+]);
+
+function applyHudMenuOrder() {
+  const order = Array.isArray(state.hudOrder) ? state.hudOrder : DEFAULT_HUD_MENU_ORDER;
+  for (let i = 0; i < order.length; i++) {
+    const meta = HUD_MENU_META.find((m) => m.id === order[i]);
+    if (!meta) continue;
+    const btn = $(meta.btnId);
+    if (btn) btn.style.order = String(i);
+  }
+}
+
+function renderHudOrderList() {
+  if (!els.hudOrderList) return;
+  const order = Array.isArray(state.hudOrder) ? state.hudOrder : [...DEFAULT_HUD_MENU_ORDER];
+  els.hudOrderList.innerHTML = '';
+  for (let i = 0; i < order.length; i++) {
+    const id = order[i];
+    const meta = HUD_MENU_META.find((m) => m.id === id);
+    if (!meta) continue;
+    const row = document.createElement('div');
+    row.className = 'hud-order-item';
+    const lbl = document.createElement('span');
+    lbl.textContent = t(meta.labelKey);
+    const btns = document.createElement('div');
+    btns.className = 'hud-order-btns';
+
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'btn btn-ghost btn-sm';
+    up.textContent = '↑';
+    up.title = t('display.moveUp');
+    up.disabled = i === 0;
+    up.addEventListener('click', () => {
+      if (i <= 0) return;
+      const next = [...order];
+      [next[i - 1], next[i]] = [next[i], next[i - 1]];
+      state.hudOrder = saveHudMenuOrder(next);
+      applyHudMenuOrder();
+      renderHudOrderList();
+    });
+
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.className = 'btn btn-ghost btn-sm';
+    down.textContent = '↓';
+    down.title = t('display.moveDown');
+    down.disabled = i === order.length - 1;
+    down.addEventListener('click', () => {
+      if (i >= order.length - 1) return;
+      const next = [...order];
+      [next[i], next[i + 1]] = [next[i + 1], next[i]];
+      state.hudOrder = saveHudMenuOrder(next);
+      applyHudMenuOrder();
+      renderHudOrderList();
+    });
+
+    btns.append(up, down);
+    row.append(lbl, btns);
+    els.hudOrderList.appendChild(row);
+  }
+}
+
+function persistActiveFontAdj(patch) {
+  const key = state.activeGame?.gameId || state.activeGame?.id || 'default';
+  state.activeFontAdj = saveFontAdjustmentForGame(key, state.activeFontId || 'default', {
+    ...state.activeFontAdj,
+    ...patch,
+  });
+  applyUiScalePrefsToRuntime();
 }
 
 function applyDisplayPrefsToRuntime() {
@@ -2547,14 +2701,27 @@ function renderDisplayTab() {
   const uiInfo = state.activeRuntime?.getUiScale?.() || { supported: false, hasScrollbar: false };
   if (els.displayUiScaleGroup) els.displayUiScaleGroup.hidden = !uiInfo.supported;
   if (uiInfo.supported) {
-    els.uiscaleFont.value = String(u.fontPct);
-    els.uiscaleFontVal.textContent = `${u.fontPct}%`;
+    const fAdj = state.activeFontAdj || DEFAULT_FONT_ADJUSTMENT;
+    els.uiscaleFont.value = String(fAdj.fontPct);
+    els.uiscaleFontVal.textContent = `${fAdj.fontPct}%`;
+    if (els.uiscaleLetterSpacing) {
+      els.uiscaleLetterSpacing.value = String(fAdj.letterSpacingPct);
+      if (els.uiscaleLetterSpacingVal) els.uiscaleLetterSpacingVal.textContent = `${fAdj.letterSpacingPct}%`;
+    }
+    if (els.uiscaleLineSpacing) {
+      els.uiscaleLineSpacing.value = String(fAdj.lineSpacingPct);
+      if (els.uiscaleLineSpacingVal) els.uiscaleLineSpacingVal.textContent = `${fAdj.lineSpacingPct}%`;
+    }
+    if (els.toggleOverflowGuard) {
+      els.toggleOverflowGuard.checked = fAdj.overflowGuard !== false;
+    }
     if (els.uiscaleScrollbarRow) els.uiscaleScrollbarRow.hidden = !uiInfo.hasScrollbar;
     if (uiInfo.hasScrollbar) {
       els.uiscaleScrollbar.value = String(u.scrollbarPct);
       els.uiscaleScrollbarVal.textContent = `${u.scrollbarPct}%`;
     }
   }
+  renderHudOrderList();
 }
 
 function renderModifierTab() {
@@ -2591,23 +2758,29 @@ function renderModifierTab() {
   els.modUnsupported.hidden = true;
   els.modContent.hidden = false;
 
-  const locks = Array.isArray(spec.locks) ? spec.locks : [];
+  const locksLoc = Array.isArray(spec.locksLocalized) && spec.locksLocalized.length > 0 ? spec.locksLocalized : null;
+  const locks = locksLoc ? locksLoc : (Array.isArray(spec.locks) ? spec.locks : []);
   const inverted = spec.inverted || 0;
   const currentMask = (rt.getModifierLocks?.(detectedId) || 0) ^ inverted;
   els.modLocksSection.hidden = locks.length === 0;
   els.modLocksList.innerHTML = '';
-  for (let bit = 0; bit < locks.length; bit++) {
+  for (let i = 0; i < locks.length; i++) {
+    const item = locks[i];
+    const bitVal = locksLoc ? (Number(item.bit) || (1 << i)) : (1 << i);
+    const labelText = locksLoc
+      ? (item[lang] || item.en || item.zh || '')
+      : translateModifierLabel(item, lang);
     const label = document.createElement('label');
     label.className = 'mod-lock-item';
     const span = document.createElement('span');
-    span.textContent = translateModifierLabel(locks[bit], lang);
+    span.textContent = labelText;
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.className = 'toggle-input';
-    input.checked = Boolean(currentMask & (1 << bit));
+    input.checked = Boolean(currentMask & bitVal);
     input.addEventListener('change', () => {
       const rawMask = rt.getModifierLocks?.(detectedId) || 0;
-      const toggled = rawMask ^ (1 << bit);
+      const toggled = rawMask ^ bitVal;
       rt.setModifierLocks?.(detectedId, toggled);
     });
     label.append(span, input);
@@ -2623,8 +2796,9 @@ function renderModifierTab() {
     const btn = document.createElement('button');
     btn.type = 'button';
     const armed = state.modConfirmActionKey === key;
+    const actText = act[lang] || act.en || act.zh || translateModifierLabel(act.label, lang);
     btn.className = armed ? 'btn btn-danger' : 'btn btn-secondary';
-    btn.textContent = armed ? t('mod.confirmAction') : translateModifierLabel(act.label, lang);
+    btn.textContent = armed ? t('mod.confirmAction') : actText;
     btn.addEventListener('click', () => {
       if (act.confirm && state.modConfirmActionKey !== key) {
         state.modConfirmActionKey = key;
@@ -2645,7 +2819,495 @@ function renderModifierTab() {
     els.modActionsList.appendChild(btn);
   }
 
+  if (els.modCheatSection) els.modCheatSection.hidden = !spec.cheatCodes;
+  if (els.modEncounterSection) els.modEncounterSection.hidden = !spec.encounterControl;
+
+  const live = rt.getModifierState?.() || null;
+  renderModifierResources(spec, live, lang);
+  renderModifierCharacters(spec, live, lang);
+  renderModifierSaveTools(rt, detectedId);
   renderSrItemsPicker(detectedId);
+}
+
+function renderModifierResources(spec, live, lang) {
+  if (!els.modResourcesSection || !els.modResourcesList) return;
+  const resources = Array.isArray(spec?.resources) ? spec.resources : [];
+  els.modResourcesSection.hidden = resources.length === 0;
+  if (resources.length === 0) return;
+  els.modResourcesList.innerHTML = '';
+  for (const res of resources) {
+    const actionKey = res.actionKey || res.key;
+    const stateKey = res.stateKey || res.key || actionKey;
+    const card = document.createElement('div');
+    card.className = 'mod-field-card';
+    const lbl = document.createElement('label');
+    lbl.textContent = res[lang] || res.en || res.zh || actionKey;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'panel-input';
+    input.dataset.resKey = actionKey;
+    if (res.min != null) input.min = String(res.min);
+    if (res.max != null) input.max = String(res.max);
+    const liveVal = live && live[stateKey] !== undefined ? live[stateKey] : '';
+    input.value = liveVal !== '' && liveVal !== null ? String(liveVal) : '';
+    input.placeholder = liveVal !== '' ? String(liveVal) : '0';
+    card.append(lbl, input);
+    els.modResourcesList.appendChild(card);
+  }
+}
+
+function renderModifierCharacters(spec, live, lang) {
+  if (!els.modCharsSection || !els.modCharGroupSelect || !els.modCharSelect || !els.modCharFields) return;
+  const groups = Array.isArray(spec?.charGroups) ? spec.charGroups : [];
+  els.modCharsSection.hidden = groups.length === 0;
+  if (groups.length === 0) return;
+
+  if (state.modSelectedCharGroupIdx >= groups.length) state.modSelectedCharGroupIdx = 0;
+  els.modCharGroupSelect.innerHTML = '';
+  groups.forEach((g, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = g[lang] || g.en || g.zh || g.listKey;
+    els.modCharGroupSelect.appendChild(opt);
+  });
+  els.modCharGroupSelect.value = String(state.modSelectedCharGroupIdx);
+  els.modCharGroupSelect.hidden = groups.length <= 1;
+
+  const group = groups[state.modSelectedCharGroupIdx];
+  const arr = live && Array.isArray(live[group.listKey]) ? live[group.listKey] : [];
+  els.modCharSelect.innerHTML = '';
+  els.modCharFields.innerHTML = '';
+
+  if (arr.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'save-empty';
+    empty.textContent = t('mod.charsEmpty');
+    els.modCharFields.appendChild(empty);
+    if (els.btnModCharApply) els.btnModCharApply.disabled = true;
+    return;
+  }
+  if (els.btnModCharApply) els.btnModCharApply.disabled = false;
+
+  if (state.modSelectedCharIdx >= arr.length) state.modSelectedCharIdx = 0;
+  arr.forEach((ch, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    const idVal = ch.charIdx ?? ch.index ?? idx;
+    const nm = String(ch.name || ch.charName || `#${idVal}`).trim();
+    const scopeTag = ch.scope === 1 ? ' [Garage]' : '';
+    opt.textContent = `${nm}${scopeTag} (#${idVal})`;
+    els.modCharSelect.appendChild(opt);
+  });
+  els.modCharSelect.value = String(state.modSelectedCharIdx);
+
+  const selected = arr[state.modSelectedCharIdx] || arr[0];
+  for (const field of group.fields || []) {
+    const card = document.createElement('div');
+    card.className = 'mod-field-card';
+    const lbl = document.createElement('label');
+    lbl.textContent = field[lang] || field.en || field.zh || field.key;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'panel-input';
+    input.dataset.charFieldKey = field.key;
+    if (field.min != null) input.min = String(field.min);
+    if (field.max != null) input.max = String(field.max);
+    const curVal = selected?.[field.key];
+    input.value = curVal !== undefined && curVal !== null ? String(curVal) : '';
+    card.append(lbl, input);
+    els.modCharFields.appendChild(card);
+  }
+}
+
+const R10_SAVE_EDIT_FIELDS = [
+  ['turn', 'Turn'],
+  ['foodTicket', 'Food Tickets'],
+  ['honor', 'Honor'],
+  ['friendPoint', 'Friend Pts'],
+  ['totalExp', 'Total EXP'],
+  ['partyRank', 'Party Rank'],
+  ['partyHp', 'Party HP'],
+  ['partyMaxHp', 'Party Max HP'],
+  ['rareLuck', 'Rare Luck'],
+  ['hannyZippo', 'Hanny Zippo'],
+  ['allStatusPer', 'All Status %'],
+];
+
+function renderModifierSaveTools(rt, detectedId) {
+  if (!els.modSaveToolsSection || !els.modSaveFileSelect || !els.modSaveFields) return;
+  const files = rt?.engine === 'xsystem4' ? (rt.listLiveSaveFiles?.() || []) : [];
+  const show = rt?.engine === 'xsystem4' && (detectedId === 'rance10' || files.length > 0);
+  els.modSaveToolsSection.hidden = !show;
+  if (!show) return;
+
+  els.modSaveFileSelect.innerHTML = '';
+  for (const f of files) {
+    const opt = document.createElement('option');
+    opt.value = f.fullPath;
+    opt.textContent = `${f.relPath} (${formatBytes(f.size)})`;
+    els.modSaveFileSelect.appendChild(opt);
+  }
+  if (!files.some((f) => f.fullPath === state.modSaveSelectedFile)) {
+    state.modSaveSelectedFile = files[0]?.fullPath || '';
+  }
+  els.modSaveFileSelect.value = state.modSaveSelectedFile;
+
+  els.modSaveFields.innerHTML = '';
+  const isR10 = detectedId === 'rance10' && Boolean(state.modSaveSelectedFile);
+  if (els.btnModSaveWrite) els.btnModSaveWrite.hidden = !isR10;
+  if (els.btnModSaveExportPc) els.btnModSaveExportPc.disabled = !state.modSaveSelectedFile;
+
+  if (!isR10) {
+    if (els.modSaveSummaryHint) els.modSaveSummaryHint.textContent = files.length === 0 ? t('saves.empty') : '';
+    return;
+  }
+  const summary = rt.readLocalSaveSummary?.(state.modSaveSelectedFile);
+  state.modSaveSummary = summary;
+  if (!summary || !summary.valid) {
+    if (els.modSaveSummaryHint) els.modSaveSummaryHint.textContent = '';
+    return;
+  }
+  if (els.modSaveSummaryHint) {
+    els.modSaveSummaryHint.textContent = `${summary.comment || ''} · Ch.${summary.chapter ?? 0} · Cards ${summary.cardCount ?? 0}`;
+  }
+  for (const [key, label] of R10_SAVE_EDIT_FIELDS) {
+    if (summary[key] === undefined) continue;
+    const card = document.createElement('div');
+    card.className = 'mod-field-card';
+    const lbl = document.createElement('label');
+    lbl.textContent = label;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'panel-input';
+    input.dataset.saveFieldKey = key;
+    input.value = String(summary[key]);
+    card.append(lbl, input);
+    els.modSaveFields.appendChild(card);
+  }
+}
+
+/* ==========================================================================
+   Built-in 3-Engine AI Live Translation Controller
+   ========================================================================== */
+function stopAiTranslationPoller() {
+  if (state.aiPollTimer !== null) {
+    clearInterval(state.aiPollTimer);
+    state.aiPollTimer = null;
+  }
+  if (els.aiSubtitleBar) {
+    els.aiSubtitleBar.hidden = true;
+    els.aiSubtitleBar.textContent = '';
+  }
+}
+
+function syncAiTranslationRuntime() {
+  const rt = state.activeRuntime;
+  const enabled = Boolean(state.aiSettings?.enabled && rt);
+  rt?.setAiTranslateEnabled?.(enabled && state.aiSettings.mode !== 'subtitle', enabled);
+  stopAiTranslationPoller();
+  if (!enabled) return;
+
+  let latestSubtitle = 0;
+  const timer = setInterval(() => {
+    const activeRt = state.activeRuntime;
+    if (!activeRt || !state.aiSettings?.enabled) {
+      stopAiTranslationPoller();
+      return;
+    }
+    for (let i = 0; i < 4; i++) {
+      const record = activeRt.pollCapturedText?.();
+      if (!record) break;
+      const src = record.text;
+      const subtitle = record.kind === 'P' ? 0 : ++latestSubtitle;
+      const snapshotSettings = { ...state.aiSettings };
+      state.aiTranslator
+        .translate(src, snapshotSettings)
+        .then((translated) => {
+          if (!translated || state.aiPollTimer !== timer || state.activeRuntime !== activeRt || !state.aiSettings?.enabled) return;
+          if (snapshotSettings.mode === 'inject' || snapshotSettings.mode === 'both') {
+            activeRt.submitAiTranslation?.(src, translated);
+          }
+          if (subtitle && subtitle === latestSubtitle && els.aiSubtitleBar &&
+              (snapshotSettings.mode === 'subtitle' || snapshotSettings.mode === 'both')) {
+            els.aiSubtitleBar.textContent = translated;
+            els.aiSubtitleBar.hidden = false;
+          }
+        })
+        .catch(() => {});
+    }
+  }, 220);
+  state.aiPollTimer = timer;
+}
+
+function renderAiTab() {
+  const s = state.aiSettings;
+  if (els.aiToggleEnable) els.aiToggleEnable.checked = Boolean(s.enabled);
+  if (els.aiModeSelect) els.aiModeSelect.value = s.mode || 'both';
+  if (els.aiPresetSelect) els.aiPresetSelect.value = s.preset || 'deepseek';
+  if (els.aiApiUrl) els.aiApiUrl.value = s.apiUrl || '';
+  if (els.aiApiKey) els.aiApiKey.value = s.apiKey || '';
+  if (els.aiModel) els.aiModel.value = s.model || '';
+  if (els.aiTargetLang) els.aiTargetLang.value = s.targetLanguage || '简体中文';
+  if (els.aiPrompt) els.aiPrompt.value = s.prompt || '';
+}
+
+function readAiFormSettings() {
+  return {
+    enabled: Boolean(els.aiToggleEnable?.checked),
+    mode: els.aiModeSelect?.value || 'both',
+    preset: els.aiPresetSelect?.value || 'deepseek',
+    apiUrl: els.aiApiUrl?.value || '',
+    apiKey: els.aiApiKey?.value || '',
+    model: els.aiModel?.value || '',
+    targetLanguage: els.aiTargetLang?.value || '简体中文',
+    prompt: els.aiPrompt?.value || '',
+  };
+}
+
+/* ==========================================================================
+   WebDAV Cloud Save Sync UI Helpers
+   ========================================================================== */
+function renderWebDavConfigForm() {
+  const w = state.webDavSettings;
+  if (els.webdavUrl) els.webdavUrl.value = w.url || '';
+  if (els.webdavRemotePath) els.webdavRemotePath.value = w.remotePath || '/AliceHub/Saves';
+  if (els.webdavUsername) els.webdavUsername.value = w.username || '';
+  if (els.webdavPassword) els.webdavPassword.value = w.password || '';
+}
+
+function readWebDavFormSettings() {
+  return {
+    enabled: Boolean((els.webdavUrl?.value || '').trim()),
+    url: els.webdavUrl?.value || '',
+    remotePath: els.webdavRemotePath?.value || '/AliceHub/Saves',
+    username: els.webdavUsername?.value || '',
+    password: els.webdavPassword?.value || '',
+  };
+}
+
+async function handleWebDavSyncSlot(slot) {
+  const settings = saveWebDavSettings(readWebDavFormSettings());
+  state.webDavSettings = settings;
+  if (!settings.url) {
+    if (els.webdavConfigSection) els.webdavConfigSection.open = true;
+    showToast(t('webdav.testFailed', { reason: 'URL required' }));
+    return;
+  }
+  showToast(t('webdav.syncing'), { persist: true });
+  try {
+    if (state.activeGame?.saveKey === slot.saveKey && state.activeRuntime) {
+      await state.activeRuntime.syncSaves().catch(() => {});
+    }
+    const localFiles = await readSaveSlotFiles(slot.saveKey);
+    const res = await syncSaveFilesWithWebDav({
+      settings,
+      gameName: slot.gameId || slot.saveKey,
+      localFiles,
+      onWriteLocal: async (relPath, bytes, ts) => {
+        await writeSaveSlotFile(slot.saveKey, relPath, bytes, ts);
+      },
+    });
+    await refreshSaves();
+    showToast(t('webdav.syncDone', res), { duration: 4200 });
+  } catch (err) {
+    showToast(t('webdav.syncFailed', { reason: err?.message || String(err) }), { duration: 4800 });
+  }
+}
+
+/* ==========================================================================
+   Free Virtual Gamepad Layout Editor Renderer & Analog Stick Driver
+   ========================================================================== */
+const KEY_SPEC_MAP = Object.freeze({
+  ArrowUp: { code: 'ArrowUp', key: 'ArrowUp', keyCode: 38 },
+  ArrowDown: { code: 'ArrowDown', key: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { code: 'ArrowLeft', key: 'ArrowLeft', keyCode: 37 },
+  ArrowRight: { code: 'ArrowRight', key: 'ArrowRight', keyCode: 39 },
+  KeyW: { code: 'KeyW', key: 'w', keyCode: 87 },
+  KeyS: { code: 'KeyS', key: 's', keyCode: 83 },
+  KeyA: { code: 'KeyA', key: 'a', keyCode: 65 },
+  KeyD: { code: 'KeyD', key: 'd', keyCode: 68 },
+});
+
+function populateVpadPresetSelect() {
+  if (!els.vpadAddSelect || els.vpadAddSelect.options.length > 0) return;
+  for (const preset of VPAD_PRESET_CONTROLS) {
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = preset.label;
+    els.vpadAddSelect.appendChild(opt);
+  }
+}
+
+function bindStickControl(el, knob, keys) {
+  const dirs = ['up', 'down', 'left', 'right'];
+  const held = { up: false, down: false, left: false, right: false };
+  const keySpecs = (Array.isArray(keys) && keys.length === 4 ? keys : ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']).map(
+    (k) => KEY_SPEC_MAP[k] || KEY_SPEC_MAP.ArrowUp,
+  );
+  let activePid = null;
+
+  const setDir = (idx, active) => {
+    const d = dirs[idx];
+    if (held[d] === active) return;
+    held[d] = active;
+    const sp = keySpecs[idx];
+    state.activeRuntime?.sendKey(sp.code, sp.key, sp.keyCode, active);
+  };
+
+  const release = () => {
+    activePid = null;
+    for (let i = 0; i < 4; i++) setDir(i, false);
+    if (knob) knob.style.transform = 'translate(0px, 0px)';
+  };
+
+  const update = (e) => {
+    const rect = el.getBoundingClientRect();
+    const radius = Math.max(16, rect.width * 0.42);
+    const dx = e.clientX - (rect.left + rect.width * 0.5);
+    const dy = e.clientY - (rect.top + rect.height * 0.5);
+    const axes = computeStickAxes(dx, dy, radius, 0.22);
+    if (knob) {
+      knob.style.transform = `translate(${Math.round(axes.x * radius * 0.65)}px, ${Math.round(axes.y * radius * 0.65)}px)`;
+    }
+    setDir(0, axes.up);
+    setDir(1, axes.down);
+    setDir(2, axes.left);
+    setDir(3, axes.right);
+  };
+
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    state.activeRuntime?.unlockAudio?.();
+    activePid = e.pointerId;
+    try { el.setPointerCapture?.(e.pointerId); } catch {}
+    update(e);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== activePid) return;
+    e.preventDefault();
+    update(e);
+  });
+  const end = (e) => {
+    if (e.pointerId !== activePid) return;
+    e.preventDefault();
+    release();
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', release);
+  return { release };
+}
+
+function renderVpadLayout() {
+  for (const c of state.vpadCustomControllers) c?.release?.();
+  state.vpadCustomControllers = [];
+
+  populateVpadPresetSelect();
+  const layout = state.vpadLayout;
+  if (els.btnVpadEdit) {
+    els.btnVpadEdit.textContent = t(state.vpadEditMode ? 'vpad.doneEdit' : 'vpad.editLayout');
+    els.btnVpadEdit.classList.toggle('is-active', state.vpadEditMode);
+  }
+  if (els.vpadEditTools) els.vpadEditTools.hidden = !state.vpadEditMode;
+  if (els.vpadAbxySwap) els.vpadAbxySwap.checked = Boolean(layout.abxySwap);
+  if (els.vpadOpacity) els.vpadOpacity.value = String(Math.round((layout.opacity ?? 0.8) * 100));
+
+  const useCustom = Boolean(layout.customMode || state.vpadEditMode);
+  const staticActions = els.vpadOverlay?.querySelector('.vpad-actions');
+  if (els.vpadDpad) els.vpadDpad.hidden = useCustom;
+  if (staticActions) staticActions.hidden = useCustom;
+  if (!els.vpadCustomLayer) return;
+  els.vpadCustomLayer.hidden = !useCustom;
+  els.vpadCustomLayer.innerHTML = '';
+  if (!useCustom) return;
+
+  const gameKey = state.activeGame?.gameId || state.activeGame?.id || 'default';
+  for (const ctrl of layout.controls) {
+    const el = document.createElement('div');
+    el.className = `vpad-custom-ctrl${ctrl.kind === 'stick' ? ' is-stick' : ''}${ctrl.kind === 'dpad' ? ' is-dpad' : ''}${state.vpadEditMode ? ' is-editing' : ''}`;
+    el.style.left = `${(ctrl.x * 100).toFixed(2)}%`;
+    el.style.top = `${(ctrl.y * 100).toFixed(2)}%`;
+    el.style.opacity = String(layout.opacity ?? 0.8);
+    el.style.transform = `translate(-50%, -50%) scale(${ctrl.scale || 1})`;
+
+    let knob = null;
+    if (ctrl.kind === 'stick' || ctrl.kind === 'dpad') {
+      knob = document.createElement('div');
+      knob.className = 'vpad-stick-knob';
+      el.appendChild(knob);
+    } else {
+      let labelText = ctrl.label;
+      if (layout.abxySwap && ctrl.id === 'confirm') labelText = 'B / 取消';
+      else if (layout.abxySwap && ctrl.id === 'cancel') labelText = 'A / 确认';
+      el.textContent = labelText;
+    }
+
+    if (state.vpadEditMode) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'vpad-ctrl-del';
+      del.textContent = '×';
+      del.addEventListener('pointerdown', (e) => e.stopPropagation());
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.vpadLayout = saveVpadLayout(gameKey, removeVpadControl(state.vpadLayout, ctrl.id));
+        renderVpadLayout();
+      });
+      el.appendChild(del);
+
+      let dragPid = null;
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        dragPid = e.pointerId;
+        try { el.setPointerCapture?.(e.pointerId); } catch {}
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== dragPid) return;
+        e.preventDefault();
+        const w = window.innerWidth || 1;
+        const h = window.innerHeight || 1;
+        const nx = Math.max(0.06, Math.min(0.94, e.clientX / w));
+        const ny = Math.max(0.14, Math.min(0.90, e.clientY / h));
+        el.style.left = `${(nx * 100).toFixed(2)}%`;
+        el.style.top = `${(ny * 100).toFixed(2)}%`;
+        state.vpadLayout = updateVpadControl(state.vpadLayout, ctrl.id, { x: nx, y: ny });
+      });
+      const finishDrag = (e) => {
+        if (e.pointerId !== dragPid) return;
+        dragPid = null;
+        state.vpadLayout = saveVpadLayout(gameKey, state.vpadLayout);
+      };
+      el.addEventListener('pointerup', finishDrag);
+      el.addEventListener('pointercancel', finishDrag);
+    } else if (ctrl.kind === 'stick' || ctrl.kind === 'dpad') {
+      state.vpadCustomControllers.push(bindStickControl(el, knob, ctrl.keys));
+    } else if (ctrl.kind === 'toggle_skip') {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const next = !state.ctrlSkipOn;
+        state.activeRuntime?.setCtrlSkip(next);
+        updateCtrlSkipUi(next);
+      });
+    } else if (ctrl.kind === 'hide_hud') {
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        updateHudCollapsed(!state.hudCollapsed);
+      });
+    } else {
+      let code = ctrl.code || 'Enter';
+      let key = ctrl.key || 'Enter';
+      let keyCode = ctrl.keyCode || 13;
+      let rightClick = Boolean(ctrl.rightClick);
+      if (layout.abxySwap && ctrl.id === 'confirm') {
+        code = 'Escape'; key = 'Escape'; keyCode = 27; rightClick = true;
+      } else if (layout.abxySwap && ctrl.id === 'cancel') {
+        code = 'Enter'; key = 'Enter'; keyCode = 13; rightClick = false;
+      }
+      state.vpadCustomControllers.push(bindHoldKeyButton(el, code, key, keyCode, { rightClick }));
+    }
+
+    els.vpadCustomLayer.appendChild(el);
+  }
 }
 
 const SR_ITEM_CATS = [
@@ -3614,10 +4276,27 @@ function initDomRefs() {
   els.vpadDpad = $('vpad-dpad');
   els.vpadSkipBtn = $('vpad-skip');
   els.vpadHideHudBtn = $('vpad-hide-hud');
+  els.vpadCustomLayer = $('vpad-custom-layer');
+  els.btnVpadEdit = $('btn-vpad-edit');
+  els.vpadEditTools = $('vpad-edit-tools');
+  els.vpadAddSelect = $('vpad-add-select');
+  els.btnVpadAdd = $('btn-vpad-add');
+  els.vpadAbxySwap = $('vpad-abxy-swap');
+  els.vpadOpacity = $('vpad-opacity');
+  els.btnVpadReset = $('btn-vpad-reset');
+  els.aiSubtitleBar = $('ai-subtitle-bar');
 
   els.saveModal = $('save-modal');
   els.saveList = $('save-list');
   els.saveEmpty = $('save-empty');
+  els.webdavConfigSection = $('webdav-config-section');
+  els.webdavUrl = $('webdav-url');
+  els.webdavRemotePath = $('webdav-remote-path');
+  els.webdavUsername = $('webdav-username');
+  els.webdavPassword = $('webdav-password');
+  els.webdavStatus = $('webdav-status');
+  els.btnWebdavTest = $('btn-webdav-test');
+  els.btnWebdavSave = $('btn-webdav-save');
 
   els.panelModal = $('panel-modal');
   els.tabBtnQuickSave = $('tab-btn-quicksave');
@@ -3638,6 +4317,13 @@ function initDomRefs() {
   els.displayUiScaleGroup = $('display-uiscale-group');
   els.uiscaleFont = $('uiscale-font');
   els.uiscaleFontVal = $('uiscale-font-val');
+  els.uiscaleLetterSpacing = $('uiscale-letter-spacing');
+  els.uiscaleLetterSpacingVal = $('uiscale-letter-spacing-val');
+  els.uiscaleLineSpacing = $('uiscale-line-spacing');
+  els.uiscaleLineSpacingVal = $('uiscale-line-spacing-val');
+  els.toggleOverflowGuard = $('toggle-overflow-guard');
+  els.hudOrderList = $('hud-order-list');
+  els.btnHudOrderReset = $('btn-hud-order-reset');
   els.uiscaleScrollbarRow = $('uiscale-scrollbar-row');
   els.uiscaleScrollbar = $('uiscale-scrollbar');
   els.uiscaleScrollbarVal = $('uiscale-scrollbar-val');
@@ -3651,12 +4337,46 @@ function initDomRefs() {
   els.modLocksList = $('mod-locks-list');
   els.modActionsSection = $('mod-actions-section');
   els.modActionsList = $('mod-actions-list');
+  els.modCheatSection = $('mod-cheat-section');
+  els.modCheatInput = $('mod-cheat-input');
+  els.btnModCheatSubmit = $('btn-mod-cheat-submit');
+  els.modEncounterSection = $('mod-encounter-section');
+  els.btnModEncClear = $('btn-mod-enc-clear');
+  els.btnModEncTrigger = $('btn-mod-enc-trigger');
+  els.modResourcesSection = $('mod-resources-section');
+  els.modResourcesList = $('mod-resources-list');
+  els.btnModResourcesApply = $('btn-mod-resources-apply');
+  els.modCharsSection = $('mod-chars-section');
+  els.modCharGroupSelect = $('mod-char-group-select');
+  els.modCharSelect = $('mod-char-select');
+  els.modCharFields = $('mod-char-fields');
+  els.btnModCharRefresh = $('btn-mod-char-refresh');
+  els.btnModCharApply = $('btn-mod-char-apply');
+  els.modSaveToolsSection = $('mod-save-tools-section');
+  els.modSaveFileSelect = $('mod-save-file-select');
+  els.modSaveFields = $('mod-save-fields');
+  els.modSaveSummaryHint = $('mod-save-summary-hint');
+  els.btnModSaveReload = $('btn-mod-save-reload');
+  els.btnModSaveWrite = $('btn-mod-save-write');
+  els.btnModSaveExportPc = $('btn-mod-save-export-pc');
   els.modSrItemsSection = $('mod-sr-items-section');
   els.modSrItemsSummary = $('mod-sr-items-summary');
   els.btnModSrItemsRefresh = $('btn-mod-sr-items-refresh');
   els.modSrItemsSearch = $('mod-sr-items-search');
   els.modSrItemsCats = $('mod-sr-items-cats');
   els.modSrItemsList = $('mod-sr-items-list');
+  els.aiToggleEnable = $('ai-toggle-enable');
+  els.aiModeSelect = $('ai-mode-select');
+  els.aiPresetSelect = $('ai-preset-select');
+  els.aiApiUrl = $('ai-api-url');
+  els.aiApiKey = $('ai-api-key');
+  els.aiModel = $('ai-model');
+  els.aiTargetLang = $('ai-target-lang');
+  els.aiPrompt = $('ai-prompt');
+  els.aiStatus = $('ai-status');
+  els.btnAiClearCache = $('btn-ai-clear-cache');
+  els.btnAiTest = $('btn-ai-test');
+  els.btnAiSave = $('btn-ai-save');
 
   els.gameSettingsModal = $('game-settings-modal');
   els.gameSettingsSub = $('game-settings-sub');
@@ -3981,15 +4701,34 @@ function bindEvents() {
     els[elKey]?.addEventListener('change', flushPersistPrefs);
   }
   els.uiscaleFont?.addEventListener('input', (e) => {
+    const val = Number(e.target.value) || 100;
     state.prefs = normalizePlayerPrefs({
       ...state.prefs,
-      uiScale: { ...state.prefs.uiScale, fontPct: Number(e.target.value) || 100 },
+      uiScale: { ...state.prefs.uiScale, fontPct: val },
     });
-    if (els.uiscaleFontVal) els.uiscaleFontVal.textContent = `${state.prefs.uiScale.fontPct}%`;
+    if (els.uiscaleFontVal) els.uiscaleFontVal.textContent = `${val}%`;
     schedulePersistPrefs();
-    applyUiScalePrefsToRuntime();
+    persistActiveFontAdj({ fontPct: val });
   });
   els.uiscaleFont?.addEventListener('change', flushPersistPrefs);
+  els.uiscaleLetterSpacing?.addEventListener('input', (e) => {
+    const val = Number(e.target.value) || 100;
+    if (els.uiscaleLetterSpacingVal) els.uiscaleLetterSpacingVal.textContent = `${val}%`;
+    persistActiveFontAdj({ letterSpacingPct: val });
+  });
+  els.uiscaleLineSpacing?.addEventListener('input', (e) => {
+    const val = Number(e.target.value) || 100;
+    if (els.uiscaleLineSpacingVal) els.uiscaleLineSpacingVal.textContent = `${val}%`;
+    persistActiveFontAdj({ lineSpacingPct: val });
+  });
+  els.toggleOverflowGuard?.addEventListener('change', (e) => {
+    persistActiveFontAdj({ overflowGuard: Boolean(e.target.checked) });
+  });
+  els.btnHudOrderReset?.addEventListener('click', () => {
+    state.hudOrder = saveHudMenuOrder([...DEFAULT_HUD_MENU_ORDER]);
+    applyHudMenuOrder();
+    renderHudOrderList();
+  });
   els.uiscaleScrollbar?.addEventListener('input', (e) => {
     state.prefs = normalizePlayerPrefs({
       ...state.prefs,
@@ -4007,8 +4746,208 @@ function bindEvents() {
       display: { ...DEFAULT_DISPLAY_PREFS },
       uiScale: { ...DEFAULT_UI_SCALE },
     });
+    persistActiveFontAdj({ ...DEFAULT_FONT_ADJUSTMENT });
     applyDisplayPrefsToRuntime();
     renderDisplayTab();
+  });
+
+  // WebDAV Cloud Save Settings buttons
+  els.btnWebdavSave?.addEventListener('click', () => {
+    state.webDavSettings = saveWebDavSettings(readWebDavFormSettings());
+    if (els.webdavStatus) els.webdavStatus.textContent = t('webdav.saved');
+    showToast(t('webdav.saved'));
+  });
+  els.btnWebdavTest?.addEventListener('click', async () => {
+    const s = saveWebDavSettings(readWebDavFormSettings());
+    state.webDavSettings = s;
+    try {
+      await testWebDavConnection(s);
+      if (els.webdavStatus) els.webdavStatus.textContent = t('webdav.testOk');
+      showToast(t('webdav.testOk'));
+    } catch (err) {
+      const msg = t('webdav.testFailed', { reason: err?.message || String(err) });
+      if (els.webdavStatus) els.webdavStatus.textContent = msg;
+      showToast(msg, { duration: 4200 });
+    }
+  });
+
+  // AI Live Translation Tab events
+  els.aiPresetSelect?.addEventListener('change', (e) => {
+    const preset = AI_PROVIDER_PRESETS[e.target.value];
+    if (preset) {
+      if (els.aiApiUrl) els.aiApiUrl.value = preset.apiUrl;
+      if (els.aiModel) els.aiModel.value = preset.model;
+    }
+  });
+  els.btnAiSave?.addEventListener('click', () => {
+    state.aiSettings = saveAiSettings(readAiFormSettings());
+    syncAiTranslationRuntime();
+    if (els.aiStatus) els.aiStatus.textContent = t('ai.saved');
+    showToast(t('ai.saved'));
+  });
+  els.btnAiClearCache?.addEventListener('click', () => {
+    state.aiTranslator.clearCache();
+    showToast(t('ai.cacheCleared'));
+  });
+  els.btnAiTest?.addEventListener('click', async () => {
+    const s = readAiFormSettings();
+    if (els.aiStatus) els.aiStatus.textContent = t('ai.testing');
+    try {
+      const result = await state.aiTranslator.translate('おはようございます。', s);
+      const msg = t('ai.testOk', { result });
+      if (els.aiStatus) els.aiStatus.textContent = msg;
+      showToast(msg, { duration: 4200 });
+    } catch (err) {
+      const msg = t('ai.testFailed', { reason: err?.message || String(err) });
+      if (els.aiStatus) els.aiStatus.textContent = msg;
+      showToast(msg, { duration: 4500 });
+    }
+  });
+
+  // Extended Modifier events (Cheat codes, Encounter rate, Resources, Characters, Save tools)
+  els.btnModCheatSubmit?.addEventListener('click', () => {
+    const code = (els.modCheatInput?.value || '').trim();
+    if (!code || !state.activeRuntime) return;
+    state.activeRuntime.applyModifierAction?.(JSON.stringify({ cheatCode: code }));
+    els.modCheatInput.value = '';
+    showToast(t('mod.queued'));
+  });
+  for (const btn of document.querySelectorAll('[data-r02-enc]')) {
+    btn.addEventListener('click', () => {
+      const rate = Number(btn.dataset.r02Enc);
+      state.activeRuntime?.applyModifierAction?.(JSON.stringify({ r02EncountRate: rate }));
+      showToast(t('mod.queued'));
+    });
+  }
+  els.btnModEncClear?.addEventListener('click', () => {
+    state.activeRuntime?.applyModifierAction?.(JSON.stringify({ r02EncountClear: true }));
+    showToast(t('mod.queued'));
+  });
+  els.btnModEncTrigger?.addEventListener('click', () => {
+    state.activeRuntime?.applyModifierAction?.(JSON.stringify({ r02EncountTrigger: true }));
+    showToast(t('mod.queued'));
+  });
+  els.btnModResourcesApply?.addEventListener('click', () => {
+    if (!state.activeRuntime || !els.modResourcesList) return;
+    const payload = {};
+    for (const inp of els.modResourcesList.querySelectorAll('input[data-res-key]')) {
+      const val = inp.value.trim();
+      if (val !== '' && Number.isFinite(Number(val))) {
+        payload[inp.dataset.resKey] = Math.trunc(Number(val));
+      }
+    }
+    if (Object.keys(payload).length > 0) {
+      state.activeRuntime.applyModifierAction?.(JSON.stringify(payload));
+      showToast(t('mod.queued'));
+    }
+  });
+  els.modCharGroupSelect?.addEventListener('change', (e) => {
+    state.modSelectedCharGroupIdx = Number(e.target.value) || 0;
+    state.modSelectedCharIdx = 0;
+    renderModifierTab();
+  });
+  els.modCharSelect?.addEventListener('change', (e) => {
+    state.modSelectedCharIdx = Number(e.target.value) || 0;
+    renderModifierTab();
+  });
+  els.btnModCharRefresh?.addEventListener('click', () => renderModifierTab());
+  els.btnModCharApply?.addEventListener('click', () => {
+    const rt = state.activeRuntime;
+    if (!rt || !els.modCharFields) return;
+    const detectedId = rt.getModifierGame?.() || '';
+    const spec = getModifierSpec(rt.engine, detectedId);
+    const groups = Array.isArray(spec?.charGroups) ? spec.charGroups : [];
+    const group = groups[state.modSelectedCharGroupIdx];
+    const live = rt.getModifierState?.();
+    const arr = group && live && Array.isArray(live[group.listKey]) ? live[group.listKey] : [];
+    const selected = arr[state.modSelectedCharIdx];
+    if (!group || !selected) return;
+    const idxKey = group.indexKey || 'target';
+    const idVal = selected.charIdx ?? selected.index ?? state.modSelectedCharIdx;
+    const editObj = { [idxKey]: idVal };
+    if (group.editKey === 'ddWorkerEdit' && selected.scope !== undefined) {
+      editObj.scope = selected.scope;
+    }
+    if (group.editKey === 'srCharEdit' && selected.factionIdx !== undefined) {
+      editObj.factionIdx = selected.factionIdx;
+    }
+    for (const inp of els.modCharFields.querySelectorAll('input[data-char-field-key]')) {
+      const val = inp.value.trim();
+      if (val !== '' && Number.isFinite(Number(val))) {
+        editObj[inp.dataset.charFieldKey] = Math.trunc(Number(val));
+      }
+    }
+    rt.applyModifierAction?.(JSON.stringify({ [group.editKey]: editObj }));
+    showToast(t('mod.queued'));
+  });
+  els.modSaveFileSelect?.addEventListener('change', (e) => {
+    state.modSaveSelectedFile = e.target.value || '';
+    renderModifierSaveTools(state.activeRuntime, state.activeRuntime?.getModifierGame?.() || '');
+  });
+  els.btnModSaveReload?.addEventListener('click', () => {
+    renderModifierSaveTools(state.activeRuntime, state.activeRuntime?.getModifierGame?.() || '');
+  });
+  els.btnModSaveWrite?.addEventListener('click', async () => {
+    const rt = state.activeRuntime;
+    if (!rt || !state.modSaveSelectedFile || !els.modSaveFields) return;
+    const modObj = {};
+    for (const inp of els.modSaveFields.querySelectorAll('input[data-save-field-key]')) {
+      const val = inp.value.trim();
+      if (val !== '' && Number.isFinite(Number(val))) {
+        modObj[inp.dataset.saveFieldKey] = Math.trunc(Number(val));
+      }
+    }
+    const ok = await rt.writeLocalSaveMod?.(state.modSaveSelectedFile, modObj);
+    if (ok) {
+      showToast(t('mod.saveWritten'));
+      renderModifierSaveTools(rt, rt.getModifierGame?.() || '');
+    } else {
+      showToast(t('toast.saveFailed', { reason: 'write failed' }));
+    }
+  });
+  els.btnModSaveExportPc?.addEventListener('click', () => {
+    const rt = state.activeRuntime;
+    if (!rt || !state.modSaveSelectedFile) return;
+    const bytes = rt.exportPcSaveFile?.(state.modSaveSelectedFile);
+    if (!bytes) {
+      showToast(t('toast.saveNoFiles'));
+      return;
+    }
+    const base = state.modSaveSelectedFile.split('/').pop() || 'save.asd';
+    const outName = base.replace(/\.asd$/i, '') + '-pc.asd';
+    triggerDownload(bytes, outName, 'application/octet-stream');
+    showToast(t('mod.saveExportedPc', { name: outName }));
+  });
+
+  // Virtual Gamepad Free Layout Editor events
+  els.btnVpadEdit?.addEventListener('click', () => {
+    state.vpadEditMode = !state.vpadEditMode;
+    renderVpadLayout();
+  });
+  els.btnVpadAdd?.addEventListener('click', () => {
+    const presetId = els.vpadAddSelect?.value;
+    const preset = VPAD_PRESET_CONTROLS.find((p) => p.id === presetId);
+    if (!preset) return;
+    const gameKey = state.activeGame?.gameId || state.activeGame?.id || 'default';
+    state.vpadLayout = saveVpadLayout(gameKey, addVpadControl(state.vpadLayout, preset));
+    renderVpadLayout();
+  });
+  els.vpadAbxySwap?.addEventListener('change', (e) => {
+    const gameKey = state.activeGame?.gameId || state.activeGame?.id || 'default';
+    state.vpadLayout = saveVpadLayout(gameKey, { ...state.vpadLayout, abxySwap: Boolean(e.target.checked), customMode: true });
+    renderVpadLayout();
+  });
+  els.vpadOpacity?.addEventListener('input', (e) => {
+    const op = Math.max(0.2, Math.min(1.0, (Number(e.target.value) || 80) / 100));
+    const gameKey = state.activeGame?.gameId || state.activeGame?.id || 'default';
+    state.vpadLayout = saveVpadLayout(gameKey, { ...state.vpadLayout, opacity: op, customMode: true });
+    renderVpadLayout();
+  });
+  els.btnVpadReset?.addEventListener('click', () => {
+    const gameKey = state.activeGame?.gameId || state.activeGame?.id || 'default';
+    state.vpadLayout = saveVpadLayout(gameKey, { ...DEFAULT_VPAD_LAYOUT, customMode: false });
+    state.vpadEditMode = false;
+    renderVpadLayout();
   });
 
   // Modifier utility buttons (Skip Movie & Restart Game)
@@ -4737,6 +5676,7 @@ async function boot() {
   applyI18nToDOM();
   applyMobileDropzoneHints();
   applyPlayerOrientationUi();
+  applyHudMenuOrder();
   bindEvents();
   registerServiceWorker();
   await refreshData();

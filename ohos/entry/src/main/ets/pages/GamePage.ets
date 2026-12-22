@@ -8,6 +8,7 @@ import { contrastOnColor } from '../model/Theme';
 import {
   clonePerGameSettings,
   EngineLaunchBundle,
+  FontAdjustmentEntry,
   GamepadLayoutConfig,
   GlobalSettings,
   PerGameSettings,
@@ -115,7 +116,11 @@ struct GamePage {
   @State upscalerVibrance: number = 0;
   @State upscalerGamma: number = 100;
   @State fontScale: number = 100;
+  @State letterSpacingPercent: number = 100;
+  @State lineSpacingPercent: number = 100;
+  @State overflowGuard: boolean = true;
   @State scrollbarScale: number = 100;
+  private activeFontPath: string = '';
 
   @State mixerMaster: number = 100;
   @State mixerBgm: number = 100;
@@ -612,7 +617,12 @@ struct GamePage {
         this.upscalerStrength = saved.upscaler.strength;
         this.upscalerVibrance = saved.upscaler.vibrance;
         this.upscalerGamma = saved.upscaler.gamma;
-        this.fontScale = saved.fontScale;
+        const fontAdj: FontAdjustmentEntry = SettingsService.getInstance().getEffectiveFontAdjustments(this.gameId, saved.fontPath);
+        this.activeFontPath = saved.fontPath;
+        this.fontScale = fontAdj.fontSizePercent;
+        this.letterSpacingPercent = fontAdj.letterSpacingPercent;
+        this.lineSpacingPercent = fontAdj.lineSpacingPercent;
+        this.overflowGuard = fontAdj.overflowGuard;
         this.scrollbarScale = saved.scrollbarScale;
         this.mixerMaster = saved.audioMixer.master;
         this.mixerBgm = saved.audioMixer.bgm;
@@ -740,6 +750,9 @@ struct GamePage {
       next.virtualGamepadAbxySwap = this.gamepadAbxySwap;
       next.gameSpeedPercent = this.gameSpeedPct;
       next.fontScale = this.fontScale;
+      next.letterSpacingPercent = this.letterSpacingPercent;
+      next.lineSpacingPercent = this.lineSpacingPercent;
+      next.overflowGuard = this.overflowGuard;
       next.scrollbarScale = this.scrollbarScale;
       next.upscaler = {
         mode: toUpscalerMode(this.upscalerMode),
@@ -755,6 +768,12 @@ struct GamePage {
         muteMask: this.mixerMuteMask
       };
       svc.savePerGameSettings(this.gameId, next);
+      svc.updateFontAdjustments(this.gameId, this.activeFontPath, {
+        fontSizePercent: this.fontScale,
+        letterSpacingPercent: this.letterSpacingPercent,
+        lineSpacingPercent: this.lineSpacingPercent,
+        overflowGuard: this.overflowGuard
+      });
     } catch (_err) {
       // Best-effort persistence
     }
@@ -792,6 +811,7 @@ struct GamePage {
         this.mixerMuteMask
       );
       alicehub.setFontScale(this.fontScale, this.scrollbarScale);
+      alicehub.setFontAdjustments(this.letterSpacingPercent, this.lineSpacingPercent, this.overflowGuard);
       alicehub.setUpscaler(
         this.upscalerMode,
         this.upscalerStrength,
@@ -801,7 +821,7 @@ struct GamePage {
       if (this.gamepadConfigJson.length > 0) {
         alicehub.setGamepadConfigJson(this.gamepadConfigJson);
       }
-      AiTranslateService.getInstance().attachToNativeBridge(this.aiTranslateEnabled && this.engine === 'xsystem4');
+      AiTranslateService.getInstance().attachToNativeBridge(this.aiTranslateEnabled);
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'applyInitialRuntimeOptions warning: %{public}s', msg);
@@ -1103,6 +1123,9 @@ struct GamePage {
         upscalerVibrance: $upscalerVibrance,
         upscalerGamma: $upscalerGamma,
         fontScale: $fontScale,
+        letterSpacingPercent: $letterSpacingPercent,
+        lineSpacingPercent: $lineSpacingPercent,
+        overflowGuard: $overflowGuard,
         mixerMaster: $mixerMaster,
         mixerBgm: $mixerBgm,
         mixerSe: $mixerSe,

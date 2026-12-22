@@ -6,6 +6,7 @@ import {
   CancelToken,
   CatalogGame,
   EngineLaunchBundle,
+  FontAdjustmentEntry,
   GameEngine,
   GlobalSettings,
   InstalledGameInfo,
@@ -1057,7 +1058,7 @@ export class GameStorageService {
     const opt: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
     opt.maxSelectNumber = 1;
     opt.selectMode = picker.DocumentSelectMode.FILE;
-    opt.fileSuffixFilters = ['.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.xz', '.iso'];
+    opt.fileSuffixFilters = ['.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.xz', '.iso', '.mdf'];
     const uris: string[] = await docPicker.select(opt);
     if (uris.length === 0) {
       return null;
@@ -1518,6 +1519,7 @@ export class GameStorageService {
     ensureDirSync(saveDir);
 
     const perGame: PerGameSettings = SettingsService.getInstance().getPerGameSettings(gameId);
+    const fontAdj: FontAdjustmentEntry = SettingsService.getInstance().getEffectiveFontAdjustments(gameId, perGame.fontPath);
     const env: Record<string, string> = {};
 
     // Upscaler environment variables
@@ -1531,13 +1533,18 @@ export class GameStorageService {
 
     if (perGame.aiTranslateEnabled) {
       env['XSYSTEM4_AI_INJECT_FONTS'] = '1';
+      env['XSYS35_AI_INJECT_FONTS'] = '1';
+      env['SYSTEM3_AI_INJECT_FONTS'] = '1';
     }
 
     const args: string[] = [];
     if (engine === 'system3') {
       args.push('-gamedir', gameDir, '-savedir', saveDir);
     } else if (engine === 'xsystem35') {
-      env['XSYS35_FONT_SCALE'] = perGame.fontScale.toString();
+      env['XSYS35_FONT_SCALE'] = fontAdj.fontSizePercent.toString();
+      env['XSYS35_LETTER_SPACING'] = fontAdj.letterSpacingPercent.toString();
+      env['XSYS35_LINE_SPACING'] = fontAdj.lineSpacingPercent.toString();
+      env['XSYS35_OVERFLOW_GUARD'] = fontAdj.overflowGuard ? '1' : '0';
       args.push('-gamedir', gameDir, '-savedir', saveDir);
       const isSys39: boolean =
         isFilePath(joinPath(gameDir, 'System39.ini')) || isFilePath(joinPath(gameDir, 'System39.ain'));
@@ -1552,6 +1559,10 @@ export class GameStorageService {
       }
     } else {
       // xsystem4
+      env['XSYS4_FONT_SCALE'] = fontAdj.fontSizePercent.toString();
+      env['XSYS4_LETTER_SPACING'] = fontAdj.letterSpacingPercent.toString();
+      env['XSYS4_LINE_SPACING'] = fontAdj.lineSpacingPercent.toString();
+      env['XSYS4_OVERFLOW_GUARD'] = fontAdj.overflowGuard ? '1' : '0';
       args.push('--save-folder', saveDir, '--save-format=rsm');
       if (perGame.fontPath.length > 0 && isFilePath(perGame.fontPath)) {
         args.push('--font-gothic', perGame.fontPath, '--font-mincho', perGame.fontPath);

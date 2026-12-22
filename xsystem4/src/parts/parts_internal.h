@@ -95,6 +95,7 @@ struct parts_text_char {
 	Texture t;
 	Texture t_edge;
 	char ch[4];
+	char display_ch[4];
 	int advance;
 	int cache_idx;
 	Point off;
@@ -340,11 +341,26 @@ struct parts_cp_op {
 	};
 };
 
+struct parts_cp_single_char {
+	enum parts_cp_op_type create_type;
+	int create_w;
+	int create_h;
+	bool has_clear_fill;
+	enum parts_cp_op_type clear_fill_type;
+	struct parts_cp_fill clear_fill;
+	enum parts_cp_op_type text_op_type;
+	struct parts_cp_text text;
+};
+
 struct parts_construction_process {
 	struct parts_common common;
 	TAILQ_HEAD(, parts_cp_op) ops;
 	bool needs_build;
 	bool needs_pixel_snapshot;
+	bool single_char_valid;
+	char single_char_raw[4];
+	char single_char_display[4];
+	struct parts_cp_single_char *single_char_snap;
 };
 
 enum parts_flash_blend_mode {
@@ -765,6 +781,9 @@ static inline bool parts_subtree_has_text(const struct parts *p)
 	for (int i = 0; i < PARTS_NR_STATES; i++) {
 		if (p->states[i].type == PARTS_TEXT)
 			return true;
+		if (p->states[i].type == PARTS_CONSTRUCTION_PROCESS
+				&& p->states[i].cproc.single_char_valid)
+			return true;
 	}
 	struct parts *child;
 	PARTS_FOREACH_CHILD(child, p) {
@@ -1029,7 +1048,19 @@ void parts_set_mixed_display_text(bool enable);
 void parts_set_allow_mixed_display_text(bool allow);
 bool parts_uses_mixed_display_text(void);
 char *parts_prepare_display_text(const char *text);
+struct parts_mixed_display_ops {
+	bool (*uses_mixed)(void);
+	char *(*prepare_display)(const char *text);
+	bool (*set_text_display)(struct parts *parts, struct parts_text *t, const char *display);
+	bool (*set_cproc_display)(struct parts *parts, struct parts_construction_process *cproc, const char *display);
+};
+void parts_register_mixed_display_ops(const struct parts_mixed_display_ops *ops);
 void parts_text_append(struct parts *parts, struct parts_text *t, struct string *text);
+const char *parts_text_append_display_char_raw(struct parts_text *t, const char *str, const char *display);
+bool parts_text_set_display_override(struct parts *parts, struct parts_text *t, const char *display);
+bool parts_cproc_set_single_char_display(struct parts *parts, struct parts_construction_process *cproc,
+		const char *display);
+void parts_cproc_free_single_char_snap(struct parts_construction_process *cproc);
 bool parts_animation_set_cg_by_index(struct parts *parts, struct parts_animation *anim,
 		int cg_no, int nr_frames, int frame_time);
 bool parts_animation_set_cg(struct parts *parts, struct parts_animation *anim,

@@ -316,14 +316,40 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "movieActive", modifier_api_is_movie_playing());
 		return res;
 	}
-	if (strcmp(op, "scale") == 0) {
+	if (strcmp(op, "scale") == 0 || strcmp(op, "fontAdjustments") == 0) {
 		const cJSON *j_font = cJSON_GetObjectItemCaseSensitive(q, "font");
 		const cJSON *j_sb = cJSON_GetObjectItemCaseSensitive(q, "scrollbar");
+		const cJSON *j_ls = cJSON_GetObjectItemCaseSensitive(q, "letterSpacing");
+		const cJSON *j_lh = cJSON_GetObjectItemCaseSensitive(q, "lineSpacing");
+		const cJSON *j_og = cJSON_GetObjectItemCaseSensitive(q, "overflowGuard");
 		int font = j_font ? j_font->valueint : modifier_api_get_font_scale();
 		int sb = j_sb ? j_sb->valueint : modifier_api_get_scrollbar_scale();
-		modifier_api_set_ui_scale(font, sb);
+		if (j_font || j_sb)
+			modifier_api_set_ui_scale(font, sb);
+		if (j_ls && cJSON_IsNumber(j_ls))
+			modifier_api_set_letter_spacing(j_ls->valueint);
+		if (j_lh && cJSON_IsNumber(j_lh))
+			modifier_api_set_line_spacing(j_lh->valueint);
+		if (j_og && (cJSON_IsBool(j_og) || cJSON_IsNumber(j_og))) {
+			bool og = cJSON_IsTrue(j_og) || (cJSON_IsNumber(j_og) && j_og->valueint != 0);
+			modifier_api_set_overflow_guard(og);
+		}
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
+		cJSON_AddNumberToObject(res, "font", modifier_api_get_font_scale());
+		cJSON_AddNumberToObject(res, "scrollbar", modifier_api_get_scrollbar_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", modifier_api_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", modifier_api_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", modifier_api_get_overflow_guard());
+		return res;
+	}
+	if (strcmp(op, "getFontAdjustments") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "font", modifier_api_get_font_scale());
+		cJSON_AddNumberToObject(res, "scrollbar", modifier_api_get_scrollbar_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", modifier_api_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", modifier_api_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", modifier_api_get_overflow_guard());
 		return res;
 	}
 	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {
@@ -413,12 +439,35 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", xsystem35_get_ctrl_skip());
 		return res;
 	}
-	if (strcmp(op, "scale") == 0) {
-		int font = get_optional_int(q, "font", 100);
-		xsystem35_set_font_scale(font);
+	if (strcmp(op, "scale") == 0 || strcmp(op, "fontAdjustments") == 0) {
+		const cJSON *j_font = cJSON_GetObjectItemCaseSensitive(q, "font");
+		const cJSON *j_ls = cJSON_GetObjectItemCaseSensitive(q, "letterSpacing");
+		const cJSON *j_lh = cJSON_GetObjectItemCaseSensitive(q, "lineSpacing");
+		const cJSON *j_og = cJSON_GetObjectItemCaseSensitive(q, "overflowGuard");
+		if (j_font && cJSON_IsNumber(j_font))
+			xsystem35_set_font_scale(j_font->valueint);
+		if (j_ls && cJSON_IsNumber(j_ls))
+			xsystem35_set_letter_spacing(j_ls->valueint);
+		if (j_lh && cJSON_IsNumber(j_lh))
+			xsystem35_set_line_spacing(j_lh->valueint);
+		if (j_og && (cJSON_IsBool(j_og) || cJSON_IsNumber(j_og))) {
+			bool og = cJSON_IsTrue(j_og) || (cJSON_IsNumber(j_og) && j_og->valueint != 0);
+			xsystem35_set_overflow_guard(og);
+		}
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
 		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", xsystem35_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", xsystem35_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", xsystem35_get_overflow_guard());
+		return res;
+	}
+	if (strcmp(op, "getFontAdjustments") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", xsystem35_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", xsystem35_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", xsystem35_get_overflow_guard());
 		return res;
 	}
 	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {

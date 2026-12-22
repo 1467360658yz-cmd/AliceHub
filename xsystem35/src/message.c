@@ -56,7 +56,7 @@ static int frameDot;
 /* 現在の文字表示位置 */
 static SDL_Point msgcur;
 static bool nextLineIsAfterKaigyou = false;
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 static bool s35_in_utf8_wrap_page = false;
 #endif
 
@@ -768,7 +768,7 @@ static void s35_draw_raw_message_ex(const char *m, bool allow_wait) {
 			s35_advance_cursor_line();
 			if (nextLineIsAfterKaigyou) {
 				sys_hit_any_key();
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 				s35_in_utf8_wrap_page = true;
 				msg_nextPage(true);
 				s35_in_utf8_wrap_page = false;
@@ -799,7 +799,7 @@ static void s35_draw_raw_message(const char *m) {
 	s35_draw_raw_message_ex(m, true);
 }
 
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 static void s35_draw_utf8_message(const char *tr_utf) {
 	if (!tr_utf || !*tr_utf)
 		return;
@@ -1157,11 +1157,23 @@ void msg_putMessage(const char *m) {
 			return;
 		}
 	}
-#elif defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
-	if (texthook_windows_is_inject_enabled() && m && *m) {
-		char *source = toUTF8(m);
-		char *translated = texthook_windows_translate_for_inject(source, msgskip_isSkipping());
-		free(source);
+#elif defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX) || ALICEHUB_S35_CALLBACK_AI
+	if (m && *m) {
+		char *translated = NULL;
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+		if (texthook_windows_is_inject_enabled()) {
+			char *source = toUTF8(m);
+			translated = texthook_windows_translate_for_inject(source, msgskip_isSkipping());
+			free(source);
+		}
+#endif
+#if ALICEHUB_S35_CALLBACK_AI
+		if (!translated && texthook_alicehub_is_inject_enabled()) {
+			char *source = toUTF8(m);
+			translated = texthook_alicehub_translate_for_inject(source, msgskip_isSkipping());
+			free(source);
+		}
+#endif
 		if (translated) {
 			s35_draw_utf8_message(translated);
 			free(translated);
@@ -1252,7 +1264,7 @@ void msg_nextPage(bool innerclear) {
 	msgcur.y = msg.win->y + s35_effective_line_increment();
 	
 	if (nextLineIsAfterKaigyou) {
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 		if (msg.mg_getString && !s35_in_utf8_wrap_page) msgget_at_a();
 #else
 		if (msg.mg_getString) msgget_at_a();

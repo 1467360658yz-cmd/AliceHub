@@ -22,6 +22,22 @@ public sealed class RuntimeControlPreferences
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    public static readonly IReadOnlyList<string> DefaultMenuSectionOrder = Array.AsReadOnly(
+    [
+        "playback",
+        "quicksave",
+        "restart",
+        "mixer",
+        "uiscale",
+        "upscaler",
+        "livestate",
+        "locks",
+        "resources",
+        "characters",
+        "items",
+        "actions",
+    ]);
+
     public bool FloatingControlsEnabled { get; set; }
     public int GameSpeedPercent { get; set; } = DefaultSpeedPercent;
     public bool ShowCtrlShortcutPill { get; set; } = true;
@@ -30,6 +46,28 @@ public sealed class RuntimeControlPreferences
     public int System3LockMask { get; set; }
     public double? OverlayLeft { get; set; }
     public double? OverlayTop { get; set; }
+    public List<string>? MenuSectionOrder { get; set; }
+
+    public static List<string> NormalizeMenuSectionOrder(IReadOnlyList<string>? raw)
+    {
+        var valid = new HashSet<string>(DefaultMenuSectionOrder, StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(DefaultMenuSectionOrder.Count);
+        if (raw is not null)
+        {
+            foreach (string item in raw)
+            {
+                string key = (item ?? string.Empty).Trim().ToLowerInvariant();
+                if (valid.Contains(key) && !result.Contains(key, StringComparer.OrdinalIgnoreCase))
+                    result.Add(key);
+            }
+        }
+        foreach (string defKey in DefaultMenuSectionOrder)
+        {
+            if (!result.Contains(defKey, StringComparer.OrdinalIgnoreCase))
+                result.Add(defKey);
+        }
+        return result;
+    }
 
     public static int ClampSpeed(int speedPercent) =>
         Math.Clamp(speedPercent, MinSpeedPercent, MaxSpeedPercent);
@@ -37,6 +75,8 @@ public sealed class RuntimeControlPreferences
     public void Normalize()
     {
         GameSpeedPercent = ClampSpeed(GameSpeedPercent);
+        if (MenuSectionOrder is { Count: > 0 })
+            MenuSectionOrder = NormalizeMenuSectionOrder(MenuSectionOrder);
     }
 
     public static RuntimeControlPreferences Load(string dataRoot, string instanceId)

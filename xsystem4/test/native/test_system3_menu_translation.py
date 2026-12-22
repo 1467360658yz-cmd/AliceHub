@@ -29,7 +29,7 @@ def menu_harness():
         + DRAW_START
         + block("std::string injected_utf8_storage;")
         + DRAW_END
-        + block("void ags_android_clear_pending_menu_draws()\n{")
+        + block("void ags_android_clear_pending_menu_draws()\n{", "\n#endif\n\nvoid ags_pc98_font_unload")
         + CHECKS
     )
 
@@ -127,7 +127,7 @@ class System3MenuTranslationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "menu"
             subprocess.run(
-                [os.environ.get("CXX", "c++"), "-std=c++17", "-O1", "-I", SYSTEM3,
+                [os.environ.get("CXX", "c++"), "-std=c++17", "-O1", "-D__ANDROID__", "-I", SYSTEM3,
                  "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
                  "-x", "c++", "-", "-o", exe],
                 input=menu_harness(), text=True, check=True,

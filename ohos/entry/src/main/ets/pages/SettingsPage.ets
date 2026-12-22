@@ -44,6 +44,7 @@ import {
   TriTonePaletteSwatch
 } from '../components/AndroidUiKit';
 import { AiTranslateSheet } from '../components/AiTranslateSheet';
+import { WebDavSettingsSheet } from '../components/WebDavSettingsSheet';
 
 interface ThemeModeOption {
   key: ThemeMode;
@@ -146,6 +147,7 @@ struct SettingsPage {
   @State private onlineInstallToggleOn: boolean = false;
   @State private onlineInstallToggleRev: number = 0;
   @State private showAiSheet: boolean = false;
+  @State private showWebDavSheet: boolean = false;
   @State private showLicensesDialog: boolean = false;
   @State private showAboutDialog: boolean = false;
 
@@ -185,6 +187,11 @@ struct SettingsPage {
     }
     if (this.showAiSheet) {
       this.showAiSheet = false;
+      this.reloadData();
+      return true;
+    }
+    if (this.showWebDavSheet) {
+      this.showWebDavSheet = false;
       this.reloadData();
       return true;
     }
@@ -493,6 +500,13 @@ struct SettingsPage {
     return m.length > 0 ? m : '未配置';
   }
 
+  private webDavSummaryValue(): string {
+    if (this.settings.webDavUrl.trim().length === 0) {
+      return '未配置';
+    }
+    return this.settings.webDavEnabled ? '已开启' : '已配置';
+  }
+
   private storageSubtitleText(): string {
     return '游戏 ' + formatBytes(this.gamesSizeBytes) + ' · 存档 ' + formatBytes(this.savesSizeBytes);
   }
@@ -695,6 +709,18 @@ struct SettingsPage {
                 palette: this.palette(),
                 onRowClick: () => {
                   this.showAiSheet = true;
+                }
+              })
+
+              CardDivider({ palette: this.palette() })
+
+              ActionRowItem({
+                iconRes: $r('app.media.ic_cloud_sync'),
+                rowTitle: 'WebDAV 存档同步',
+                rowValue: this.webDavSummaryValue(),
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.showWebDavSheet = true;
                 }
               })
 
@@ -1694,6 +1720,19 @@ struct SettingsPage {
           palette: this.palette(),
           onClose: () => {
             this.showAiSheet = false;
+            this.reloadData();
+          },
+          onConfigSaved: () => {
+            this.reloadData();
+          }
+        })
+      }
+
+      if (this.showWebDavSheet) {
+        WebDavSettingsSheet({
+          palette: this.palette(),
+          onClose: () => {
+            this.showWebDavSheet = false;
             this.reloadData();
           },
           onConfigSaved: () => {

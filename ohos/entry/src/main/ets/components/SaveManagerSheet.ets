@@ -25,6 +25,9 @@ export struct SaveManagerSheet {
   @Prop accentHex: string = '#3F51B5';
   @Prop saveDir: string = '';
   @Prop canInstallAllCg: boolean = false;
+  @Prop canEditRance10Save: boolean = false;
+  @Prop canExportPcSave: boolean = false;
+  @Prop webDavConfigured: boolean = false;
   @Prop saves: SaveFileEntry[] = [];
   @Prop busy: boolean = false;
   @Prop busyTitle: string = '';
@@ -37,8 +40,11 @@ export struct SaveManagerSheet {
   onClose: () => void = () => {};
   onRefreshSaves: () => void = () => {};
   onInstallAllCgSave: () => void = () => {};
+  onWebDavSync: () => void = () => {};
+  onOpenRance10Editor: () => void = () => {};
   onImportSaves: () => void = () => {};
   onExportSave: (entry: SaveFileEntry) => void = (_entry: SaveFileEntry) => {};
+  onExportPcSave: (entry: SaveFileEntry) => void = (_entry: SaveFileEntry) => {};
   onDeleteSave: (entry: SaveFileEntry) => void = (_entry: SaveFileEntry) => {};
   onCancelTransfer: () => void = () => {};
 
@@ -204,6 +210,61 @@ export struct SaveManagerSheet {
               this.onImportSaves();
             })
 
+            Row({ space: 8 }) {
+              Button() {
+                Row({ space: 6 }) {
+                  Image($r('app.media.ic_cloud_sync'))
+                    .width(16)
+                    .height(16)
+                    .objectFit(ImageFit.Contain)
+                    .fillColor(this.tunedAccent())
+                  Text(this.webDavConfigured ? 'WebDAV 云同步' : '配置 WebDAV')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.tunedAccent())
+                }
+                .alignItems(VerticalAlign.Center)
+                .justifyContent(FlexAlign.Center)
+              }
+              .layoutWeight(1)
+              .height(40)
+              .backgroundColor(tonalButtonBg(this.resolvedAccent(), this.palette))
+              .borderRadius(12)
+              .enabled(!this.busy)
+              .opacity(this.busy ? 0.5 : 1.0)
+              .onClick(() => {
+                this.onWebDavSync();
+              })
+
+              if (this.canEditRance10Save) {
+                Button() {
+                  Row({ space: 6 }) {
+                    Image($r('app.media.ic_tune'))
+                      .width(16)
+                      .height(16)
+                      .objectFit(ImageFit.Contain)
+                      .fillColor(this.tunedAccent())
+                    Text('离线修改存档')
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.tunedAccent())
+                  }
+                  .alignItems(VerticalAlign.Center)
+                  .justifyContent(FlexAlign.Center)
+                }
+                .layoutWeight(1)
+                .height(40)
+                .backgroundColor(tonalButtonBg(this.resolvedAccent(), this.palette))
+                .borderRadius(12)
+                .enabled(!this.busy)
+                .opacity(this.busy ? 0.5 : 1.0)
+                .onClick(() => {
+                  this.onOpenRance10Editor();
+                })
+              }
+            }
+            .width('100%')
+
             Text('安装全 CG 存档前会自动备份已有存档到隐藏备份目录，无需担心进度丢失。')
               .fontSize(12)
               .lineHeight(17)
@@ -361,6 +422,20 @@ export struct SaveManagerSheet {
                     .onClick(() => {
                       this.onExportSave(sv);
                     })
+
+                    if (this.canExportPcSave && sv.name.toLowerCase().endsWith('.asd')) {
+                      Button('PC')
+                        .height(34)
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.tunedAccent())
+                        .backgroundColor(tonalButtonBg(this.resolvedAccent(), this.palette))
+                        .borderRadius(17)
+                        .padding({ left: 10, right: 10 })
+                        .onClick(() => {
+                          this.onExportPcSave(sv);
+                        })
+                    }
 
                     Stack({ alignContent: Alignment.Center }) {
                       Image($r('app.media.ic_action_delete'))

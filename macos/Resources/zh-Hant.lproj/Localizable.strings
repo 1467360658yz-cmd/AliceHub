@@ -2352,8 +2352,6 @@
 	<string>使用者名稱</string>
 	<key>密码</key>
 	<string>密碼</string>
-	<key>显示</key>
-	<string>顯示</string>
 	<key>隐藏</key>
 	<string>隱藏</string>
 	<key>远程路径</key>
@@ -2762,5 +2760,93 @@
 	<string>支持正版</string>
 	<key>选择正版商店前往购买或访问官方页面</key>
 	<string>選擇正版商店前往購買或造訪官方頁面</string>
+	<key>连接成功，但返回为空</key>
+	<string>連線成功，但回傳內容為空</string>
+	<key>启用 AI 实时翻译</key>
+	<string>啟用 AI 即時翻譯</string>
+	<key>翻译模式</key>
+	<string>翻譯模式</string>
+	<key>悬浮字幕</key>
+	<string>懸浮字幕</string>
+	<key>注入替换</key>
+	<string>注入替換</string>
+	<key>透明字幕背景</key>
+	<string>透明字幕背景</string>
+	<key>AI 实时翻译</key>
+	<string>AI 即時翻譯</string>
+	<key>支持 System 4、System 3.5 与 System 1–3 引擎文本捕获；注入替换模式可在下次文本输出时直接替换对话框内容。</key>
+	<string>支援 System 4、System 3.5 與 System 1–3 引擎文字擷取；注入替換模式可在下次文字輸出時直接替換對話框內容。</string>
+	<key>服务商与模型</key>
+	<string>服務商與模型</string>
+	<key>服务商预设</key>
+	<string>服務商預設</string>
+	<key>API 地址</key>
+	<string>API 位址</string>
+	<key>API 密钥</key>
+	<string>API 金鑰</string>
+	<key>模型名称</key>
+	<string>模型名稱</string>
+	<key>目标语言</key>
+	<string>目標語言</string>
+	<key>繁體中文</key>
+	<string>繁體中文</string>
+	<key>한국어</key>
+	<string>한국어</string>
+	<key>采样温度</key>
+	<string>取樣溫度</string>
+	<key>自定义提示词</key>
+	<string>自訂提示詞</string>
+	<key>留空使用默认视觉小说翻译提示词</key>
+	<string>留空使用預設視覺小說翻譯提示詞</string>
+	<key>连接测试与缓存</key>
+	<string>連線測試與快取</string>
+	<key>测试翻译连接</key>
+	<string>測試翻譯連線</string>
+	<key>已清空翻译缓存</key>
+	<string>已清空翻譯快取</string>
+	<key>清空翻译缓存</key>
+	<string>清空翻譯快取</string>
+	<key>排版微调</key>
+	<string>排版微調</string>
+	<key>字间距</key>
+	<string>字間距</string>
+	<key>行间距</key>
+	<string>行間距</string>
+	<key>防溢出保护</key>
+	<string>防溢出保護</string>
+	<key>排版参数按游戏与当前字体内容哈希独立保存，切换字体时自动切换对应微调配置。</key>
+	<string>排版參數依遊戲與目前字型內容雜湊獨立儲存，切換字型時自動切換對應微調設定。</string>
+	<key>当前调教点 TP</key>
+	<string>目前調教點 TP</string>
+	<key>调教点上限</key>
+	<string>調教點上限</string>
+	<key>当前怒气 VP</key>
+	<string>目前怒氣 VP</string>
+	<key>最大怒气 VP</key>
+	<string>最大怒氣 VP</string>
+	<key>战斗成员属性</key>
+	<string>戰鬥成員屬性</string>
+	<key>容貌</key>
+	<string>容貌</string>
+	<key>精神</key>
+	<string>精神</string>
+	<key>精神上限</key>
+	<string>精神上限</string>
+	<key>避孕药</key>
+	<string>避孕藥</string>
+	<key>评级</key>
+	<string>評級</string>
+	<key>稀有度</key>
+	<string>稀有度</string>
+	<key>人材属性</key>
+	<string>人材屬性</string>
+	<key>调整菜单顺序</key>
+	<string>調整選單順序</string>
+	<key>翻译设置</key>
+	<string>翻譯設定</string>
+	<key>自定义局内修改器菜单各分组的显示顺序。</key>
+	<string>自訂局內修改器選單各分組的顯示順序。</string>
+	<key>恢复默认顺序</key>
+	<string>恢復預設順序</string>
 </dict>
 </plist>

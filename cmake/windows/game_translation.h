@@ -14,6 +14,7 @@
 #pragma pop_macro("ERROR")
 #else
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
 #include <sys/socket.h>
@@ -130,6 +131,10 @@ static inline bool alicehub_translation_wait(int fd, short events, uint64_t dead
 	}
 }
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 static inline bool alicehub_translation_io(int fd, char *buf, size_t len, bool writing, uint64_t deadline, bool (*pump)(void))
 {
 	size_t done = 0;
@@ -169,9 +174,17 @@ static inline char *alicehub_translation_request(char kind, const char *text, bo
 	const char *name = getenv("ALICEHUB_TRANSLATION_PIPE");
 	if (!alicehub_translation_valid_path(name))
 		return NULL;
-	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0)
 		return NULL;
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+	int fl = fcntl(fd, F_GETFL, 0);
+	if (fl >= 0)
+		(void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+	int nosig = 1;
+	(void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
 	struct sockaddr_un addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;

@@ -20,6 +20,9 @@ EXPORTS = {
                   '_xsystem35_set_ctrl_skip', '_xsystem35_get_ctrl_skip',
                   '_xsystem35_set_audio_mixer', '_xsystem35_get_audio_mixer_json',
                   '_xsystem35_set_font_scale', '_xsystem35_get_font_scale',
+                  '_xsystem35_set_letter_spacing', '_xsystem35_get_letter_spacing',
+                  '_xsystem35_set_line_spacing', '_xsystem35_get_line_spacing',
+                  '_xsystem35_set_overflow_guard', '_xsystem35_get_overflow_guard',
                   '_xsystem35_reload_upscaler'},
 
     'system3': {'_system3_main', '_alicehub_s3_current_game',
@@ -27,6 +30,11 @@ EXPORTS = {
                 '_alicehub_s3_get_game_locks', '_alicehub_s3_apply_action',
                 '_alicehub_s3_request_restart', '_alicehub_s3_save_screenshot'},
 }
+for engine, prefix in (('xsystem4', '_alicehub_xsystem4_'),
+                       ('xsystem35', '_xsystem35_'), ('system3', '_alicehub_s3_')):
+    EXPORTS[engine].update(prefix + symbol for symbol in (
+        'set_ai_callback', 'set_ai_enabled', 'set_text_capture_enabled',
+        'submit_ai_translation', 'poll_captured_text'))
 
 
 class EngineIsolationChecks(unittest.TestCase):

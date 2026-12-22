@@ -25,7 +25,7 @@
 
   <!-- Hidden file pickers -->
   <input id="folder-input" type="file" webkitdirectory directory multiple hidden />
-  <input id="zip-input" type="file" accept=".zip,application/zip" hidden />
+  <input id="zip-input" type="file" accept=".zip,.iso,.mdf,application/zip" hidden />
   <input id="save-zip-input" type="file" accept=".zip,application/zip" hidden />
   <input id="custom-font-input" type="file" accept=".ttf,.otf,.ttc" hidden />
 
@@ -261,6 +261,7 @@
     <!-- Full-Bleed Responsive Canvas Stage -->
     <div id="player-stage" class="player-stage">
       <canvas id="canvas" class="game-canvas" tabindex="0"></canvas>
+      <div id="ai-subtitle-bar" class="ai-subtitle-bar" hidden aria-live="polite"></div>
 
       <div id="player-loading" class="player-loading" hidden>
         <div class="spinner" aria-hidden="true"></div>
@@ -273,6 +274,25 @@
 
     <!-- Responsive Virtual Touch Controls (docked below canvas in mobile portrait; translucent overlay in landscape/desktop) -->
     <div id="vpad-overlay" class="vpad-overlay" hidden>
+      <div id="vpad-edit-bar" class="vpad-edit-bar">
+        <button type="button" id="btn-vpad-edit" class="vpad-pill" data-i18n="vpad.editLayout">编辑布局</button>
+        <div id="vpad-edit-tools" class="vpad-edit-tools" hidden>
+          <select id="vpad-add-select" class="panel-select vpad-add-select"></select>
+          <button type="button" id="btn-vpad-add" class="vpad-pill" data-i18n="vpad.addControl">添加</button>
+          <label class="vpad-inline-opt">
+            <input type="checkbox" id="vpad-abxy-swap" />
+            <span data-i18n="vpad.abxySwap">ABXY互换</span>
+          </label>
+          <label class="vpad-inline-opt">
+            <span data-i18n="vpad.opacity">透明度</span>
+            <input type="range" id="vpad-opacity" min="20" max="100" step="5" value="80" />
+          </label>
+          <button type="button" id="btn-vpad-reset" class="vpad-pill" data-i18n="vpad.resetLayout">重置</button>
+        </div>
+      </div>
+
+      <div id="vpad-custom-layer" class="vpad-custom-layer" hidden></div>
+
       <div id="vpad-dpad" class="vpad-dpad" aria-label="Direction pad">
         <button type="button" id="vpad-up" class="vpad-btn vpad-up" aria-label="Up">▲</button>
         <button type="button" id="vpad-left" class="vpad-btn vpad-left" aria-label="Left">◀</button>
@@ -310,6 +330,35 @@
         </div>
       </div>
 
+      <details id="webdav-config-section" class="webdav-panel">
+        <summary class="webdav-summary" data-i18n="webdav.title">WebDAV 云存档同步设置</summary>
+        <div class="webdav-grid">
+          <div class="setting-group">
+            <label class="field-label" for="webdav-url" data-i18n="webdav.url">WebDAV 服务器地址</label>
+            <input id="webdav-url" type="url" class="panel-input" placeholder="https://dav.example.com/dav" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="webdav-remote-path" data-i18n="webdav.remotePath">远端路径</label>
+            <input id="webdav-remote-path" type="text" class="panel-input" value="/AliceHub/Saves" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="webdav-username" data-i18n="webdav.username">用户名</label>
+            <input id="webdav-username" type="text" class="panel-input" autocomplete="username" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="webdav-password" data-i18n="webdav.password">密码 / 应用专用密码</label>
+            <input id="webdav-password" type="password" class="panel-input" autocomplete="current-password" />
+          </div>
+        </div>
+        <div class="panel-footer-row">
+          <span id="webdav-status" class="panel-hint"></span>
+          <div class="webdav-actions">
+            <button type="button" id="btn-webdav-test" class="btn btn-secondary" data-i18n="webdav.test">测试连接</button>
+            <button type="button" id="btn-webdav-save" class="btn btn-primary" data-i18n="webdav.save">保存配置</button>
+          </div>
+        </div>
+      </details>
+
       <div id="save-empty" class="save-empty" hidden data-i18n="saves.empty">暂无本地存档。开始游戏并保存后，存档会显示在这里。</div>
       <div id="save-list" class="save-list"></div>
     </div>
@@ -339,6 +388,7 @@
         <button type="button" id="tab-btn-quicksave" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-quicksave" data-panel-tab="quicksave" data-i18n="panel.tabQuickSave">即时存档</button>
         <button type="button" id="tab-btn-display" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-display" data-panel-tab="display" data-i18n="panel.tabDisplay">画面与字体</button>
         <button type="button" id="tab-btn-modifier" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-modifier" data-panel-tab="modifier" data-i18n="panel.tabModifier">修改器</button>
+        <button type="button" id="tab-btn-ai" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-ai" data-panel-tab="ai" data-i18n="panel.tabAi">AI 翻译</button>
         <button type="button" id="tab-btn-shortcuts" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-tab-shortcuts" data-panel-tab="shortcuts" data-i18n="panel.tabShortcuts">快捷键</button>
       </div>
 
@@ -431,14 +481,36 @@
         <div id="display-uiscale-group" class="setting-group">
           <div class="mixer-row">
             <label class="mixer-label" for="uiscale-font" data-i18n="display.fontScale">游戏字体缩放</label>
-            <input id="uiscale-font" type="range" min="80" max="160" step="5" value="100" class="panel-slider" />
+            <input id="uiscale-font" type="range" min="75" max="160" step="5" value="100" class="panel-slider" />
             <span id="uiscale-font-val" class="panel-val">100%</span>
           </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="uiscale-letter-spacing" data-i18n="display.letterSpacing">字间距缩放</label>
+            <input id="uiscale-letter-spacing" type="range" min="50" max="200" step="5" value="100" class="panel-slider" />
+            <span id="uiscale-letter-spacing-val" class="panel-val">100%</span>
+          </div>
+          <div class="mixer-row">
+            <label class="mixer-label" for="uiscale-line-spacing" data-i18n="display.lineSpacing">行间距缩放</label>
+            <input id="uiscale-line-spacing" type="range" min="50" max="200" step="5" value="100" class="panel-slider" />
+            <span id="uiscale-line-spacing-val" class="panel-val">100%</span>
+          </div>
+          <label class="toggle-row">
+            <span data-i18n="display.overflowGuard">字体溢出保护</span>
+            <input type="checkbox" id="toggle-overflow-guard" class="toggle-input" checked />
+          </label>
           <div class="mixer-row" id="uiscale-scrollbar-row">
             <label class="mixer-label" for="uiscale-scrollbar" data-i18n="display.scrollbarScale">滚动条缩放</label>
             <input id="uiscale-scrollbar" type="range" min="80" max="180" step="5" value="100" class="panel-slider" />
             <span id="uiscale-scrollbar-val" class="panel-val">100%</span>
           </div>
+        </div>
+
+        <div id="hud-order-group" class="setting-group">
+          <div class="setting-row">
+            <span class="setting-label" data-i18n="display.hudOrderTitle">HUD 菜单排序</span>
+            <button type="button" id="btn-hud-order-reset" class="btn btn-ghost btn-sm" data-i18n="display.hudOrderReset">恢复默认顺序</button>
+          </div>
+          <div id="hud-order-list" class="hud-order-list"></div>
         </div>
 
         <div class="panel-footer-row">
@@ -465,6 +537,61 @@
             <h3 class="setting-heading" data-i18n="mod.actionsTitle">快捷操作</h3>
             <div id="mod-actions-list" class="mod-actions-grid"></div>
           </div>
+          <div id="mod-cheat-section" class="setting-group" hidden>
+            <h3 class="setting-heading" data-i18n="mod.cheatTitle">作弊码输入</h3>
+            <div class="mod-inline-row">
+              <input id="mod-cheat-input" type="text" class="panel-input" data-i18n-placeholder="mod.cheatPlaceholder" placeholder="输入游戏作弊码…" autocomplete="off" />
+              <button type="button" id="btn-mod-cheat-submit" class="btn btn-primary" data-i18n="mod.apply">执行</button>
+            </div>
+          </div>
+          <div id="mod-encounter-section" class="setting-group" hidden>
+            <h3 class="setting-heading" data-i18n="mod.encounterTitle">遇敌率控制</h3>
+            <div class="mod-enc-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-r02-enc="0">0%</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-r02-enc="50">50%</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-r02-enc="100">100%</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-r02-enc="200">200%</button>
+              <button type="button" id="btn-mod-enc-clear" class="btn btn-ghost btn-sm" data-i18n="mod.encounterClear">清空遇敌值</button>
+              <button type="button" id="btn-mod-enc-trigger" class="btn btn-ghost btn-sm" data-i18n="mod.encounterTrigger">下一步遇敌</button>
+            </div>
+          </div>
+          <div id="mod-resources-section" class="setting-group" hidden>
+            <div class="mod-sr-items-header">
+              <h3 class="setting-heading" data-i18n="mod.resourcesTitle">数值资源修改</h3>
+              <button type="button" id="btn-mod-resources-apply" class="btn btn-primary btn-sm" data-i18n="mod.apply">应用</button>
+            </div>
+            <div id="mod-resources-list" class="mod-form-grid"></div>
+          </div>
+          <div id="mod-chars-section" class="setting-group" hidden>
+            <div class="mod-sr-items-header">
+              <h3 class="setting-heading" data-i18n="mod.charsTitle">角色 / 武将 / 成员属性编辑</h3>
+              <button type="button" id="btn-mod-char-refresh" class="btn btn-ghost btn-sm" data-i18n="mod.srItemsRefresh">刷新</button>
+            </div>
+            <div class="mod-inline-row">
+              <select id="mod-char-group-select" class="panel-select"></select>
+              <select id="mod-char-select" class="panel-select"></select>
+            </div>
+            <div id="mod-char-fields" class="mod-form-grid"></div>
+            <div class="panel-footer-row">
+              <span></span>
+              <button type="button" id="btn-mod-char-apply" class="btn btn-primary btn-sm" data-i18n="mod.apply">应用</button>
+            </div>
+          </div>
+          <div id="mod-save-tools-section" class="setting-group" hidden>
+            <div class="mod-sr-items-header">
+              <h3 class="setting-heading" data-i18n="mod.saveToolsTitle">存档编辑与 PC 互通导出</h3>
+              <button type="button" id="btn-mod-save-reload" class="btn btn-ghost btn-sm" data-i18n="mod.srItemsRefresh">刷新</button>
+            </div>
+            <div class="mod-inline-row">
+              <select id="mod-save-file-select" class="panel-select"></select>
+              <button type="button" id="btn-mod-save-export-pc" class="btn btn-secondary btn-sm" data-i18n="mod.exportPcSave">导出 PC 兼容存档</button>
+            </div>
+            <div id="mod-save-fields" class="mod-form-grid"></div>
+            <div class="panel-footer-row">
+              <span id="mod-save-summary-hint" class="panel-hint"></span>
+              <button type="button" id="btn-mod-save-write" class="btn btn-primary btn-sm" data-i18n="mod.writeSave">写入存档</button>
+            </div>
+          </div>
           <div id="mod-sr-items-section" class="setting-group" hidden>
             <div class="mod-sr-items-header">
               <h3 class="setting-heading" data-i18n="mod.srItemsTitle">自选物品</h3>
@@ -478,7 +605,65 @@
         </div>
       </div>
 
-      <!-- Tab 5: Keyboard Shortcuts -->
+      <!-- Tab 5: Built-in 3-Engine AI Live Translation -->
+      <div id="panel-tab-ai" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-ai" hidden>
+        <div class="setting-group">
+          <label class="toggle-row">
+            <span data-i18n="ai.enable">启用内置 AI 实时翻译（System 4 / 3.5 / 3）</span>
+            <input type="checkbox" id="ai-toggle-enable" class="toggle-input" />
+          </label>
+          <div class="setting-row">
+            <label class="setting-label" for="ai-mode-select" data-i18n="ai.mode">译文显示模式</label>
+            <select id="ai-mode-select" class="panel-select">
+              <option value="both" data-i18n="ai.modeBoth">字幕叠加 + 画面注入</option>
+              <option value="subtitle" data-i18n="ai.modeSubtitle">仅字幕栏显示</option>
+              <option value="inject" data-i18n="ai.modeInject">仅注入引擎缓存</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label class="setting-label" for="ai-preset-select" data-i18n="ai.preset">模型服务预设</label>
+            <select id="ai-preset-select" class="panel-select">
+              <option value="deepseek">DeepSeek</option>
+              <option value="openai">OpenAI</option>
+              <option value="claude">Anthropic Claude</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="ollama">Ollama (Local)</option>
+            </select>
+          </div>
+        </div>
+        <div class="ai-form-grid">
+          <div class="setting-group">
+            <label class="field-label" for="ai-api-url" data-i18n="ai.apiUrl">API Base URL</label>
+            <input id="ai-api-url" type="url" class="panel-input" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="ai-api-key" data-i18n="ai.apiKey">API Key</label>
+            <input id="ai-api-key" type="password" class="panel-input" placeholder="sk-..." />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="ai-model" data-i18n="ai.model">模型名称</label>
+            <input id="ai-model" type="text" class="panel-input" placeholder="deepseek-chat" />
+          </div>
+          <div class="setting-group">
+            <label class="field-label" for="ai-target-lang" data-i18n="ai.targetLang">目标语言</label>
+            <input id="ai-target-lang" type="text" class="panel-input" value="简体中文" />
+          </div>
+        </div>
+        <div class="setting-group">
+          <label class="field-label" for="ai-prompt" data-i18n="ai.prompt">附加系统提示词（可选）</label>
+          <input id="ai-prompt" type="text" class="panel-input" data-i18n-placeholder="ai.promptPlaceholder" placeholder="例如：保持兰斯系列人名译名一致" />
+        </div>
+        <div class="panel-footer-row">
+          <span id="ai-status" class="panel-hint"></span>
+          <div class="webdav-actions">
+            <button type="button" id="btn-ai-clear-cache" class="btn btn-ghost" data-i18n="ai.clearCache">清理译文缓存</button>
+            <button type="button" id="btn-ai-test" class="btn btn-secondary" data-i18n="ai.test">测试翻译</button>
+            <button type="button" id="btn-ai-save" class="btn btn-primary" data-i18n="ai.save">保存并应用</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 6: Keyboard Shortcuts -->
       <div id="panel-tab-shortcuts" class="panel-pane" role="tabpanel" aria-labelledby="tab-btn-shortcuts" hidden>
         <p class="panel-hint" data-i18n="shortcuts.title">快捷按键一览（不与游戏按键冲突）</p>
         <div class="shortcut-list">

@@ -16,8 +16,26 @@
 #include "variable.h"
 #include "escalayer_modifier.h"
 
-#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(__EMSCRIPTEN__)
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#define S35_MOD_EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define S35_MOD_EXPORT
+// iOS links every engine object with -all_load. Weak stubs hide the exported implementations.
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(ALICEHUB_IOS)
 __attribute__((weak)) void gfx_android_wake_idle(void) {}
+__attribute__((weak)) void xsystem35_set_letter_spacing(int pct) { (void)pct; }
+__attribute__((weak)) void xsystem35_set_line_spacing(int pct) { (void)pct; }
+__attribute__((weak)) void xsystem35_set_overflow_guard(bool enabled) { (void)enabled; }
+__attribute__((weak)) void xsystem35_set_ai_enabled(bool enabled, bool prefetch) { (void)enabled; (void)prefetch; }
+__attribute__((weak)) void xsystem35_set_text_capture_enabled(bool enabled) { (void)enabled; }
+#elif defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_IOS)
+extern void xsystem35_set_letter_spacing(int pct);
+extern void xsystem35_set_line_spacing(int pct);
+extern void xsystem35_set_overflow_guard(bool enabled);
+extern void xsystem35_set_ai_enabled(bool enabled, bool prefetch);
+extern void xsystem35_set_text_capture_enabled(bool enabled);
+#endif
 #endif
 
 #define ESC_LOCK_HP_FULL     (1 << 0)
@@ -2163,6 +2181,7 @@ static void update_live_state_sdl_thread(int locks, uint32_t req_seq, bool force
 	publish_live_state_json_seq(out, req_seq, true);
 }
 
+S35_MOD_EXPORT
 char *xsystem35_modifier_live_state(void)
 {
 	pthread_mutex_lock(&live_state_lock);
@@ -2227,6 +2246,7 @@ char *xsystem35_modifier_live_state(void)
 	return out;
 }
 
+S35_MOD_EXPORT
 void xsystem35_modifier_set_locks(int mask)
 {
 	pthread_mutex_lock(&action_lock);
@@ -2236,6 +2256,7 @@ void xsystem35_modifier_set_locks(int mask)
 	gfx_android_wake_idle();
 }
 
+S35_MOD_EXPORT
 int xsystem35_modifier_get_locks(void)
 {
 	pthread_mutex_lock(&action_lock);
@@ -2244,6 +2265,7 @@ int xsystem35_modifier_get_locks(void)
 	return mask;
 }
 
+S35_MOD_EXPORT
 void xsystem35_modifier_apply_action(const char *action)
 {
 	if (!action)
@@ -2267,6 +2289,38 @@ void xsystem35_modifier_apply_action(const char *action)
 		gfx_android_wake_idle();
 		return;
 	}
+#if !defined(_WIN32) || defined(ALICEHUB_WINDOWS)
+	if (strncmp(action, "sys35_letter_spacing=", 21) == 0) {
+		int pct = atoi(action + 21);
+		pthread_mutex_unlock(&action_lock);
+		xsystem35_set_letter_spacing(pct);
+		return;
+	}
+	if (strncmp(action, "sys35_line_spacing=", 19) == 0) {
+		int pct = atoi(action + 19);
+		pthread_mutex_unlock(&action_lock);
+		xsystem35_set_line_spacing(pct);
+		return;
+	}
+	if (strncmp(action, "sys35_overflow_guard=", 21) == 0) {
+		bool enabled = atoi(action + 21) != 0;
+		pthread_mutex_unlock(&action_lock);
+		xsystem35_set_overflow_guard(enabled);
+		return;
+	}
+	if (strncmp(action, "sys35_ai_enabled=", 17) == 0) {
+		bool enabled = atoi(action + 17) != 0;
+		pthread_mutex_unlock(&action_lock);
+		xsystem35_set_ai_enabled(enabled, false);
+		return;
+	}
+	if (strncmp(action, "sys35_text_capture=", 19) == 0) {
+		bool enabled = atoi(action + 19) != 0;
+		pthread_mutex_unlock(&action_lock);
+		xsystem35_set_text_capture_enabled(enabled);
+		return;
+	}
+#endif
 	if (pending_action_count < MAX_PENDING_ACTIONS) {
 		snprintf(pending_actions[pending_action_count], sizeof(pending_actions[0]), "%s", action);
 		pending_action_count++;
@@ -2285,6 +2339,7 @@ bool escalayer_modifier_available(void)
 	return avail;
 }
 
+S35_MOD_EXPORT
 const char *xsystem35_modifier_current_game(void)
 {
 	pthread_mutex_lock(&esc_cache_lock);

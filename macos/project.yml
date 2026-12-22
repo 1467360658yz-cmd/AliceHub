@@ -92,6 +92,9 @@
           "path": "../ios/App/GameDisplayScale.swift"
         },
         {
+          "path": "../ios/App/AiTranslateService.swift"
+        },
+        {
           "path": "../ios/App/GamepadProfile.swift"
         },
         {

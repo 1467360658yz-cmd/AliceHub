@@ -252,6 +252,8 @@ static cJSON *handle_request(const cJSON *q)
 	    !validate_optional_number(q, "game") ||
 	    !validate_optional_number(q, "font") ||
 	    !validate_optional_number(q, "scrollbar") ||
+	    !validate_optional_number(q, "letterSpacing") ||
+	    !validate_optional_number(q, "lineSpacing") ||
 	    !validate_optional_number(q, "speed") ||
 	    !validate_optional_number(q, "master") ||
 	    !validate_optional_number(q, "bgm") ||
@@ -263,6 +265,9 @@ static cJSON *handle_request(const cJSON *q)
 	}
 	const cJSON *j_enabled = cJSON_GetObjectItemCaseSensitive(q, "enabled");
 	if (j_enabled && !cJSON_IsBool(j_enabled) && !cJSON_IsNumber(j_enabled))
+		return make_error("Invalid boolean");
+	const cJSON *j_overflow = cJSON_GetObjectItemCaseSensitive(q, "overflowGuard");
+	if (j_overflow && !cJSON_IsBool(j_overflow) && !cJSON_IsNumber(j_overflow))
 		return make_error("Invalid boolean");
 
 	const cJSON *j_game_id = cJSON_GetObjectItemCaseSensitive(q, "gameID");
@@ -350,14 +355,39 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "movieActive", modifier_api_is_movie_playing());
 		return res;
 	}
-	if (strcmp(op, "scale") == 0) {
+	if (strcmp(op, "scale") == 0 || strcmp(op, "fontAdjustments") == 0) {
 		const cJSON *j_font = cJSON_GetObjectItemCaseSensitive(q, "font");
 		const cJSON *j_sb = cJSON_GetObjectItemCaseSensitive(q, "scrollbar");
+		const cJSON *j_ls = cJSON_GetObjectItemCaseSensitive(q, "letterSpacing");
+		const cJSON *j_lh = cJSON_GetObjectItemCaseSensitive(q, "lineSpacing");
 		int font = j_font ? j_font->valueint : modifier_api_get_font_scale();
 		int sb = j_sb ? j_sb->valueint : modifier_api_get_scrollbar_scale();
-		modifier_api_set_ui_scale(font, sb);
+		if (j_font || j_sb)
+			modifier_api_set_ui_scale(font, sb);
+		if (j_ls)
+			modifier_api_set_letter_spacing(j_ls->valueint);
+		if (j_lh)
+			modifier_api_set_line_spacing(j_lh->valueint);
+		if (j_overflow) {
+			bool og = cJSON_IsTrue(j_overflow) || (cJSON_IsNumber(j_overflow) && j_overflow->valueint != 0);
+			modifier_api_set_overflow_guard(og);
+		}
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
+		cJSON_AddNumberToObject(res, "font", modifier_api_get_font_scale());
+		cJSON_AddNumberToObject(res, "scrollbar", modifier_api_get_scrollbar_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", modifier_api_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", modifier_api_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", modifier_api_get_overflow_guard());
+		return res;
+	}
+	if (strcmp(op, "getFontAdjustments") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "font", modifier_api_get_font_scale());
+		cJSON_AddNumberToObject(res, "scrollbar", modifier_api_get_scrollbar_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", modifier_api_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", modifier_api_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", modifier_api_get_overflow_guard());
 		return res;
 	}
 	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {
@@ -447,12 +477,34 @@ static cJSON *handle_request(const cJSON *q)
 		cJSON_AddBoolToObject(res, "value", xsystem35_get_ctrl_skip());
 		return res;
 	}
-	if (strcmp(op, "scale") == 0) {
-		int font = get_optional_int(q, "font", 100);
-		xsystem35_set_font_scale(font);
+	if (strcmp(op, "scale") == 0 || strcmp(op, "fontAdjustments") == 0) {
+		const cJSON *j_font = cJSON_GetObjectItemCaseSensitive(q, "font");
+		const cJSON *j_ls = cJSON_GetObjectItemCaseSensitive(q, "letterSpacing");
+		const cJSON *j_lh = cJSON_GetObjectItemCaseSensitive(q, "lineSpacing");
+		if (j_font)
+			xsystem35_set_font_scale(j_font->valueint);
+		if (j_ls)
+			xsystem35_set_letter_spacing(j_ls->valueint);
+		if (j_lh)
+			xsystem35_set_line_spacing(j_lh->valueint);
+		if (j_overflow) {
+			bool og = cJSON_IsTrue(j_overflow) || (cJSON_IsNumber(j_overflow) && j_overflow->valueint != 0);
+			xsystem35_set_overflow_guard(og);
+		}
 		cJSON *res = cJSON_CreateObject();
 		cJSON_AddBoolToObject(res, "value", true);
 		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", xsystem35_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", xsystem35_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", xsystem35_get_overflow_guard());
+		return res;
+	}
+	if (strcmp(op, "getFontAdjustments") == 0) {
+		cJSON *res = cJSON_CreateObject();
+		cJSON_AddNumberToObject(res, "font", xsystem35_get_font_scale());
+		cJSON_AddNumberToObject(res, "letterSpacing", xsystem35_get_letter_spacing());
+		cJSON_AddNumberToObject(res, "lineSpacing", xsystem35_get_line_spacing());
+		cJSON_AddBoolToObject(res, "overflowGuard", xsystem35_get_overflow_guard());
 		return res;
 	}
 	if (strcmp(op, "reloadUpscaler") == 0 || strcmp(op, "setUpscaler") == 0) {

@@ -1,4 +1,5 @@
 #include "hub.h"
+#include "ai_translate.h"
 #include "local_import.h"
 #include "official_store.h"
 #include "update_screen.h"
@@ -21,6 +22,7 @@ void hub_register_features(HubApp *app)
     hub_register_save_editor(app);
     hub_register_support(app);
     hub_register_webdav(app);
+    hub_register_ai_translate(app);
     hub_register_update_check(app);
     hub_register_local_import(app);
     hub_register_instances(app);

@@ -23,10 +23,7 @@
 
 #include "config.h"
 #include "xsystem35_main.h"
-#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX)
-#include "escalayer_modifier.h"
-#endif
-#ifdef ALICEHUB_OHOS
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS) || defined(__EMSCRIPTEN__)
 #include "escalayer_modifier.h"
 #endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
@@ -894,6 +891,9 @@ int main(int argc, char **argv) {
 #ifdef HAVE_SIGACTION
 	sys_set_signalhandler(SIGINT, SIG_IGN);
 #endif
+#ifdef __EMSCRIPTEN__
+	escalayer_modifier_reset(true);
+#endif
 #ifdef ALICEHUB_LINUX
 	{
 		const char *game_dir = getenv("ALICEHUB_GAME_DIR");
@@ -1097,6 +1097,36 @@ void xsystem35_set_font_scale(int font_pct) {
 EMSCRIPTEN_KEEPALIVE
 int xsystem35_get_font_scale(void) {
 	return font_get_user_scale();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void xsystem35_set_letter_spacing(int pct) {
+	font_set_user_letter_spacing(pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int xsystem35_get_letter_spacing(void) {
+	return font_get_user_letter_spacing();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void xsystem35_set_line_spacing(int pct) {
+	font_set_user_line_spacing(pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int xsystem35_get_line_spacing(void) {
+	return font_get_user_line_spacing();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void xsystem35_set_overflow_guard(bool enabled) {
+	font_set_overflow_guard_enabled(enabled);
+}
+
+EMSCRIPTEN_KEEPALIVE
+bool xsystem35_get_overflow_guard(void) {
+	return font_overflow_guard_enabled();
 }
 
 void xsystem35_reload_upscaler(void) {

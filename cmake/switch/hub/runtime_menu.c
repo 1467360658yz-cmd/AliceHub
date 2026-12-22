@@ -34,6 +34,12 @@ enum {
     MENU_MODIFIERS = -3,
     MENU_QUICKSAVE = -4,
     MENU_AUDIO_MIXER = -5,
+    MENU_TYPOGRAPHY = -6,
+    MENU_LIVE_EDIT = -7,
+    MENU_AI_TRANSLATE = -8,
+    MENU_ORDER = -9,
+    MENU_ORDER_ITEM_BASE = -100,
+    MENU_ORDER_RESET = -120,
 };
 enum {
     UP = 1,
@@ -2001,13 +2007,188 @@ static bool row_is_armed(const MenuPage *page, const SwitchMenuRow *rows, size_t
            rows[index].action == page->confirm_action && rows[index].confirm;
 }
 
+enum { MENU_SECTION_COUNT = 8 };
+
+typedef enum {
+    MENU_SEC_QUICKSAVE = 0,
+    MENU_SEC_RESTART = 1,
+    MENU_SEC_MIXER = 2,
+    MENU_SEC_DISPLAY = 3,
+    MENU_SEC_MODIFIERS = 4,
+    MENU_SEC_LIVE_EDIT = 5,
+    MENU_SEC_AI_TRANSLATE = 6,
+    MENU_SEC_CLOSE = 7,
+} MenuSectionId;
+
+static const char *const menu_section_keys[MENU_SECTION_COUNT] = {
+    "quicksave", "restart", "mixer", "display",
+    "modifiers", "live_edit", "ai_translate", "close",
+};
+
+static const char *menu_section_label(MenuSectionId id, SwitchMenuLang lang)
+{
+    switch (id) {
+    case MENU_SEC_QUICKSAVE:
+        return switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save");
+    case MENU_SEC_RESTART:
+        return switch_menu_tr_lang(lang, "重启游戏", "ゲームを再起動", "Restart game");
+    case MENU_SEC_MIXER:
+        return switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer");
+    case MENU_SEC_DISPLAY:
+        return switch_menu_tr_lang(lang, "显示与排版", "表示・組版", "Display & typography");
+    case MENU_SEC_MODIFIERS:
+        return switch_menu_tr_lang(lang, "实时修改器", "ライブチート", "Live modifiers");
+    case MENU_SEC_LIVE_EDIT:
+        return switch_menu_tr_lang(lang, "数值与角色编辑", "数値・キャラ編集", "Live value & char editor");
+    case MENU_SEC_AI_TRANSLATE:
+        return switch_menu_tr_lang(lang, "AI 实时翻译", "AI リアルタイム翻訳", "AI live translation");
+    case MENU_SEC_CLOSE:
+    default:
+        return switch_menu_tr_lang(lang, "关闭游戏", "ゲームを終了", "Close game");
+    }
+}
+
+static bool menu_order_path(char *out, size_t cap)
+{
+    char root_buf[512];
+    const char *root = switch_menu_resolve_hub_root(root_buf, sizeof(root_buf));
+    if (!root || !*root)
+        return false;
+    int n = snprintf(out, cap, "%s/runtime_menu_order.cfg", root);
+    return n > 0 && (size_t)n < cap;
+}
+
+static bool menu_order_load(int order[MENU_SECTION_COUNT])
+{
+    for (int i = 0; i < MENU_SECTION_COUNT; ++i)
+        order[i] = i;
+    char path[600];
+    if (!menu_order_path(path, sizeof(path)))
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return false;
+    char buf[512];
+    size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+
+    bool seen[MENU_SECTION_COUNT] = {false};
+    int parsed[MENU_SECTION_COUNT];
+    int count = 0;
+    const char *p = buf;
+    while (*p && count < MENU_SECTION_COUNT) {
+        while (*p && (isspace((unsigned char)*p) || *p == ',' || *p == ';'))
+            ++p;
+        if (!*p)
+            break;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ';' && !isspace((unsigned char)*p))
+            ++p;
+        size_t tlen = (size_t)(p - start);
+        for (int k = 0; k < MENU_SECTION_COUNT; ++k) {
+            if (!seen[k] && strlen(menu_section_keys[k]) == tlen &&
+                strncmp(start, menu_section_keys[k], tlen) == 0) {
+                seen[k] = true;
+                parsed[count++] = k;
+                break;
+            }
+        }
+    }
+    if (count == 0)
+        return false;
+    for (int k = 0; k < MENU_SECTION_COUNT; ++k) {
+        if (!seen[k])
+            parsed[count++] = k;
+    }
+    memcpy(order, parsed, sizeof(parsed));
+    return true;
+}
+
+static bool menu_order_save(const int order[MENU_SECTION_COUNT])
+{
+    char path[600], tmp[620];
+    if (!menu_order_path(path, sizeof(path)))
+        return false;
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (tn < 0 || (size_t)tn >= sizeof(tmp))
+        return false;
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp)
+        return false;
+    bool ok = true;
+    for (int i = 0; i < MENU_SECTION_COUNT; ++i) {
+        int id = order[i];
+        if (id < 0 || id >= MENU_SECTION_COUNT)
+            continue;
+        if (fprintf(fp, "%s%s", i ? "," : "", menu_section_keys[id]) < 0) {
+            ok = false;
+            break;
+        }
+    }
+    if (ok && fputc('\n', fp) == EOF)
+        ok = false;
+    if (fclose(fp) != 0)
+        ok = false;
+    if (!ok) {
+        remove(tmp);
+        return false;
+    }
+    if (rename(tmp, path) != 0) {
+        remove(path);
+        if (rename(tmp, path) != 0) {
+            remove(tmp);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool menu_order_reset(void)
+{
+    char path[600];
+    if (!menu_order_path(path, sizeof(path)))
+        return false;
+    remove(path);
+    return true;
+}
+
+static bool menu_env_nonempty(const char *name)
+{
+    const char *v = getenv(name);
+    return v && *v;
+}
+
 static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage kind,
                          SwitchMenuRow *rows, SwitchMenuLang lang)
 {
     memset(rows, 0, SWITCH_MENU_ROWS * sizeof(*rows));
     if (kind == SWITCH_MENU_PAGE_MODIFIERS)
         return menu->options(context, true, rows);
-    if (kind == SWITCH_MENU_PAGE_QUICKSAVE || kind == SWITCH_MENU_PAGE_AUDIO_MIXER)
+    if (kind == SWITCH_MENU_PAGE_MENU_ORDER) {
+        int order[MENU_SECTION_COUNT];
+        (void)menu_order_load(order);
+        size_t n = 0;
+        for (int i = 0; i < MENU_SECTION_COUNT && n < SWITCH_MENU_ROWS - 1; ++i) {
+            rows[n] = (SwitchMenuRow){
+                .label = menu_section_label((MenuSectionId)order[i], lang),
+                .action = MENU_ORDER_ITEM_BASE - i,
+                .adjustable = true,
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "#%d", i + 1);
+            ++n;
+        }
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "恢复默认菜单顺序", "メニュー順を初期化", "Reset default order"),
+            .action = MENU_ORDER_RESET,
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%s", switch_menu_tr_lang(lang, "重置", "初期化", "Reset"));
+        ++n;
+        return n;
+    }
+    if (kind == SWITCH_MENU_PAGE_QUICKSAVE || kind == SWITCH_MENU_PAGE_AUDIO_MIXER ||
+        kind == SWITCH_MENU_PAGE_TYPOGRAPHY || kind == SWITCH_MENU_PAGE_LIVE_EDIT ||
+        kind == SWITCH_MENU_PAGE_AI_TRANSLATE)
         return menu->page_options ? menu->page_options(context, kind, rows) : 0;
 
     SwitchMenuRow probe[SWITCH_MENU_ROWS] = {0};
@@ -2028,7 +2209,25 @@ static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage k
         menu->page_options(context, SWITCH_MENU_PAGE_AUDIO_MIXER, probe) > 0;
     memset(probe, 0, sizeof(probe));
     bool has_modifiers = menu->options(context, true, probe) > 0;
-    size_t reserve = (size_t)has_quicksave + (size_t)has_audio_mixer + (size_t)has_modifiers;
+
+    bool show_extended_pages = menu->page_options != NULL &&
+        (has_modifiers || menu_env_nonempty("ALICEHUB_GAME_DIR") ||
+         menu_env_nonempty("ALICEHUB_ROOT") || menu_env_nonempty("ALICEHUB_DATA_DIR"));
+    bool has_typography = false;
+    bool has_live_edit = false;
+    bool has_ai_translate = false;
+    if (show_extended_pages) {
+        memset(probe, 0, sizeof(probe));
+        has_typography = menu->page_options(context, SWITCH_MENU_PAGE_TYPOGRAPHY, probe) > 0;
+        memset(probe, 0, sizeof(probe));
+        has_live_edit = menu->page_options(context, SWITCH_MENU_PAGE_LIVE_EDIT, probe) > 0;
+        memset(probe, 0, sizeof(probe));
+        has_ai_translate = menu->page_options(context, SWITCH_MENU_PAGE_AI_TRANSLATE, probe) > 0;
+    }
+    bool has_order = show_extended_pages;
+    size_t reserve = (size_t)has_quicksave + (size_t)has_audio_mixer + (size_t)has_modifiers +
+                     (size_t)has_typography + (size_t)has_live_edit +
+                     (size_t)has_ai_translate + (size_t)has_order;
 
     size_t n = 0;
     rows[n++] = (SwitchMenuRow){
@@ -2052,38 +2251,148 @@ static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage k
     if (count > available)
         count = available;
 
-    // Keep the adapter's original order on engines without quick save.
-    size_t split = count, restart = count;
-    if (has_quicksave) {
-        for (size_t i = 0; i < count; ++i) {
-            if (extra[i].role == SWITCH_MENU_ROW_SPEED)
-                split = i + 1;
-            if (extra[i].role == SWITCH_MENU_ROW_RESTART)
-                restart = i;
+    int order[MENU_SECTION_COUNT];
+    bool has_custom_order = show_extended_pages && menu_order_load(order);
+
+    if (!has_custom_order) {
+        // Keep the adapter's exact original order (including PR #427 quick-save placement).
+        size_t split = count, restart = count;
+        if (has_quicksave) {
+            for (size_t i = 0; i < count; ++i) {
+                if (extra[i].role == SWITCH_MENU_ROW_SPEED)
+                    split = i + 1;
+                if (extra[i].role == SWITCH_MENU_ROW_RESTART)
+                    restart = i;
+            }
+        }
+        for (size_t i = 0; i < split; ++i)
+            if (i != restart)
+                rows[n++] = extra[i];
+        if (has_quicksave && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save"),
+                .action = MENU_QUICKSAVE,
+            };
+        if (restart < count)
+            rows[n++] = extra[restart];
+        if (has_audio_mixer && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer"),
+                .action = MENU_AUDIO_MIXER,
+            };
+        for (size_t i = split; i < count; ++i)
+            if (i != restart)
+                rows[n++] = extra[i];
+        if (has_typography && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "排版微调", "組版微調整", "Typography"),
+                .action = MENU_TYPOGRAPHY,
+            };
+        if (has_modifiers && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "实时修改器", "ライブチート", "Live modifiers"),
+                .action = MENU_MODIFIERS,
+            };
+        if (has_live_edit && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "数值与角色编辑", "数値・キャラ編集", "Live value & char editor"),
+                .action = MENU_LIVE_EDIT,
+            };
+        if (has_ai_translate && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "AI 实时翻译", "AI リアルタイム翻訳", "AI live translation"),
+                .action = MENU_AI_TRANSLATE,
+            };
+        if (has_order && n < SWITCH_MENU_ROWS)
+            rows[n++] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "自定义菜单顺序", "メニュー順設定", "Customize menu order"),
+                .action = MENU_ORDER,
+            };
+        return n;
+    }
+
+    /* User-customized section order from runtime_menu_order.cfg */
+    size_t split = 0, restart = count, close_idx = count;
+    for (size_t i = 0; i < count; ++i) {
+        if (extra[i].role == SWITCH_MENU_ROW_SPEED)
+            split = i + 1;
+        if (extra[i].role == SWITCH_MENU_ROW_RESTART)
+            restart = i;
+        else if (extra[i].confirm && extra[i].close_after && i != restart)
+            close_idx = i;
+    }
+    if (restart == count && count >= 2 && extra[count - 2].confirm && extra[count - 2].close_after)
+        restart = count - 2;
+    if (close_idx == count && count >= 1 && extra[count - 1].confirm && extra[count - 1].close_after &&
+        count - 1 != restart)
+        close_idx = count - 1;
+
+    for (size_t i = 0; i < split; ++i) {
+        if (i != restart && i != close_idx && n < SWITCH_MENU_ROWS)
+            rows[n++] = extra[i];
+    }
+    for (int s = 0; s < MENU_SECTION_COUNT; ++s) {
+        switch ((MenuSectionId)order[s]) {
+        case MENU_SEC_QUICKSAVE:
+            if (has_quicksave && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save"),
+                    .action = MENU_QUICKSAVE,
+                };
+            break;
+        case MENU_SEC_RESTART:
+            if (restart < count && n < SWITCH_MENU_ROWS)
+                rows[n++] = extra[restart];
+            break;
+        case MENU_SEC_MIXER:
+            if (has_audio_mixer && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer"),
+                    .action = MENU_AUDIO_MIXER,
+                };
+            break;
+        case MENU_SEC_DISPLAY:
+            for (size_t i = split; i < count && n < SWITCH_MENU_ROWS; ++i) {
+                if (i != restart && i != close_idx)
+                    rows[n++] = extra[i];
+            }
+            if (has_typography && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "排版微调", "組版微調整", "Typography"),
+                    .action = MENU_TYPOGRAPHY,
+                };
+            break;
+        case MENU_SEC_MODIFIERS:
+            if (has_modifiers && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "实时修改器", "ライブチート", "Live modifiers"),
+                    .action = MENU_MODIFIERS,
+                };
+            break;
+        case MENU_SEC_LIVE_EDIT:
+            if (has_live_edit && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "数值与角色编辑", "数値・キャラ編集", "Live value & char editor"),
+                    .action = MENU_LIVE_EDIT,
+                };
+            break;
+        case MENU_SEC_AI_TRANSLATE:
+            if (has_ai_translate && n < SWITCH_MENU_ROWS)
+                rows[n++] = (SwitchMenuRow){
+                    .label = switch_menu_tr_lang(lang, "AI 实时翻译", "AI リアルタイム翻訳", "AI live translation"),
+                    .action = MENU_AI_TRANSLATE,
+                };
+            break;
+        case MENU_SEC_CLOSE:
+            if (close_idx < count && n < SWITCH_MENU_ROWS)
+                rows[n++] = extra[close_idx];
+            break;
         }
     }
-    for (size_t i = 0; i < split; ++i)
-        if (i != restart)
-            rows[n++] = extra[i];
-    if (has_quicksave && n < SWITCH_MENU_ROWS)
+    if (has_order && n < SWITCH_MENU_ROWS)
         rows[n++] = (SwitchMenuRow){
-            .label = switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save"),
-            .action = MENU_QUICKSAVE,
-        };
-    if (restart < count)
-        rows[n++] = extra[restart];
-    if (has_audio_mixer && n < SWITCH_MENU_ROWS)
-        rows[n++] = (SwitchMenuRow){
-            .label = switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer"),
-            .action = MENU_AUDIO_MIXER,
-        };
-    for (size_t i = split; i < count; ++i)
-        if (i != restart)
-            rows[n++] = extra[i];
-    if (has_modifiers && n < SWITCH_MENU_ROWS)
-        rows[n++] = (SwitchMenuRow){
-            .label = switch_menu_tr_lang(lang, "实时修改器", "ライブチート", "Live modifiers"),
-            .action = MENU_MODIFIERS,
+            .label = switch_menu_tr_lang(lang, "自定义菜单顺序", "メニュー順設定", "Customize menu order"),
+            .action = MENU_ORDER,
         };
     return n;
 }
@@ -2097,6 +2406,14 @@ static const char *page_title(SwitchMenuPage kind, SwitchMenuLang lang)
         return switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save");
     case SWITCH_MENU_PAGE_AUDIO_MIXER:
         return switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer");
+    case SWITCH_MENU_PAGE_TYPOGRAPHY:
+        return switch_menu_tr_lang(lang, "排版微调", "組版微調整", "Typography");
+    case SWITCH_MENU_PAGE_LIVE_EDIT:
+        return switch_menu_tr_lang(lang, "数值与角色编辑", "数値・キャラ編集", "Live value & char editor");
+    case SWITCH_MENU_PAGE_AI_TRANSLATE:
+        return switch_menu_tr_lang(lang, "AI 实时翻译", "AI リアルタイム翻訳", "AI live translation");
+    case SWITCH_MENU_PAGE_MENU_ORDER:
+        return switch_menu_tr_lang(lang, "自定义菜单顺序", "メニュー順設定", "Customize menu order");
     case SWITCH_MENU_PAGE_MAIN:
     default:
         return switch_menu_tr_lang(lang, "游戏菜单", "ゲームメニュー", "Game menu");
@@ -2467,7 +2784,9 @@ static void draw(SDL_Surface *panel, FT_Face face, const MenuPage *page,
             rm_stroke_rounded(panel, pill_x, y + 5, pill_w, 22, 11, 1, p_bd, focused || armed ? 220u : 150u);
             text_centered(panel, face, pill_x, y + 5, pill_w, 22, 14, p_fg, val);
         } else if (rows[i].action == MENU_QUICKSAVE || rows[i].action == MENU_AUDIO_MIXER ||
-                   rows[i].action == MENU_MODIFIERS) {
+                   rows[i].action == MENU_MODIFIERS || rows[i].action == MENU_TYPOGRAPHY ||
+                   rows[i].action == MENU_LIVE_EDIT || rows[i].action == MENU_AI_TRANSLATE ||
+                   rows[i].action == MENU_ORDER) {
             text(panel, face, 592, y + 22, 608, 18, focused ? ui_lerp_rgb24(accent, 0xFFFFFFu, 110u) : 0x7A87A6u, "›");
         }
     }
@@ -2604,13 +2923,13 @@ bool switch_menu_present_sdl(SDL_Renderer *renderer, SDL_Surface *panel)
     return ok;
 }
 
-#ifdef ALICEHUB_DESKTOP_POSIX
+#if defined(ALICEHUB_DESKTOP_POSIX) && !defined(ALICEHUB_MACOS)
 void alicehub_desktop_visibility_poll(void); /* cmake/linux/game_modifier_posix.c */
 #endif
 
 bool switch_menu_poll(const SwitchMenu *menu, void *context)
 {
-#ifdef ALICEHUB_DESKTOP_POSIX
+#if defined(ALICEHUB_DESKTOP_POSIX) && !defined(ALICEHUB_MACOS)
     alicehub_desktop_visibility_poll();
 #endif
     static bool open_held;
@@ -2943,18 +3262,56 @@ bool switch_menu_poll(const SwitchMenu *menu, void *context)
                 page.status[0] = 0;
                 if (action == MENU_RESUME) {
                     closing = true;
-                } else if (action == MENU_MODIFIERS || action == MENU_QUICKSAVE || action == MENU_AUDIO_MIXER) {
+                } else if (action == MENU_MODIFIERS || action == MENU_QUICKSAVE || action == MENU_AUDIO_MIXER ||
+                           action == MENU_TYPOGRAPHY || action == MENU_LIVE_EDIT ||
+                           action == MENU_AI_TRANSLATE || action == MENU_ORDER) {
                     parent_focus = page.focus;
                     parent_top = page.top;
-                    SwitchMenuPage next_kind = action == MENU_QUICKSAVE
-                        ? SWITCH_MENU_PAGE_QUICKSAVE
-                        : (action == MENU_AUDIO_MIXER ? SWITCH_MENU_PAGE_AUDIO_MIXER : SWITCH_MENU_PAGE_MODIFIERS);
+                    SwitchMenuPage next_kind = SWITCH_MENU_PAGE_MODIFIERS;
+                    if (action == MENU_QUICKSAVE) next_kind = SWITCH_MENU_PAGE_QUICKSAVE;
+                    else if (action == MENU_AUDIO_MIXER) next_kind = SWITCH_MENU_PAGE_AUDIO_MIXER;
+                    else if (action == MENU_TYPOGRAPHY) next_kind = SWITCH_MENU_PAGE_TYPOGRAPHY;
+                    else if (action == MENU_LIVE_EDIT) next_kind = SWITCH_MENU_PAGE_LIVE_EDIT;
+                    else if (action == MENU_AI_TRANSLATE) next_kind = SWITCH_MENU_PAGE_AI_TRANSLATE;
+                    else if (action == MENU_ORDER) next_kind = SWITCH_MENU_PAGE_MENU_ORDER;
                     bool use_qs_picker = (next_kind == SWITCH_MENU_PAGE_QUICKSAVE) &&
                                          menu->quicksave_slots && menu->quicksave_action;
                     if (use_qs_picker)
                         invalidate_thumb_cache();
                     page = (MenuPage){.kind = next_kind, .qs_picker = use_qs_picker};
                     data_dirty = true;
+                } else if (action == MENU_ORDER_RESET) {
+                    menu_order_reset();
+                    snprintf(page.status, sizeof(page.status), "%s",
+                             switch_menu_tr_lang(lang,
+                                                 "已恢复默认菜单顺序。",
+                                                 "メニュー順を初期状態に戻しました。",
+                                                 "Menu order reset to default."));
+                    data_dirty = true;
+                } else if (action <= MENU_ORDER_ITEM_BASE && action > MENU_ORDER_ITEM_BASE - MENU_SECTION_COUNT) {
+                    int pos = MENU_ORDER_ITEM_BASE - action;
+                    int dir = (edge & LEFT) ? -1 : 1;
+                    int target = pos + dir;
+                    if (target >= 0 && target < MENU_SECTION_COUNT) {
+                        int order[MENU_SECTION_COUNT];
+                        (void)menu_order_load(order);
+                        int tmp_sec = order[pos];
+                        order[pos] = order[target];
+                        order[target] = tmp_sec;
+                        if (menu_order_save(order)) {
+                            page.focus = (size_t)target;
+                            if (page.focus < page.top)
+                                page.top = page.focus;
+                            else if (page.focus >= page.top + VISIBLE_ROWS)
+                                page.top = page.focus - VISIBLE_ROWS + 1;
+                            snprintf(page.status, sizeof(page.status), "%s",
+                                     switch_menu_tr_lang(lang,
+                                                         "菜单顺序已保存。",
+                                                         "メニュー順を保存しました。",
+                                                         "Menu order saved."));
+                        }
+                        data_dirty = true;
+                    }
                 } else if (action == MENU_CAPTURE) {
                     char cap_path[SWITCH_MENU_STATUS] = {0};
                     if (switch_menu_capture(menu, context, cap_path, sizeof(cap_path))) {

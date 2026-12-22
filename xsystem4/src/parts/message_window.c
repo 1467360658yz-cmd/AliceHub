@@ -166,6 +166,7 @@ void parts_message_window_rebuild_text(struct parts *parts)
 	double cursor = 0;
 	w->finish_time = 0;
 	const char *src = w->text->text;
+	char *display_text = parts_prepare_display_text(src);
 	while (*src) {
 		if (src[0] == '$' && src[1] == '{') {
 			const char *end = strchr(src + 2, '}');
@@ -197,15 +198,16 @@ void parts_message_window_rebuild_text(struct parts *parts)
 		}
 		if (*src == '\r') { src++; continue; }
 		if (*src == '\n') { src = parts_text_append_char(t, src); continue; }
+		const char *disp_src = display_text ? (display_text + (src - w->text->text)) : src;
 		// A zero area dimension means unbounded, as in the game's PACTs.
 		if (w->text_area.w > 0 && t->nr_lines && t->lines[t->nr_lines - 1].nr_chars) {
-			char ch[3] = {src[0], 0, 0};
-			if (SJIS_2BYTE(src[0]) && src[1]) ch[1] = src[1];
+			char ch[3] = {disp_src[0], 0, 0};
+			if (SJIS_2BYTE(src[0]) && src[1] && disp_src[1]) ch[1] = disp_src[1];
 			struct text_style eff_ts = parts_get_effective_text_style(&t->ts);
 			if (t->lines[t->nr_lines - 1].width + gfx_size_char(&eff_ts, ch) > w->text_area.w)
 				parts_text_append_char(t, "\n");
 		}
-		src = parts_text_append_char(t, src);
+		src = parts_text_append_display_char_raw(t, src, disp_src);
 		struct parts_text_line *line = &t->lines[t->nr_lines - 1];
 		line->line_space = t->line_space;
 		struct parts_text_char *ch = &line->chars[line->nr_chars - 1];
@@ -214,6 +216,7 @@ void parts_message_window_rebuild_text(struct parts *parts)
 		w->finish_time = max(w->finish_time, cursor + ch->fade_time);
 		cursor += time;
 	}
+	free(display_text);
 	free(fonts);
 	free(times);
 	t->ts = base;

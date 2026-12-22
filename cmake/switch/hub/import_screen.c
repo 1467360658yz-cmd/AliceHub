@@ -149,6 +149,7 @@ static bool read_files(void)
         bool regular = S_ISREG(st.st_mode);
 #endif
         if (!folder && !(regular && (import_suffix(e->d_name, ".zip") ||
+                         import_suffix(e->d_name, ".rar") || import_suffix(e->d_name, ".7z") ||
                          import_suffix(e->d_name, ".iso") || import_suffix(e->d_name, ".mdf") ||
                          import_is_pc98_image(e->d_name))))
             continue;

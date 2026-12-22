@@ -14,6 +14,8 @@ const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubDisplay';
 const FONT_SCALE_MIN: number = 75;
 const FONT_SCALE_MAX: number = 160;
+const SPACING_MIN: number = 50;
+const SPACING_MAX: number = 200;
 
 export interface DisplaySettingsSnapshot {
   upscalerMode: string;
@@ -21,6 +23,15 @@ export interface DisplaySettingsSnapshot {
   upscalerVibrance: number;
   upscalerGamma: number;
   fontScale: number;
+  letterSpacingPercent: number;
+  lineSpacingPercent: number;
+  overflowGuard: boolean;
+}
+
+interface RawFontAdjPayload {
+  letterSpacingPercent?: number;
+  lineSpacingPercent?: number;
+  overflowGuard?: boolean;
 }
 
 class UpscalerOption {
@@ -56,6 +67,9 @@ export struct DisplaySettingsPanel {
   @Prop initialVibrance: number = 0;
   @Prop initialGamma: number = 100;
   @Prop initialFontScale: number = 100;
+  @Prop initialLetterSpacing: number = 100;
+  @Prop initialLineSpacing: number = 100;
+  @Prop initialOverflowGuard: boolean = true;
   @Prop palette: ThemePalette = createDefaultLightPalette();
   @Prop accentColor: string = '#E14B86';
   onDisplayChanged: (state: DisplaySettingsSnapshot) => void = (_state: DisplaySettingsSnapshot) => {};
@@ -65,6 +79,9 @@ export struct DisplaySettingsPanel {
   @State vibrance: number = 0;
   @State gamma: number = 100;
   @State fontScale: number = 100;
+  @State letterSpacing: number = 100;
+  @State lineSpacing: number = 100;
+  @State overflowGuard: boolean = true;
 
   aboutToAppear(): void {
     this.mode = this.initialMode.length > 0 ? this.initialMode : 'default';
@@ -72,13 +89,29 @@ export struct DisplaySettingsPanel {
     this.vibrance = this.clamp(this.initialVibrance, -50, 50);
     this.gamma = this.clamp(this.initialGamma, 70, 130);
     this.fontScale = this.clamp(this.initialFontScale, FONT_SCALE_MIN, FONT_SCALE_MAX);
+    this.letterSpacing = this.clamp(this.initialLetterSpacing, SPACING_MIN, SPACING_MAX);
+    this.lineSpacing = this.clamp(this.initialLineSpacing, SPACING_MIN, SPACING_MAX);
+    this.overflowGuard = this.initialOverflowGuard !== false;
     try {
       const liveFont: number = alicehub.getFontScale();
       if (liveFont >= FONT_SCALE_MIN && liveFont <= FONT_SCALE_MAX) {
         this.fontScale = liveFont;
       }
+      const adjRaw: string = alicehub.getFontAdjustmentsJson();
+      if (adjRaw.length > 2) {
+        const parsed: RawFontAdjPayload = JSON.parse(adjRaw) as RawFontAdjPayload;
+        if (parsed.letterSpacingPercent !== undefined) {
+          this.letterSpacing = this.clamp(parsed.letterSpacingPercent, SPACING_MIN, SPACING_MAX);
+        }
+        if (parsed.lineSpacingPercent !== undefined) {
+          this.lineSpacing = this.clamp(parsed.lineSpacingPercent, SPACING_MIN, SPACING_MAX);
+        }
+        if (parsed.overflowGuard !== undefined) {
+          this.overflowGuard = parsed.overflowGuard === true;
+        }
+      }
     } catch (_err) {
-      // Fallback to initialFontScale
+      // Fallback to initial values
     }
   }
 
@@ -103,7 +136,10 @@ export struct DisplaySettingsPanel {
       upscalerStrength: this.strength,
       upscalerVibrance: this.vibrance,
       upscalerGamma: this.gamma,
-      fontScale: this.fontScale
+      fontScale: this.fontScale,
+      letterSpacingPercent: this.letterSpacing,
+      lineSpacingPercent: this.lineSpacing,
+      overflowGuard: this.overflowGuard
     };
     this.onDisplayChanged(snap);
   }
@@ -132,10 +168,26 @@ export struct DisplaySettingsPanel {
     this.emitSnapshot();
   }
 
-  private resetFontScale(): void {
-    this.applyFontScale(100);
+  private applyFontAdjustments(): void {
+    this.letterSpacing = this.clamp(this.letterSpacing, SPACING_MIN, SPACING_MAX);
+    this.lineSpacing = this.clamp(this.lineSpacing, SPACING_MIN, SPACING_MAX);
     try {
-      promptAction.showToast({ message: '字体大小已恢复 100%', duration: 1400 });
+      alicehub.setFontAdjustments(this.letterSpacing, this.lineSpacing, this.overflowGuard);
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'setFontAdjustments failed: %{public}s', msg);
+    }
+    this.emitSnapshot();
+  }
+
+  private resetFontScale(): void {
+    this.letterSpacing = 100;
+    this.lineSpacing = 100;
+    this.overflowGuard = true;
+    this.applyFontScale(100);
+    this.applyFontAdjustments();
+    try {
+      promptAction.showToast({ message: '字体排版已恢复默认', duration: 1400 });
     } catch (_e) {
       // Ignore
     }
@@ -147,8 +199,12 @@ export struct DisplaySettingsPanel {
     this.vibrance = 0;
     this.gamma = 100;
     this.fontScale = 100;
+    this.letterSpacing = 100;
+    this.lineSpacing = 100;
+    this.overflowGuard = true;
     this.applyUpscaler(false);
     this.applyFontScale(100);
+    this.applyFontAdjustments();
     try {
       promptAction.showToast({ message: '已恢复默认画面与字体设置', duration: 1600 });
     } catch (_e) {
@@ -404,6 +460,84 @@ export struct DisplaySettingsPanel {
               )
             }
             .width('100%')
+
+            // Letter spacing (50%~200%)
+            Column({ space: 4 }) {
+              Row() {
+                Text('字距比例')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                  .layoutWeight(1)
+                Text(`${this.letterSpacing}%`)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.readableAccent())
+              }
+              .width('100%')
+
+              Slider({ value: this.letterSpacing, min: SPACING_MIN, max: SPACING_MAX, step: 5, style: SliderStyle.OutSet })
+                .blockColor(this.readableAccent())
+                .trackColor(withAlphaHex(this.readableAccent(), 0x36))
+                .selectedColor(this.readableAccent())
+                .width('100%')
+                .onChange((val: number, _m: SliderChangeMode) => {
+                  this.letterSpacing = this.clamp(Math.round(val / 5) * 5, SPACING_MIN, SPACING_MAX);
+                  this.applyFontAdjustments();
+                })
+            }
+            .width('100%')
+
+            // Line spacing (50%~200%)
+            Column({ space: 4 }) {
+              Row() {
+                Text('行距比例')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                  .layoutWeight(1)
+                Text(`${this.lineSpacing}%`)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.readableAccent())
+              }
+              .width('100%')
+
+              Slider({ value: this.lineSpacing, min: SPACING_MIN, max: SPACING_MAX, step: 5, style: SliderStyle.OutSet })
+                .blockColor(this.readableAccent())
+                .trackColor(withAlphaHex(this.readableAccent(), 0x36))
+                .selectedColor(this.readableAccent())
+                .width('100%')
+                .onChange((val: number, _m: SliderChangeMode) => {
+                  this.lineSpacing = this.clamp(Math.round(val / 5) * 5, SPACING_MIN, SPACING_MAX);
+                  this.applyFontAdjustments();
+                })
+            }
+            .width('100%')
+
+            // Overflow guard toggle
+            Row() {
+              Column({ space: 2 }) {
+                Text('文本防溢出保护')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                Text('防止大字号或宽字体超出对话框边界')
+                  .fontSize(10.5)
+                  .fontColor(this.palette.textMuted)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.overflowGuard })
+                .selectedColor(this.readableAccent())
+                .onChange((checked: boolean) => {
+                  this.overflowGuard = checked;
+                  this.applyFontAdjustments();
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding(14)

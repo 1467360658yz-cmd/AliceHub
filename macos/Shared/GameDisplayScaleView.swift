@@ -677,6 +677,15 @@ struct CustomFontSettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    NavigationLink {
+                        FontAdjustmentEditorView(
+                            gameID: game.id,
+                            fontID: store.activeFontID(for: game.id),
+                            fontDisplayName: selectedName
+                        )
+                    } label: {
+                        HubActionLabel(title: "排版微调", symbol: "textformat.size.larger", navigates: false)
+                    }
                 } header: {
                     Text(verbatim: game.name)
                 }.listRowBackground(HubTheme.surface)
@@ -802,5 +811,95 @@ struct CustomFontSettingsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct FontAdjustmentEditorView: View {
+    let gameID: String
+    let fontID: String
+    var fontDisplayName: String? = nil
+    @HubLocalizedText private var localized
+    @State private var config: FontAdjustmentConfig
+
+    init(gameID: String, fontID: String, fontDisplayName: String? = nil) {
+        self.gameID = gameID
+        self.fontID = fontID
+        self.fontDisplayName = fontDisplayName
+        _config = State(initialValue: FontAdjustmentStore.load(for: gameID, fontID: fontID))
+    }
+
+    private func commit(_ next: FontAdjustmentConfig) {
+        let norm = next.normalized()
+        config = norm
+        FontAdjustmentStore.save(norm, for: gameID, fontID: fontID)
+        ModifierBridge.applyFontAdjustments(for: gameID, fontID: fontID, config: norm)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("字体大小")
+                        Spacer()
+                        Text("\(config.fontSizePercent)%").foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(config.fontSizePercent) },
+                            set: { var n = config; n.fontSizePercent = Int($0.rounded()); commit(n) }
+                        ),
+                        in: Double(FontAdjustmentConfig.minFontSizePercent)...Double(FontAdjustmentConfig.maxFontSizePercent),
+                        step: 5
+                    )
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("字间距")
+                        Spacer()
+                        Text("\(config.letterSpacingPercent)%").foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(config.letterSpacingPercent) },
+                            set: { var n = config; n.letterSpacingPercent = Int($0.rounded()); commit(n) }
+                        ),
+                        in: Double(FontAdjustmentConfig.minSpacingPercent)...Double(FontAdjustmentConfig.maxSpacingPercent),
+                        step: 5
+                    )
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("行间距")
+                        Spacer()
+                        Text("\(config.lineSpacingPercent)%").foregroundColor(.secondary).monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(config.lineSpacingPercent) },
+                            set: { var n = config; n.lineSpacingPercent = Int($0.rounded()); commit(n) }
+                        ),
+                        in: Double(FontAdjustmentConfig.minSpacingPercent)...Double(FontAdjustmentConfig.maxSpacingPercent),
+                        step: 5
+                    )
+                }
+                Toggle("防溢出保护", isOn: Binding(
+                    get: { config.overflowGuard },
+                    set: { var n = config; n.overflowGuard = $0; commit(n) }
+                ))
+                Button("恢复默认") {
+                    commit(.standard)
+                }
+                .disabled(config.isDefault)
+            } header: {
+                Text(verbatim: fontDisplayName ?? localized("默认字体"))
+            } footer: {
+                Text("排版参数按游戏与当前字体内容哈希独立保存，切换字体时自动切换对应微调配置。")
+            }.listRowBackground(HubTheme.surface)
+        }
+        .listStyle(.inset)
+        .modifier(HubListStyle())
+        .navigationTitle(localized("排版微调"))
+
     }
 }

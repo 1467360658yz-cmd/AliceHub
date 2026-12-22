@@ -110,9 +110,10 @@ endif()
 target_compile_definitions(AliceHub PRIVATE
   ALICEHUB_GIT_COMMIT="${git_commit}"
   ALICEHUB_GIT_TIMESTAMP=${git_commit_ts}LL)
-target_sources(AliceHub PRIVATE update_check.c update_screen.c webdav_sync.c webdav_screen.c)
+target_sources(AliceHub PRIVATE update_check.c update_screen.c webdav_sync.c webdav_screen.c ai_translate.c ai_translate_screen.c)
 target_sources(AliceHub PRIVATE fs_util.c)
-target_sources(AliceHub PRIVATE import_screen.c local_import.c import_zip.c import_iso.c import_fdi.c)
+target_sources(AliceHub PRIVATE import_screen.c local_import.c import_zip.c import_archive.c import_iso.c import_fdi.c)
+target_compile_definitions(AliceHub PRIVATE ALICEHUB_HAS_LIBARCHIVE ALICEHUB_HAS_CURL)
 
 set(online_root "${CMAKE_CURRENT_LIST_DIR}/../../..")
 set(online_android "${online_root}/project/app/src/main")

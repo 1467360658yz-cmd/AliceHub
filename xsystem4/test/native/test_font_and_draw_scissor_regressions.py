@@ -122,6 +122,8 @@ bool game_rance10 = false;
 bool game_okusama = false;
 bool game_dohnadohna = false;
 
+enum {{ FONT_GOTHIC = 0 }};
+static bool user_font_loaded[2];
 static float fnl_substitute_scales[MAX_FNL_FONTS];
 static unsigned fnl_substitute_count = 0;
 
@@ -635,7 +637,8 @@ int main(int argc, char **argv) {{
         src = (ROOT / "src/asset_manager.c").read_text(encoding="utf-8")
         self.assertIn('!strcasecmp(ext, "fnl") && d_name[0] != \'.\'', src)
         self.assertIn("is_valid_fnl_file(cand_path)", src)
-        self.assertIn("if (!config.fnl_path && fallback_fnl_name)", src)
+        self.assertRegex(src, r"if \(!config\.fnl_path\) \{\s+if \(discovered_fnl_path\) \{[^}]+"
+                              r"\} else if \(fallback_fnl_name\) \{\s+config\.fnl_path = path_join\(config\.game_dir, fallback_fnl_name\)")
 
         # Verify text.c enables gfx_text_advance_edges for both on-disk and fallback FNL scales.
         text_src = (ROOT / "src/text.c").read_text(encoding="utf-8")
@@ -830,6 +833,8 @@ static struct {{ SDL_Window *window; int w, h; SDL_Rect viewport; }} sdl = {{
     .window = &dummy_win, .w = 800, .h = 600, .viewport = {{0, 0, 0, 0}}
 }};
 static int cur_w = 1080, cur_h = 2340;
+static int viewport_last_display_w, viewport_last_display_h;
+static int viewport_last_logical_w, viewport_last_logical_h;
 static void SDL_GetWindowSize(SDL_Window *w, int *ow, int *oh) {{ (void)w; *ow = cur_w; *oh = cur_h; }}
 static void SDL_GL_GetDrawableSize(SDL_Window *w, int *ow, int *oh) {{ (void)w; *ow = cur_w; *oh = cur_h; }}
 

@@ -990,7 +990,7 @@ static void persist_modifier_config_from_native(int lock_mask)
 
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_STANDALONE_TEST) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS) || defined(__EMSCRIPTEN__)
 
 static int32_t gs_get_field_int(struct gsave *gs, int32_t rec_idx, const char *name1, const char *name2, int32_t def_val)
 {
@@ -9178,18 +9178,41 @@ void modifier_end_session(void)
 	s_env_checked = false;
 #endif
 
+	int init_font_pct = 100;
+	int init_letter_pct = 100;
+	int init_line_pct = 100;
+	int init_overflow_guard = 1;
+	const char *env_font = getenv("XSYS4_FONT_SCALE");
+	if (env_font && env_font[0])
+		init_font_pct = clamp_font_scale_pct(atoi(env_font));
+	const char *env_letter = getenv("XSYS4_LETTER_SPACING");
+	if (env_letter && env_letter[0])
+		init_letter_pct = atoi(env_letter);
+	const char *env_line = getenv("XSYS4_LINE_SPACING");
+	if (env_line && env_line[0])
+		init_line_pct = atoi(env_line);
+	const char *env_og = getenv("XSYS4_OVERFLOW_GUARD");
+	if (env_og && env_og[0])
+		init_overflow_guard = atoi(env_og) != 0 ? 1 : 0;
+
 	vm_reset_rcs_session_state(true);
-	s_applied_font_scale_pct = 100;
-	s_applied_letter_spacing_pct = 100;
-	s_applied_line_spacing_pct = 100;
-	s_applied_overflow_guard = 1;
+	s_applied_font_scale_pct = init_font_pct;
+	s_applied_letter_spacing_pct = init_letter_pct;
+	s_applied_line_spacing_pct = init_line_pct;
+	s_applied_overflow_guard = init_overflow_guard;
 	s_applied_scrollbar_scale_pct = 100;
-	parts_set_modifier_font_scale(100);
+	if (init_font_pct != 100) {
+		pthread_mutex_lock(&g_mod_mutex);
+		g_font_scale_pct = init_font_pct;
+		g_has_ui_scale_init = true;
+		pthread_mutex_unlock(&g_mod_mutex);
+	}
+	parts_set_modifier_font_scale(init_font_pct);
 	parts_set_modifier_scrollbar_scale(100);
-	gfx_set_modifier_font_scale(100);
-	gfx_set_letter_spacing_pct(100);
-	gfx_set_line_spacing_pct(100);
-	gfx_set_overflow_guard_enabled(1);
+	gfx_set_modifier_font_scale(init_font_pct);
+	gfx_set_letter_spacing_pct(init_letter_pct);
+	gfx_set_line_spacing_pct(init_line_pct);
+	gfx_set_overflow_guard_enabled(init_overflow_guard);
 	s_game_config_ready = false;
 	s_game_config_loaded = false;
 	vm_idx_cache_invalidate();
@@ -11903,7 +11926,7 @@ static int get_game_lock_mask(const int *target)
 #endif
 #endif
 
-#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(ALICEHUB_WINDOWS) || defined(MODIFIER_OFFLINE_ONLY) || defined(ALICEHUB_OHOS) || defined(__EMSCRIPTEN__)
 char *modifier_api_read_local_save_summary(const char *path)
 {
 	if (!path)
@@ -12099,10 +12122,58 @@ void modifier_api_set_config_path(const char *path)
 	modifier_bump_state_ver();
 }
 
+// iOS links every engine object with -all_load. Weak stubs hide the exported implementations.
+#if (defined(__ELF__) || defined(__APPLE__)) && (defined(__GNUC__) || defined(__clang__)) && !defined(ALICEHUB_IOS) && !defined(__EMSCRIPTEN__)
+__attribute__((weak)) void alicehub_xsystem4_set_ai_enabled(bool enabled, bool prefetch) { (void)enabled; (void)prefetch; }
+__attribute__((weak)) void alicehub_xsystem4_set_text_capture_enabled(bool enabled) { (void)enabled; }
+#elif !defined(_WIN32) || defined(ALICEHUB_WINDOWS)
+extern void alicehub_xsystem4_set_ai_enabled(bool enabled, bool prefetch);
+extern void alicehub_xsystem4_set_text_capture_enabled(bool enabled);
+#endif
+
 void modifier_api_apply_live_action(const char *action_json)
 {
 	if (!action_json)
 		return;
+	if (strstr(action_json, "\"fontAdjustments\"") || strstr(action_json, "\"aiTranslate\"")) {
+		cJSON *act = cJSON_Parse(action_json);
+		if (act && cJSON_IsObject(act)) {
+			const cJSON *fa = cJSON_GetObjectItemCaseSensitive(act, "fontAdjustments");
+			if (cJSON_IsObject(fa)) {
+				const cJSON *fs = cJSON_GetObjectItemCaseSensitive(fa, "fontScalePct");
+				const cJSON *ls = cJSON_GetObjectItemCaseSensitive(fa, "letterSpacingPct");
+				const cJSON *ln = cJSON_GetObjectItemCaseSensitive(fa, "lineSpacingPct");
+				const cJSON *og = cJSON_GetObjectItemCaseSensitive(fa, "overflowGuard");
+				if (cJSON_IsNumber(fs))
+					modifier_api_set_ui_scale(fs->valueint, modifier_api_get_scrollbar_scale());
+				if (cJSON_IsNumber(ls))
+					modifier_api_set_letter_spacing(ls->valueint);
+				if (cJSON_IsNumber(ln))
+					modifier_api_set_line_spacing(ln->valueint);
+				if (cJSON_IsBool(og))
+					modifier_api_set_overflow_guard(cJSON_IsTrue(og));
+			}
+			const cJSON *ai = cJSON_GetObjectItemCaseSensitive(act, "aiTranslate");
+			if (cJSON_IsObject(ai)) {
+#if !defined(_WIN32) || defined(ALICEHUB_WINDOWS)
+				const cJSON *en = cJSON_GetObjectItemCaseSensitive(ai, "enabled");
+				const cJSON *pf = cJSON_GetObjectItemCaseSensitive(ai, "prefetch");
+				const cJSON *tc = cJSON_GetObjectItemCaseSensitive(ai, "textCapture");
+				if (cJSON_IsBool(en))
+					alicehub_xsystem4_set_ai_enabled(cJSON_IsTrue(en), cJSON_IsBool(pf) ? cJSON_IsTrue(pf) : false);
+				if (cJSON_IsBool(tc))
+					alicehub_xsystem4_set_text_capture_enabled(cJSON_IsTrue(tc));
+#endif
+			}
+			int handled = (fa != NULL ? 1 : 0) + (ai != NULL ? 1 : 0);
+			int total = cJSON_GetArraySize(act);
+			cJSON_Delete(act);
+			if (handled > 0 && handled == total)
+				return;
+		} else {
+			cJSON_Delete(act);
+		}
+	}
 	char *copy = strdup(action_json);
 	if (!copy)
 		return;
@@ -12318,6 +12389,39 @@ int modifier_api_get_scrollbar_scale(void)
 	int sp = g_scrollbar_scale_pct;
 	pthread_mutex_unlock(&g_mod_mutex);
 	return sp;
+}
+
+void modifier_api_set_letter_spacing(int pct)
+{
+	gfx_set_letter_spacing_pct(pct);
+	modifier_bump_state_ver();
+}
+
+int modifier_api_get_letter_spacing(void)
+{
+	return gfx_get_letter_spacing_pct();
+}
+
+void modifier_api_set_line_spacing(int pct)
+{
+	gfx_set_line_spacing_pct(pct);
+	modifier_bump_state_ver();
+}
+
+int modifier_api_get_line_spacing(void)
+{
+	return gfx_get_line_spacing_pct();
+}
+
+void modifier_api_set_overflow_guard(bool enabled)
+{
+	gfx_set_overflow_guard_enabled(enabled ? 1 : 0);
+	modifier_bump_state_ver();
+}
+
+bool modifier_api_get_overflow_guard(void)
+{
+	return gfx_overflow_guard_enabled() != 0;
 }
 
 void modifier_api_set_game_speed(int speed_pct)

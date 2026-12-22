@@ -7,6 +7,7 @@ import {
   clonePerGameSettings,
   createDefaultPerGameSettings,
   engineDisplayLabel,
+  FontAdjustmentEntry,
   FontFileEntry,
   GameDetailParams,
   GameEngine,
@@ -46,6 +47,7 @@ import { OnlineInstallerService } from '../services/OnlineInstallerService';
 import { ModAndPatchService } from '../services/ModAndPatchService';
 import { AllCgSaveService } from '../services/AllCgSaveService';
 import { SaveManagerService } from '../services/SaveManagerService';
+import { WebDavService, WebDavSyncSummary } from '../services/WebDavService';
 import { OfficialStoreService } from '../services/OfficialStoreService';
 import { gameIconPadding, GameIconView } from '../components/GameIconView';
 import { DisclaimerDialog } from '../components/DisclaimerDialog';
@@ -65,6 +67,8 @@ import { UpscalingSheet } from '../components/UpscalingSheet';
 import { FontSettingsSheet } from '../components/FontSettingsSheet';
 import { AiTranslateSheet } from '../components/AiTranslateSheet';
 import { GamepadSettingsSheet } from '../components/GamepadSettingsSheet';
+import { Rance10SaveEditorSheet } from '../components/Rance10SaveEditorSheet';
+import { WebDavSettingsSheet } from '../components/WebDavSettingsSheet';
 
 interface EncodingOption {
   key: TextEncoding;
@@ -258,10 +262,30 @@ struct GameDetailPage {
   }
 
   private fontRowValue(): string {
+    const adj: FontAdjustmentEntry = SettingsService.getInstance().getEffectiveFontAdjustments(
+      this.settingsKey(),
+      this.gameSettings.fontPath
+    );
+    const base: string = adj.fontSizePercent.toString() + '%';
     if (this.gameSettings.fontName.length > 0) {
-      return this.gameSettings.fontScale.toString() + '% · ' + this.gameSettings.fontName;
+      return base + ' · ' + this.gameSettings.fontName;
     }
-    return this.gameSettings.fontScale.toString() + '%';
+    return base;
+  }
+
+  private effectiveFontAdj(): FontAdjustmentEntry {
+    return SettingsService.getInstance().getEffectiveFontAdjustments(
+      this.settingsKey(),
+      this.gameSettings.fontPath
+    );
+  }
+
+  private isRance10Game(): boolean {
+    if (this.catalog !== null && this.catalog.isRance10) {
+      return true;
+    }
+    const key: string = this.settingsKey().toLowerCase();
+    return key === 'rance10' || key.includes('rance10') || key.includes('rance 10');
   }
 
   private modifierRowValue(): string {
@@ -1114,6 +1138,76 @@ struct GameDetailPage {
     });
   }
 
+  private exportSinglePcSave(entry: SaveFileEntry): void {
+    SaveManagerService.getInstance().exportPcSave(entry).then((ok: boolean) => {
+      if (this.pageDisappeared) {
+        return;
+      }
+      if (ok) {
+        promptAction.showToast({ message: '已导出 PC 兼容存档: ' + entry.name });
+      }
+    }).catch((err: Error) => {
+      if (this.pageDisappeared) {
+        return;
+      }
+      promptAction.showToast({ message: 'PC 存档导出失败: ' + err.message });
+    });
+  }
+
+  private triggerWebDavSync(): void {
+    if (!WebDavService.getInstance().isConfigured()) {
+      this.activeSheet = 'webdav';
+      return;
+    }
+    if (this.busy) {
+      return;
+    }
+    const saveDir: string = this.effectiveSaveDir();
+    const saveKey: string = this.installed !== null
+      ? (this.installed.catalogId.length > 0 && this.installed.id === this.installed.catalogId ? this.installed.catalogId : this.installed.dirName)
+      : this.settingsKey();
+    const token: CancelToken = new CancelToken();
+    this.activeCancelToken = token;
+    this.hasCancelToken = true;
+    this.operation = 'other';
+    this.busyTitle = 'WebDAV 存档同步';
+    this.busyMessage = '正在连接云端…';
+    this.busyPercent = 10;
+    this.busyBytesInfo = '';
+
+    WebDavService.getInstance().syncGameSaves(
+      saveKey,
+      saveDir,
+      (p: TransferProgress) => {
+        this.updateTransferProgress(p);
+      },
+      token
+    ).then((summary: WebDavSyncSummary) => {
+      this.operation = 'idle';
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
+      this.reloadState();
+      promptAction.showToast({
+        message: '同步完成：上传 ' + summary.pushed.toString() + '，拉取 ' + summary.pulled.toString() + '，跳过 ' + summary.skipped.toString()
+      });
+    }).catch((err: Error) => {
+      this.operation = 'idle';
+      if (this.activeCancelToken === token) {
+        this.activeCancelToken = null;
+        this.hasCancelToken = false;
+      }
+      if (this.pageDisappeared) {
+        return;
+      }
+      promptAction.showToast({ message: 'WebDAV 同步失败: ' + err.message });
+    });
+  }
+
   private confirmDeleteSave(entry: SaveFileEntry): void {
     promptAction.showDialog({
       title: '删除存档',
@@ -1851,6 +1945,9 @@ struct GameDetailPage {
           accentHex: this.rawGameAccent(),
           saveDir: this.effectiveSaveDir(),
           canInstallAllCg: this.canInstallAllCgForGame(),
+          canEditRance10Save: this.isRance10Game(),
+          canExportPcSave: this.resolvedEngine() === 'xsystem4',
+          webDavConfigured: WebDavService.getInstance().isConfigured(),
           saves: this.saves,
           busy: this.busy,
           busyTitle: this.busyTitle,
@@ -1870,17 +1967,55 @@ struct GameDetailPage {
           onInstallAllCgSave: () => {
             this.installAllCgSave();
           },
+          onWebDavSync: () => {
+            this.triggerWebDavSync();
+          },
+          onOpenRance10Editor: () => {
+            this.activeSheet = 'rance10_save';
+          },
           onImportSaves: () => {
             this.importSaveFiles();
           },
           onExportSave: (entry: SaveFileEntry) => {
             this.exportSingleSave(entry);
           },
+          onExportPcSave: (entry: SaveFileEntry) => {
+            this.exportSinglePcSave(entry);
+          },
           onDeleteSave: (entry: SaveFileEntry) => {
             this.confirmDeleteSave(entry);
           },
           onCancelTransfer: () => {
             this.cancelCurrentTransfer();
+          }
+        })
+      }
+
+      if (this.activeSheet === 'rance10_save') {
+        Rance10SaveEditorSheet({
+          saveDir: this.effectiveSaveDir(),
+          saves: this.saves,
+          accentHex: this.rawGameAccent(),
+          palette: this.palette(),
+          onClose: () => {
+            this.activeSheet = 'save';
+            this.reloadState();
+          },
+          onSaved: () => {
+            this.reloadState();
+          }
+        })
+      }
+
+      if (this.activeSheet === 'webdav') {
+        WebDavSettingsSheet({
+          palette: this.palette(),
+          accentHex: this.rawGameAccent(),
+          onClose: () => {
+            this.activeSheet = 'save';
+          },
+          onConfigSaved: () => {
+            this.reloadState();
           }
         })
       }
@@ -1909,7 +2044,10 @@ struct GameDetailPage {
           accentHex: this.rawGameAccent(),
           fontPath: this.gameSettings.fontPath,
           fontName: this.gameSettings.fontName,
-          fontScale: this.gameSettings.fontScale,
+          fontScale: this.effectiveFontAdj().fontSizePercent,
+          letterSpacingPercent: this.effectiveFontAdj().letterSpacingPercent,
+          lineSpacingPercent: this.effectiveFontAdj().lineSpacingPercent,
+          overflowGuard: this.effectiveFontAdj().overflowGuard,
           scrollbarScale: this.gameSettings.scrollbarScale,
           customFonts: this.customFonts,
           palette: this.palette(),
@@ -1920,15 +2058,35 @@ struct GameDetailPage {
             const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
             next.fontPath = path;
             next.fontName = name;
+            const adj: FontAdjustmentEntry = SettingsService.getInstance().getEffectiveFontAdjustments(this.settingsKey(), path);
+            next.fontScale = adj.fontSizePercent;
+            next.letterSpacingPercent = adj.letterSpacingPercent;
+            next.lineSpacingPercent = adj.lineSpacingPercent;
+            next.overflowGuard = adj.overflowGuard;
             this.persistSettings(next);
           },
           onImportFont: () => {
             this.importCustomFont();
           },
           onUpdateFontScale: (scale: number) => {
-            const next: PerGameSettings = clonePerGameSettings(this.gameSettings);
-            next.fontScale = scale;
-            this.persistSettings(next);
+            const cur: FontAdjustmentEntry = this.effectiveFontAdj();
+            cur.fontSizePercent = scale;
+            this.gameSettings = SettingsService.getInstance().updateFontAdjustments(this.settingsKey(), this.gameSettings.fontPath, cur);
+          },
+          onUpdateLetterSpacing: (pct: number) => {
+            const cur: FontAdjustmentEntry = this.effectiveFontAdj();
+            cur.letterSpacingPercent = pct;
+            this.gameSettings = SettingsService.getInstance().updateFontAdjustments(this.settingsKey(), this.gameSettings.fontPath, cur);
+          },
+          onUpdateLineSpacing: (pct: number) => {
+            const cur: FontAdjustmentEntry = this.effectiveFontAdj();
+            cur.lineSpacingPercent = pct;
+            this.gameSettings = SettingsService.getInstance().updateFontAdjustments(this.settingsKey(), this.gameSettings.fontPath, cur);
+          },
+          onUpdateOverflowGuard: (enabled: boolean) => {
+            const cur: FontAdjustmentEntry = this.effectiveFontAdj();
+            cur.overflowGuard = enabled;
+            this.gameSettings = SettingsService.getInstance().updateFontAdjustments(this.settingsKey(), this.gameSettings.fontPath, cur);
           },
           onUpdateScrollbarScale: (scale: number) => {
             const next: PerGameSettings = clonePerGameSettings(this.gameSettings);

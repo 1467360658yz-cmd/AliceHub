@@ -934,6 +934,9 @@ int main()
 
             menu_source = (HUB / "runtime_menu.c").read_text()
             menu_actions = re.search(r"enum \{\s+MENU_RESUME.*?\};", menu_source, re.S).group()
+            menu_order = menu_source[menu_source.index("enum { MENU_SECTION_COUNT"):
+                                     menu_source.index("static bool menu_order_save(")]
+            menu_env = re.search(r"^static bool menu_env_nonempty\(.*?^\}", menu_source, re.M | re.S).group()
             build_rows = re.search(r"^static size_t build_rows\(.*?^\}", menu_source, re.M | re.S).group()
             exe = root / "test_high_risk_flags"
             subprocess.run(
@@ -960,7 +963,7 @@ int main()
 #include <string.h>
 #include <sys/stat.h>
 
-""" + menu_actions + build_rows + r"""
+""" + menu_actions + menu_order + menu_env + build_rows + r"""
 static const SwitchMenu *captured_menu;
 static const char *s4_game = "";
 static int s4_mask = 0;
@@ -1145,6 +1148,8 @@ int main(void)
     /* Capture System 4 menu */
     unsetenv("ALICEHUB_UPSCALER");
     unsetenv("ALICEHUB_GAME_DIR");
+    unsetenv("ALICEHUB_ROOT");
+    unsetenv("ALICEHUB_DATA_DIR");
     assert(switch_menu4_poll());
     const SwitchMenu *s4 = captured_menu;
     assert(s4);
@@ -1165,6 +1170,18 @@ int main(void)
         for (size_t i = 0; i < n; ++i)
             assert(main_rows[i].action == expected[i]);
         assert(main_rows[5].confirm && main_rows[5].close_after);
+
+        setenv("ALICEHUB_DATA_DIR", ".", 1);
+        FILE *order = fopen("runtime_menu_order.cfg", "w");
+        assert(order);
+        fputs("mixer, restart, quicksave", order);
+        assert(fclose(order) == 0);
+        n = build_rows(s4, NULL, SWITCH_MENU_PAGE_MAIN, main_rows, SWITCH_MENU_LANG_EN);
+        assert(n > SDL_arraysize(expected));
+        assert(main_rows[4].action == MENU_AUDIO_MIXER);
+        assert(main_rows[5].action == base[5].action && main_rows[5].confirm);
+        assert(main_rows[6].action == MENU_QUICKSAVE);
+        unsetenv("ALICEHUB_DATA_DIR");
 
         SwitchMenu no_pages = *s4;
         no_pages.quicksave_slots = NULL;

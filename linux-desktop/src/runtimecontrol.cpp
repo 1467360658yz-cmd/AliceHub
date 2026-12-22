@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include "paths.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -43,10 +44,68 @@ QString Runtime::createIpcDir()
 
 int Runtime::clampSpeed(int s) { return std::clamp(s, 50, 500); }
 int Runtime::clampFontScale(int pct) { return std::clamp(pct, 75, 160); }
+int Runtime::clampSpacingPercent(int pct) { return std::clamp(pct, 50, 200); }
 int Runtime::clampScrollbarScale(int pct) { return std::clamp(pct, 75, 300); }
 int Runtime::clampMixerMaster(int pct) { return std::clamp(pct, 0, 150); }
 int Runtime::clampMixerChannel(int pct) { return std::clamp(pct, 0, 200); }
 int Runtime::clampMixerMuteMask(int mask) { return mask & 0x0f; }
+
+QString Runtime::computeFontId(const QString &fontPath)
+{
+    if (fontPath.isEmpty()) return QStringLiteral("default");
+    QFile f(fontPath);
+    if (!f.open(QIODevice::ReadOnly)) return QStringLiteral("default");
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    if (!hash.addData(&f)) return QStringLiteral("default");
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+Runtime::FontAdjustment Runtime::effectiveFontAdjustment(const Prefs &prefs, const QString &fontId)
+{
+    const QString key = fontId.isEmpty() ? QStringLiteral("default") : fontId;
+    if (prefs.fontAdjustments.contains(key)) {
+        const QVariantMap m = prefs.fontAdjustments.value(key).toMap();
+        FontAdjustment adj;
+        adj.fontSizePercent = clampFontScale(m.value(QStringLiteral("fontSizePercent"), prefs.fontScale).toInt());
+        adj.letterSpacingPercent = clampSpacingPercent(m.value(QStringLiteral("letterSpacingPercent"), 100).toInt());
+        adj.lineSpacingPercent = clampSpacingPercent(m.value(QStringLiteral("lineSpacingPercent"), 100).toInt());
+        adj.overflowGuard = m.value(QStringLiteral("overflowGuard"), true).toBool();
+        return adj;
+    }
+    FontAdjustment fallback;
+    fallback.fontSizePercent = clampFontScale(prefs.fontScale);
+    fallback.letterSpacingPercent = clampSpacingPercent(prefs.letterSpacing);
+    fallback.lineSpacingPercent = clampSpacingPercent(prefs.lineSpacing);
+    fallback.overflowGuard = prefs.overflowGuard;
+    return fallback;
+}
+
+QStringList Runtime::defaultMenuSectionOrder()
+{
+    return {
+        QStringLiteral("playback"),
+        QStringLiteral("quicksave"),
+        QStringLiteral("restart"),
+        QStringLiteral("mixer"),
+        QStringLiteral("modifier"),
+    };
+}
+
+QStringList Runtime::normalizeMenuSectionOrder(const QStringList &raw)
+{
+    const QStringList def = defaultMenuSectionOrder();
+    QStringList out;
+    for (const QString &item : raw) {
+        const QString k = item.trimmed().toLower();
+        if (def.contains(k) && !out.contains(k))
+            out << k;
+    }
+    for (const QString &k : def) {
+        if (!out.contains(k))
+            out << k;
+    }
+    return out;
+}
 
 bool Runtime::isDefaultAudioMixer(int master, int bgm, int se, int voice, int muteMask)
 {
@@ -116,7 +175,20 @@ Runtime::Prefs Runtime::loadPrefs(const QString &root, const QString &instanceId
         p.system35Locks = o.value("system35LockMask").toInt(0);
         p.system3Locks = o.value("system3LockMask").toInt(0);
         p.fontScale = clampFontScale(o.value("fontScalePercent").toInt(100));
+        p.letterSpacing = clampSpacingPercent(o.value("letterSpacingPercent").toInt(100));
+        p.lineSpacing = clampSpacingPercent(o.value("lineSpacingPercent").toInt(100));
+        p.overflowGuard = o.value("overflowGuard").toBool(true);
         p.scrollbarScale = clampScrollbarScale(o.value("scrollbarScalePercent").toInt(100));
+        if (o.value("fontAdjustments").isObject())
+            p.fontAdjustments = o.value("fontAdjustments").toObject().toVariantMap();
+        if (o.value("menuSectionOrder").isArray()) {
+            QStringList rawOrder;
+            for (const QJsonValue &v : o.value("menuSectionOrder").toArray())
+                rawOrder << v.toString();
+            p.sectionOrder = normalizeMenuSectionOrder(rawOrder);
+        } else {
+            p.sectionOrder = defaultMenuSectionOrder();
+        }
         if (o.value("audioMixer").isObject()) {
             const QJsonObject am = o.value("audioMixer").toObject();
             p.mixerMaster = clampMixerMaster(am.value("master").toInt(100));
@@ -140,8 +212,16 @@ bool Runtime::savePrefs(const QString &root, const QString &instanceId, const Pr
         {"system35LockMask", p.system35Locks},
         {"system3LockMask", p.system3Locks},
         {"fontScalePercent", clampFontScale(p.fontScale)},
+        {"letterSpacingPercent", clampSpacingPercent(p.letterSpacing)},
+        {"lineSpacingPercent", clampSpacingPercent(p.lineSpacing)},
+        {"overflowGuard", p.overflowGuard},
         {"scrollbarScalePercent", clampScrollbarScale(p.scrollbarScale)}
     };
+    if (!p.fontAdjustments.isEmpty())
+        o["fontAdjustments"] = QJsonObject::fromVariantMap(p.fontAdjustments);
+    const QStringList normOrder = normalizeMenuSectionOrder(p.sectionOrder);
+    if (normOrder != defaultMenuSectionOrder())
+        o["menuSectionOrder"] = QJsonArray::fromStringList(normOrder);
     const int m = clampMixerMaster(p.mixerMaster);
     const int b = clampMixerChannel(p.mixerBgm);
     const int s = clampMixerChannel(p.mixerSe);
@@ -340,10 +420,15 @@ RuntimeSession::RuntimeSession(const QString &title, int engine, const QString &
       m_engine(engine), m_client(ipcDir)
 {
     const Runtime::Prefs prefs = Runtime::loadPrefs(root, instanceId);
+    const Runtime::FontAdjustment fontAdj = Runtime::effectiveFontAdjustment(prefs, activeFontId());
     m_speed = prefs.speed;
     m_locks = engine == 1 ? prefs.system35Locks : engine == 0 ? prefs.system3Locks : 0;
-    m_fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
+    m_fontScale = (engine == 2 || engine == 1) ? fontAdj.fontSizePercent : 100;
+    m_letterSpacing = (engine == 2 || engine == 1) ? fontAdj.letterSpacingPercent : 100;
+    m_lineSpacing = (engine == 2 || engine == 1) ? fontAdj.lineSpacingPercent : 100;
+    m_overflowGuard = (engine == 2 || engine == 1) ? fontAdj.overflowGuard : true;
     m_scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
+    m_sectionOrder = Runtime::normalizeMenuSectionOrder(prefs.sectionOrder);
     const bool supportsMixer = (engine == 2 || engine == 1);
     m_audioMixer = QVariantMap{
         {"supported", false}, {"initialized", false}, {"hasVoice", false},
@@ -421,6 +506,76 @@ QString RuntimeSession::summary() const
     return parts.join(QStringLiteral(" · "));
 }
 
+QString RuntimeSession::activeFontId() const
+{
+    QObject *prefs = parent() ? parent()->property("settings").value<QObject *>() : nullptr;
+    if (!prefs || m_root.isEmpty() || m_instance.isEmpty())
+        return QStringLiteral("default");
+    QString fontName;
+    QMetaObject::invokeMethod(prefs, "gameFont", Qt::DirectConnection,
+                              Q_RETURN_ARG(QString, fontName), Q_ARG(QString, m_instance));
+    if (fontName.isEmpty() || fontName.contains('/'))
+        return QStringLiteral("default");
+    return Runtime::computeFontId(m_root + QStringLiteral("/fonts/") + fontName);
+}
+
+QVariantMap RuntimeSession::activeCharGroup() const
+{
+    const QVariantList groups = definition().value(QStringLiteral("charGroups")).toList();
+    if (groups.isEmpty()) return {};
+    const int idx = std::clamp(m_charGroupIndex, 0, static_cast<int>(groups.size()) - 1);
+    return groups.at(idx).toMap();
+}
+
+void RuntimeSession::setCharGroupIndex(int index)
+{
+    const QVariantList groups = definition().value(QStringLiteral("charGroups")).toList();
+    const int clamped = groups.isEmpty() ? 0 : std::clamp(index, 0, static_cast<int>(groups.size()) - 1);
+    if (m_charGroupIndex == clamped) return;
+    m_charGroupIndex = clamped;
+    emit charGroupIndexChanged();
+    rebuildCharactersFromState(m_lastStateObj);
+    emit charactersChanged();
+}
+
+void RuntimeSession::rebuildCharactersFromState(const QJsonObject &st)
+{
+    const QVariantMap group = activeCharGroup();
+    const QString listKey = group.value(QStringLiteral("listKey"), QStringLiteral("exCharacters")).toString();
+    const QString editKey = group.value(QStringLiteral("editKey"), QStringLiteral("exCharEdit")).toString();
+    const QString scopeKey = group.value(QStringLiteral("scopeKey")).toString();
+    const bool supportsBatch = (editKey != QLatin1String("ddWorkerEdit"));
+
+    QVariantList nextChars;
+    if (supportsBatch) {
+        QVariantMap all{{"index", -1}, {"scope", -1},
+                        {"label", lang() == "en" ? QStringLiteral("All Characters (Batch)")
+                                                 : lang() == "ja" ? QStringLiteral("全キャラ一括編集") : QStringLiteral("全体角色（批量修改）")},
+                        {"values", QVariantMap()}};
+        nextChars << all;
+    }
+    int seq = 0;
+    for (const QJsonValue &v : st.value(listKey).toArray()) {
+        const QJsonObject c = v.toObject();
+        int idx = c.contains(QStringLiteral("charIdx")) ? c.value(QStringLiteral("charIdx")).toInt(-1)
+                : c.contains(QStringLiteral("index")) ? c.value(QStringLiteral("index")).toInt(-1)
+                                                      : seq;
+        ++seq;
+        if (idx < 0) continue;
+        const int scopeVal = (!scopeKey.isEmpty() && c.contains(scopeKey)) ? c.value(scopeKey).toInt(-1) : -1;
+        QString name = c.value(QStringLiteral("name")).toString().trimmed();
+        if (name.isEmpty()) name = c.value(QStringLiteral("charName")).toString().trimmed();
+        if (name.isEmpty()) name = QStringLiteral("#%1").arg(idx);
+        if (editKey == QLatin1String("ddWorkerEdit") && scopeVal == 1)
+            name += QStringLiteral(" [Garage]");
+        if (c.contains("lv")) name += QStringLiteral(" Lv%1").arg(c.value("lv").toInt());
+        if (c.contains("hp")) name += c.contains("hpMax") ? QStringLiteral(" HP %1/%2").arg(c.value("hp").toInt()).arg(c.value("hpMax").toInt())
+                                                          : QStringLiteral(" HP %1").arg(c.value("hp").toInt());
+        nextChars << QVariantMap{{"index", idx}, {"scope", scopeVal}, {"label", name}, {"values", c.toVariantMap()}};
+    }
+    m_chars = std::move(nextChars);
+}
+
 void RuntimeSession::applySnapshot(const QJsonObject &o)
 {
     const bool prevConnected = m_connected;
@@ -435,36 +590,25 @@ void RuntimeSession::applySnapshot(const QJsonObject &o)
     m_connected = true;
     m_failures = 0;
     m_liveGame = o.value("game").toString();
+    if (m_liveGame != prevLiveGame)
+        m_charGroupIndex = 0;
     m_speed = o.value("speed").toInt(m_speed);
     m_skip = o.value("skip").toBool();
     m_movie = o.value("movieActive").toBool();
     m_locks = o.value("locks").toInt();
     const QJsonObject st = QJsonDocument::fromJson(o.value("state").toString().toUtf8()).object();
+    m_lastStateObj = st;
     m_state = st.toVariantMap();
 
-    QVariantList nextChars;
-    QVariantMap all{{"index", -1}, {"label", lang() == "en" ? QStringLiteral("All Characters (Batch)")
-                                             : lang() == "ja" ? QStringLiteral("全キャラ一括編集") : QStringLiteral("全体角色（批量修改）")},
-                    {"values", QVariantMap()}};
-    nextChars << all;
-    for (const QJsonValue &v : st.value("exCharacters").toArray()) {
-        const QJsonObject c = v.toObject();
-        const int idx = c.value("index").toInt(-1);
-        if (idx < 0) continue;
-        QString name = c.value("name").toString().trimmed();
-        if (name.isEmpty()) name = QStringLiteral("#%1").arg(idx);
-        if (c.contains("lv")) name += QStringLiteral(" Lv%1").arg(c.value("lv").toInt());
-        if (c.contains("hp")) name += c.contains("hpMax") ? QStringLiteral(" HP %1/%2").arg(c.value("hp").toInt()).arg(c.value("hpMax").toInt())
-                                                          : QStringLiteral(" HP %1").arg(c.value("hp").toInt());
-        nextChars << QVariantMap{{"index", idx}, {"label", name}, {"values", c.toVariantMap()}};
-    }
+    rebuildCharactersFromState(st);
 
-    bool charsChanged = nextChars.size() != prevChars.size();
+    bool charsChanged = m_chars.size() != prevChars.size();
     if (!charsChanged) {
-        for (int i = 0; i < nextChars.size(); ++i) {
+        for (int i = 0; i < m_chars.size(); ++i) {
             const QVariantMap a = prevChars.at(i).toMap();
-            const QVariantMap b = nextChars.at(i).toMap();
+            const QVariantMap b = m_chars.at(i).toMap();
             if (a.value(QStringLiteral("index")).toInt() != b.value(QStringLiteral("index")).toInt() ||
+                a.value(QStringLiteral("scope"), -1).toInt() != b.value(QStringLiteral("scope"), -1).toInt() ||
                 a.value(QStringLiteral("values")).toMap().value(QStringLiteral("name")).toString()
                     != b.value(QStringLiteral("values")).toMap().value(QStringLiteral("name")).toString()) {
                 charsChanged = true;
@@ -472,7 +616,6 @@ void RuntimeSession::applySnapshot(const QJsonObject &o)
             }
         }
     }
-    m_chars = std::move(nextChars);
 
     const bool defChanged = m_liveGame != prevLiveGame;
     const bool stateChanged = m_state != prevState;
@@ -481,7 +624,7 @@ void RuntimeSession::applySnapshot(const QJsonObject &o)
                                (m_skip != prevSkip) ||
                                (m_movie != prevMovie) ||
                                (m_locks != prevLocks);
-    if (defChanged) emit definitionChanged();
+    if (defChanged) { emit charGroupIndexChanged(); emit definitionChanged(); }
     if (charsChanged) emit charactersChanged();
     if (stateChanged || defChanged) emit liveStateChanged();
     if (scalarChanged) emit changed();
@@ -624,16 +767,23 @@ void RuntimeSession::applyResources(const QVariantMap &values)
     action(payload, "数值与资源已更新", "Resources updated", "数値・リソースを更新しました");
 }
 
-void RuntimeSession::applyCharacter(int target, const QVariantMap &values)
+void RuntimeSession::applyCharacter(int target, const QVariantMap &values, int scope)
 {
-    QJsonObject edit{{"target", target}};
+    const QVariantMap group = activeCharGroup();
+    const QString editKey = group.value(QStringLiteral("editKey"), QStringLiteral("exCharEdit")).toString();
+    const QString indexKey = group.value(QStringLiteral("indexKey"), QStringLiteral("target")).toString();
+    const QString scopeKey = group.value(QStringLiteral("scopeKey")).toString();
+
+    QJsonObject edit{{indexKey, target}};
+    if (!scopeKey.isEmpty() && scope >= 0)
+        edit[scopeKey] = scope;
     for (auto it = values.begin(); it != values.end(); ++it) {
         bool ok = false;
         const int n = it.value().toString().trimmed().toInt(&ok);
         if (ok) edit[it.key()] = n;
     }
-    if (edit.size() <= 1) return;
-    action({{"exCharEdit", edit}}, "角色属性已更新", "Character updated", "キャラ属性を更新しました");
+    if (edit.size() <= (scope >= 0 && !scopeKey.isEmpty() ? 2 : 1)) return;
+    action({{editKey, edit}}, "角色属性已更新", "Character updated", "キャラ属性を更新しました");
 }
 
 void RuntimeSession::boostCharacter(int target)
@@ -678,25 +828,82 @@ void RuntimeSession::applySrItemBatch(bool allConsumables, bool allEquips)
 
 void RuntimeSession::setUiScale(int fontPercent, int scrollbarPercent)
 {
+    setFontAdjustments(fontPercent, m_letterSpacing, m_lineSpacing, m_overflowGuard, scrollbarPercent);
+}
+
+void RuntimeSession::setFontAdjustments(int fontPercent, int letterSpacingPercent, int lineSpacingPercent, bool overflowGuard, int scrollbarPercent)
+{
     if (m_engine != 2 && m_engine != 1) return;
     const int fp = Runtime::clampFontScale(fontPercent);
+    const int ls = Runtime::clampSpacingPercent(letterSpacingPercent);
+    const int lh = Runtime::clampSpacingPercent(lineSpacingPercent);
     const int sp = (m_engine == 2) ? Runtime::clampScrollbarScale(scrollbarPercent) : 100;
     Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
     p.fontScale = fp;
+    p.letterSpacing = ls;
+    p.lineSpacing = lh;
+    p.overflowGuard = overflowGuard;
     p.scrollbarScale = sp;
+    const QString fid = activeFontId();
+    if (fp == 100 && ls == 100 && lh == 100 && overflowGuard) {
+        p.fontAdjustments.remove(fid);
+    } else {
+        p.fontAdjustments[fid] = QVariantMap{
+            {QStringLiteral("fontSizePercent"), fp},
+            {QStringLiteral("letterSpacingPercent"), ls},
+            {QStringLiteral("lineSpacingPercent"), lh},
+            {QStringLiteral("overflowGuard"), overflowGuard},
+        };
+    }
     Runtime::savePrefs(m_root, m_instance, p);
     if (m_engine == 2) Runtime::syncSystem4UiScale(m_root, m_instance, fp, sp);
-    if (m_fontScale != fp || m_scrollbarScale != sp) {
+    if (m_fontScale != fp || m_letterSpacing != ls || m_lineSpacing != lh || m_overflowGuard != overflowGuard || m_scrollbarScale != sp) {
         m_fontScale = fp;
+        m_letterSpacing = ls;
+        m_lineSpacing = lh;
+        m_overflowGuard = overflowGuard;
         m_scrollbarScale = sp;
         emit uiScaleChanged();
     }
     QPointer<RuntimeSession> self(this);
-    m_client.send("scale", {{"font", fp}, {"scrollbar", sp}}, [self](const QJsonObject &, const QString &err) {
+    m_client.send("fontAdjustments",
+                  {{"font", fp}, {"letterSpacing", ls}, {"lineSpacing", lh}, {"overflowGuard", overflowGuard}, {"scrollbar", sp}},
+                  [self, fp, sp](const QJsonObject &, const QString &err) {
         if (!self) return;
-        self->say(err.isEmpty(), err.isEmpty() ? "界面缩放已应用" : "缩放失败：" + err, err.isEmpty() ? "UI scale applied" : "Scale failed: " + err,
-                  err.isEmpty() ? "UI スケールを適用しました" : "スケール変更に失敗：" + err);
+        if (!err.isEmpty()) {
+            self->m_client.send("scale", {{"font", fp}, {"scrollbar", sp}}, [self](const QJsonObject &, const QString &err2) {
+                if (!self) return;
+                self->say(err2.isEmpty(), err2.isEmpty() ? "界面缩放已应用" : "缩放失败：" + err2,
+                          err2.isEmpty() ? "UI scale applied" : "Scale failed: " + err2,
+                          err2.isEmpty() ? "UI スケールを適用しました" : "スケール変更に失敗：" + err2);
+            });
+            return;
+        }
+        self->say(true, "字体与界面微调已应用", "Typography & UI scale applied", "フォント・UI 設定を適用しました");
     });
+}
+
+void RuntimeSession::moveMenuSection(const QString &sectionId, int delta)
+{
+    QStringList order = Runtime::normalizeMenuSectionOrder(m_sectionOrder);
+    const int idx = order.indexOf(sectionId.trimmed().toLower());
+    const int dst = idx + delta;
+    if (idx < 0 || dst < 0 || dst >= order.size()) return;
+    order.swapItemsAt(idx, dst);
+    m_sectionOrder = order;
+    Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
+    p.sectionOrder = order;
+    Runtime::savePrefs(m_root, m_instance, p);
+    emit menuSectionOrderChanged();
+}
+
+void RuntimeSession::resetMenuSectionOrder()
+{
+    m_sectionOrder = Runtime::defaultMenuSectionOrder();
+    Runtime::Prefs p = Runtime::loadPrefs(m_root, m_instance);
+    p.sectionOrder = m_sectionOrder;
+    Runtime::savePrefs(m_root, m_instance, p);
+    emit menuSectionOrderChanged();
 }
 
 void RuntimeSession::setUpscaler(const QVariantMap &cfg)

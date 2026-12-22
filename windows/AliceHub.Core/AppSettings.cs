@@ -89,6 +89,7 @@ public sealed class AppSettings
     private Dictionary<string, string> _perGameUpscalers = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameFontScales = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _perGameScrollbarScales = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, Dictionary<string, FontAdjustmentConfig>> _perGameFontAdjustments = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, AudioMixerConfig> _perGameAudioMixers = new(StringComparer.OrdinalIgnoreCase);
 
     public Dictionary<string, string> PerGameFonts
@@ -119,6 +120,12 @@ public sealed class AppSettings
     {
         get => _perGameScrollbarScales;
         set => _perGameScrollbarScales = WithInstanceComparer(value);
+    }
+
+    public Dictionary<string, Dictionary<string, FontAdjustmentConfig>> PerGameFontAdjustments
+    {
+        get => _perGameFontAdjustments;
+        set => _perGameFontAdjustments = WithInstanceComparer(value);
     }
 
     public Dictionary<string, AudioMixerConfig> PerGameAudioMixers
@@ -156,6 +163,7 @@ public sealed class AppSettings
         _perGameEncodings = MigrateLegacyInstanceMap(_perGameEncodings);
         _perGameFontScales = MigrateLegacyInstanceMap(_perGameFontScales);
         _perGameScrollbarScales = MigrateLegacyInstanceMap(_perGameScrollbarScales);
+        _perGameFontAdjustments = MigrateLegacyInstanceMap(_perGameFontAdjustments);
 
         if (_perGameAudioMixers is not null && _perGameAudioMixers.Count > 0)
         {

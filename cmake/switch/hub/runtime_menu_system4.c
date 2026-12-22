@@ -30,6 +30,24 @@ enum {
     SR_ITEM_FILTER = 450,
     SR_ITEM_SELECT = 451,
     SR_ITEM_EDIT = 452,
+    TYPO_FONT_SCALE = 500,
+    TYPO_LETTER_SPACING = 501,
+    TYPO_LINE_SPACING = 502,
+    TYPO_OVERFLOW_GUARD = 503,
+    TYPO_RESET = 504,
+    LIVE_RES_SELECT = 520,
+    LIVE_RES_VALUE = 521,
+    LIVE_CHAR_SELECT = 530,
+    LIVE_CHAR_FIELD = 531,
+    LIVE_CHAR_VALUE = 532,
+    LIVE_CHAR_BOOST = 533,
+    LIVE_CHEAT_SELECT = 540,
+    LIVE_CHEAT_RUN = 541,
+    LIVE_R02_ENC_RATE = 550,
+    LIVE_R02_ENC_CLEAR = 551,
+    LIVE_R02_ENC_TRIGGER = 552,
+    AI_TRANS_ENABLE = 560,
+    AI_TRANS_MODE = 561,
 };
 
 typedef struct {
@@ -413,6 +431,439 @@ static bool s_sr_pending_give_equips = false;
 static int s_sr_item_cat = 0; /* 0=All, 1=Consumable, 2=Equip, 3=Fixed, 4=Event(9), 5=Owned */
 static int s_sr_selected_id = -1;
 static char s_sr_item_select_label[160];
+
+/* ---- Typography (4-item font adjustments) ---- */
+static bool s_typo_loaded = false;
+static HubFontAdjustmentConfig s_typo_cfg;
+
+static void typo_ensure_loaded(void)
+{
+    if (s_typo_loaded)
+        return;
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir)
+        s_typo_cfg = hub_game_font_adj_get(game_dir, "default");
+    else
+        s_typo_cfg = hub_font_adj_defaults();
+    int cur_fs = modifier_api_get_font_scale();
+    if (cur_fs >= HUB_FONT_SCALE_MIN && cur_fs <= HUB_FONT_SCALE_MAX &&
+        s_typo_cfg.font_scale_pct == HUB_FONT_SCALE_DEFAULT)
+        s_typo_cfg.font_scale_pct = cur_fs;
+    hub_font_adj_normalize(&s_typo_cfg);
+    s_typo_loaded = true;
+}
+
+static bool save_display(int font, int scrollbar);
+
+static void typo_apply_and_persist(void)
+{
+    hub_font_adj_normalize(&s_typo_cfg);
+    modifier_api_set_ui_scale(s_typo_cfg.font_scale_pct, modifier_api_get_scrollbar_scale());
+    (void)save_display(s_typo_cfg.font_scale_pct, modifier_api_get_scrollbar_scale());
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir)
+        (void)hub_game_font_adj_set(game_dir, "default", &s_typo_cfg);
+    char json[192];
+    snprintf(json, sizeof(json),
+             "{\"fontAdjustments\":{\"fontScalePct\":%d,\"letterSpacingPct\":%d,"
+             "\"lineSpacingPct\":%d,\"overflowGuard\":%s}}",
+             s_typo_cfg.font_scale_pct, s_typo_cfg.letter_spacing_pct,
+             s_typo_cfg.line_spacing_pct, s_typo_cfg.overflow_guard ? "true" : "false");
+    modifier_api_apply_live_action(json);
+}
+
+/* ---- AI Live Translation config (<hub_root>/ai_translate.json) ---- */
+static bool s_ai_loaded = false;
+static bool s_ai_enabled = false;
+static bool s_ai_inject_mode = false; /* false = subtitles, true = inject */
+
+static bool ai_config_path(char *out, size_t cap)
+{
+    char root_buf[512];
+    const char *root = switch_menu_resolve_hub_root(root_buf, sizeof(root_buf));
+    if (!root || !*root)
+        return false;
+    int n = snprintf(out, cap, "%s/ai_translate.json", root);
+    return n > 0 && (size_t)n < cap;
+}
+
+static void ai_ensure_loaded(void)
+{
+    if (s_ai_loaded)
+        return;
+    s_ai_loaded = true;
+    s_ai_enabled = false;
+    s_ai_inject_mode = false;
+#ifdef cJSON__h
+    char path[600];
+    if (!ai_config_path(path, sizeof(path)))
+        return;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return;
+    char buf[4096];
+    size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+    cJSON *root = cJSON_Parse(buf);
+    if (!root)
+        return;
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    const cJSON *md = cJSON_GetObjectItemCaseSensitive(root, "mode");
+    if (cJSON_IsBool(en))
+        s_ai_enabled = cJSON_IsTrue(en);
+    if (cJSON_IsString(md) && md->valuestring && strcmp(md->valuestring, "inject") == 0)
+        s_ai_inject_mode = true;
+    cJSON_Delete(root);
+#endif
+}
+
+static void ai_apply_and_persist(void)
+{
+#ifdef cJSON__h
+    char path[600], tmp[620];
+    if (ai_config_path(path, sizeof(path))) {
+        cJSON *root = NULL;
+        FILE *fp = fopen(path, "rb");
+        if (fp) {
+            char buf[4096];
+            size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+            fclose(fp);
+            buf[len] = '\0';
+            root = cJSON_Parse(buf);
+        }
+        if (!root || !cJSON_IsObject(root)) {
+            cJSON_Delete(root);
+            root = cJSON_CreateObject();
+        }
+        if (root) {
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "enabled");
+            cJSON_DeleteItemFromObjectCaseSensitive(root, "mode");
+            cJSON_AddBoolToObject(root, "enabled", s_ai_enabled);
+            cJSON_AddStringToObject(root, "mode", s_ai_inject_mode ? "inject" : "subtitles");
+            char *printed = cJSON_Print(root);
+            if (printed) {
+                int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+                if (tn > 0 && (size_t)tn < sizeof(tmp)) {
+                    FILE *out = fopen(tmp, "wb");
+                    if (out) {
+                        size_t plen = strlen(printed);
+                        bool ok = fwrite(printed, 1, plen, out) == plen && fclose(out) == 0;
+                        if (ok) {
+                            if (rename(tmp, path) != 0) {
+                                remove(path);
+                                if (rename(tmp, path) != 0)
+                                    remove(tmp);
+                            }
+                        } else {
+                            remove(tmp);
+                        }
+                    }
+                }
+                free(printed);
+            }
+            cJSON_Delete(root);
+        }
+    }
+#endif
+    char json[128];
+    snprintf(json, sizeof(json),
+             "{\"aiTranslate\":{\"enabled\":%s,\"prefetch\":false,\"textCapture\":%s}}",
+             s_ai_enabled ? "true" : "false", s_ai_enabled ? "true" : "false");
+    modifier_api_apply_live_action(json);
+}
+
+/* ---- Interactive Live Value / Character / Cheat / Encounter Editor ---- */
+#ifdef cJSON__h
+enum {
+    LIVE_MAX_RES = 16,
+    LIVE_MAX_CHARS = 64,
+    LIVE_MAX_FIELDS = 12,
+};
+
+typedef struct {
+    char action_key[32];
+    char state_key[32];
+    const char *zh;
+    const char *ja;
+    const char *en;
+    int value;
+    int step;
+    int min_val;
+    int max_val;
+} LiveResEntry;
+
+typedef struct {
+    char key[24];
+    int value;
+    int step;
+    int max_val;
+} LiveCharField;
+
+typedef struct {
+    char name[64];
+    char edit_key[24];
+    char index_key[16];
+    char scope_key[16];
+    int index_val;
+    int scope_val;
+    bool has_scope;
+    size_t field_count;
+    LiveCharField fields[LIVE_MAX_FIELDS];
+} LiveCharEntry;
+
+static bool s_live_loaded = false;
+static bool s_live_in_game = false;
+static LiveResEntry s_live_res[LIVE_MAX_RES];
+static size_t s_live_res_count = 0;
+static size_t s_live_res_idx = 0;
+static LiveCharEntry s_live_chars[LIVE_MAX_CHARS];
+static size_t s_live_char_count = 0;
+static size_t s_live_char_idx = 0;
+static size_t s_live_field_idx = 0;
+static size_t s_live_cheat_idx = 0;
+static int s_r02_enc_rate = 100;
+static char s_live_res_label[128];
+static char s_live_char_label[128];
+static char s_live_field_label[128];
+static char s_live_cheat_label[128];
+
+typedef struct {
+    const char *code;
+    const char *zh;
+    const char *ja;
+    const char *en;
+} R10CheatPreset;
+
+static const R10CheatPreset r10_cheat_presets[] = {
+    {"whosyourdaddy", "无敌/秒杀 (whosyourdaddy)", "無敵/一撃 (whosyourdaddy)", "God / One-Hit (whosyourdaddy)"},
+    {"血量全满", "部队血量全满", "部隊HP全回復", "Full Party HP"},
+    {"重开", "重开本回合", "ターン再開", "Restart Turn"},
+    {"打败哈尼王", "打败哈尼王", "ハニーキング撃破", "Defeat Hanny King"},
+    {"111", "作弊码 111", "チート 111", "Cheat Code 111"},
+    {"panzer", "坦克/战力强化 (panzer)", "戦力強化 (panzer)", "Power Boost (panzer)"},
+    {"餐券10", "食券 +10", "食券 +10", "Food Tickets +10"},
+    {"部队点数up10", "部队点数 +10", "部隊ポイント +10", "Party Points +10"},
+    {"exp道具", "获得经验道具", "EXPアイテム入手", "Grant EXP Items"},
+    {"难度up4", "难度 +4", "難易度 +4", "Difficulty +4"},
+    {"4000flag200", "4000flag200", "4000flag200", "4000flag200"},
+    {"1505flag1", "1505flag1", "1505flag1", "1505flag1"},
+    {"1522flag1", "1522flag1", "1522flag1", "1522flag1"},
+    {"2222flag0", "2222flag0", "2222flag0", "2222flag0"},
+    {"2233flag0", "2233flag0", "2233flag0", "2233flag0"},
+    {"梗概关闭", "关闭梗概提示", "あらすじ非表示", "Hide Summary"},
+};
+
+typedef struct {
+    const char *game;
+    const char *action_key;
+    const char *state_key;
+    const char *zh;
+    const char *ja;
+    const char *en;
+    int step;
+    int min_val;
+    int max_val;
+} LiveResSpec;
+
+static const LiveResSpec live_res_specs[] = {
+    {"rance10", "foodTicket", "foodTicket", "食券", "食券", "Food Tickets", 10, 0, 9999},
+    {"rance10", "honor", "honor", "勋章", "勲章", "Honor", 100, 0, 999999},
+    {"rance10", "friendPoint", "friendPoint", "好友点数", "フレンドP", "Friend Points", 100, 0, 999999},
+    {"rance10", "totalExp", "totalExp", "总经验", "累計EXP", "Total EXP", 10000, 0, 99999999},
+    {"rance10", "partyRank", "partyRank", "部队等级", "部隊ランク", "Party Rank", 1, 1, 999},
+    {"rance10", "hannyZippo", "hannyZippo", "哈尼打火机", "ハニージッポ", "Hanny Zippo", 10, 0, 999},
+    {"rance10", "rareLuck", "rareLuck", "稀有掉落运", "レア運", "Rare Luck", 10, 0, 999},
+    {"rance10", "allStatusPer", "allStatusPer", "全属性倍率%", "全能力倍率%", "All Status %", 25, 100, 9999},
+    {"dohnadohna", "ddMoney", "money", "资金", "資金", "Money", 100000, 0, 99999999},
+    {"dohnadohna", "ddTp", "tp", "调教点 TP", "TP", "TP", 5, 0, 999},
+    {"dohnadohna", "ddTpMax", "tpMax", "调教点上限", "最大TP", "Max TP", 5, 1, 999},
+    {"evenicle", "evMoney", "money", "所持金", "所持金", "Money", 100000, 0, 99999999},
+    {"eveniclerance", "evMoney", "money", "所持金", "所持金", "Money", 100000, 0, 99999999},
+    {"eveniclegaiden", "evMoney", "money", "所持金", "所持金", "Money", 100000, 0, 99999999},
+    {"evenicle2", "evMoney", "money", "所持金", "所持金", "Money", 100000, 0, 99999999},
+    {"evenicle2rance", "evMoney", "money", "所持金", "所持金", "Money", 100000, 0, 99999999},
+    {"sengokurance", "srGold", "gold", "军资金", "軍資金", "Gold", 10000, 0, 99999999},
+    {"sengokurance", "srAp", "ap", "行动力", "行動力", "AP", 1, 0, 99},
+    {"sengokurance", "srApMax", "apMax", "行动力上限", "最大行動力", "Max AP", 1, 1, 99},
+    {"sengokurance", "srSatisfaction", "satisfaction", "满足度", "満足度", "Satisfaction", 50, 0, 9999},
+    {"sengokurance", "srTroopLimit", "troopLimit", "兵力上限", "兵数上限", "Troop Limit", 500, 100, 99999},
+    {"rance01", "r01Gold", "gold", "所持金", "所持金", "Gold", 10000, 0, 99999999},
+    {"rance02", "r02Gold", "gold", "所持金", "所持金", "Gold", 10000, 0, 99999999},
+    {"rance02", "r02Karma", "karma", "业障值", "カルマ", "Karma", 10, -9999, 9999},
+    {"rance03", "r03Gold", "gold", "所持金", "所持金", "Gold", 10000, 0, 99999999},
+    {"rance08", "r08Gold", "gold", "所持金", "所持金", "Gold", 10000, 0, 99999999},
+    {"rance08", "r08Fame", "fame", "名声", "名声", "Fame", 100, 0, 999999},
+    {"rance08", "r08FameMax", "fameMax", "名声上限", "最大名声", "Max Fame", 100, 0, 999999},
+    {"rance09", "r09Gold", "gold", "所持金", "所持金", "Gold", 10000, 0, 99999999},
+    {"rance09", "r09SeimaPoint", "seimaPoint", "圣魔点数", "聖魔P", "Seima Points", 100, 0, 99999},
+    {"rance09", "r09SeimaStone", "seimaStone", "圣魔石", "聖魔石", "Seima Stones", 10, 0, 999},
+};
+
+static bool live_is_meta_field(const char *k)
+{
+    static const char *const meta[] = {
+        "index", "target", "charIdx", "factionIdx", "scope", "id", "name",
+        "joined", "rarity", "actionDone", "battleTroops", "expMax",
+    };
+    for (size_t i = 0; i < SDL_arraysize(meta); ++i)
+        if (!strcmp(k, meta[i]))
+            return true;
+    return false;
+}
+
+static void live_append_char_group(const cJSON *root, const char *list_key,
+                                   const char *edit_key, const char *index_key,
+                                   const char *scope_key)
+{
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, list_key);
+    if (!cJSON_IsArray(arr))
+        return;
+    int seq = 0;
+    const cJSON *el = NULL;
+    cJSON_ArrayForEach(el, arr) {
+        if (s_live_char_count >= LIVE_MAX_CHARS)
+            break;
+        if (!cJSON_IsObject(el)) {
+            ++seq;
+            continue;
+        }
+        LiveCharEntry *dst = &s_live_chars[s_live_char_count];
+        memset(dst, 0, sizeof(*dst));
+        const cJSON *jname = cJSON_GetObjectItemCaseSensitive(el, "name");
+        if (cJSON_IsString(jname) && jname->valuestring && jname->valuestring[0])
+            SDL_strlcpy(dst->name, jname->valuestring, sizeof(dst->name));
+        else
+            snprintf(dst->name, sizeof(dst->name), "#%d", seq + 1);
+        SDL_strlcpy(dst->edit_key, edit_key, sizeof(dst->edit_key));
+        SDL_strlcpy(dst->index_key, index_key, sizeof(dst->index_key));
+        const cJSON *jidx = cJSON_GetObjectItemCaseSensitive(el, index_key);
+        if (!cJSON_IsNumber(jidx))
+            jidx = cJSON_GetObjectItemCaseSensitive(el, "index");
+        dst->index_val = cJSON_IsNumber(jidx) ? jidx->valueint : seq;
+        if (scope_key && *scope_key) {
+            SDL_strlcpy(dst->scope_key, scope_key, sizeof(dst->scope_key));
+            const cJSON *jsc = cJSON_GetObjectItemCaseSensitive(el, scope_key);
+            dst->scope_val = cJSON_IsNumber(jsc) ? jsc->valueint : 0;
+            dst->has_scope = true;
+        }
+        const cJSON *child = el->child;
+        while (child && dst->field_count < LIVE_MAX_FIELDS) {
+            if (child->string && cJSON_IsNumber(child) && !live_is_meta_field(child->string)) {
+                LiveCharField *f = &dst->fields[dst->field_count++];
+                SDL_strlcpy(f->key, child->string, sizeof(f->key));
+                f->value = child->valueint;
+                bool is_big = !strcmp(f->key, "exp") || !strcmp(f->key, "hp") || !strcmp(f->key, "hpMax") ||
+                              !strcmp(f->key, "troops") || !strcmp(f->key, "troopsMax");
+                f->step = is_big ? 100 : 10;
+                f->max_val = is_big ? 999999 : 9999;
+            }
+            child = child->next;
+        }
+        if (dst->field_count > 0)
+            ++s_live_char_count;
+        ++seq;
+    }
+}
+
+static void live_reset_cache(void)
+{
+    s_live_loaded = false;
+    s_live_in_game = false;
+    s_live_res_count = 0;
+    s_live_char_count = 0;
+}
+
+static void live_ensure_loaded(void)
+{
+    if (s_live_loaded)
+        return;
+    s_live_loaded = true;
+    s_live_in_game = false;
+    s_live_res_count = 0;
+    s_live_char_count = 0;
+    const char *game = modifier_api_current_game();
+    if (!game || !*game)
+        return;
+    char *json = modifier_api_get_live_state_json();
+    if (!json)
+        return;
+    cJSON *root = cJSON_Parse(json);
+    free(json);
+    if (!root)
+        return;
+    s_live_in_game = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "inGame"));
+    if (!s_live_in_game) {
+        cJSON_Delete(root);
+        return;
+    }
+    const cJSON *enc = cJSON_GetObjectItemCaseSensitive(root, "encountRate");
+    if (cJSON_IsNumber(enc))
+        s_r02_enc_rate = enc->valueint;
+
+    /* 1. Populate C-verified resources for current game */
+    for (size_t i = 0; i < SDL_arraysize(live_res_specs) && s_live_res_count < LIVE_MAX_RES; ++i) {
+        if (strcmp(game, live_res_specs[i].game) != 0)
+            continue;
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, live_res_specs[i].state_key);
+        if (!cJSON_IsNumber(v))
+            continue;
+        LiveResEntry *dst = &s_live_res[s_live_res_count++];
+        SDL_strlcpy(dst->action_key, live_res_specs[i].action_key, sizeof(dst->action_key));
+        SDL_strlcpy(dst->state_key, live_res_specs[i].state_key, sizeof(dst->state_key));
+        dst->zh = live_res_specs[i].zh;
+        dst->ja = live_res_specs[i].ja;
+        dst->en = live_res_specs[i].en;
+        dst->value = v->valueint;
+        dst->step = live_res_specs[i].step;
+        dst->min_val = live_res_specs[i].min_val;
+        dst->max_val = live_res_specs[i].max_val;
+    }
+    if (s_live_res_count == 0) {
+        static const struct { const char *k; const char *zh; const char *ja; const char *en; int step; } generic_res[] = {
+            {"gold", "金钱", "ゴールド", "Gold", 10000},
+            {"money", "资金", "所持金", "Money", 10000},
+            {"resource", "资源", "資源", "Resource", 10000},
+            {"technology", "科技", "技術", "Technology", 1000},
+            {"ap", "行动力", "行動力", "AP", 5},
+            {"turn", "回合", "ターン", "Turn", 1},
+            {"luck", "幸运", "運", "Luck", 10},
+        };
+        for (size_t i = 0; i < SDL_arraysize(generic_res) && s_live_res_count < LIVE_MAX_RES; ++i) {
+            const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, generic_res[i].k);
+            if (!cJSON_IsNumber(v))
+                continue;
+            LiveResEntry *dst = &s_live_res[s_live_res_count++];
+            SDL_strlcpy(dst->action_key, generic_res[i].k, sizeof(dst->action_key));
+            SDL_strlcpy(dst->state_key, generic_res[i].k, sizeof(dst->state_key));
+            dst->zh = generic_res[i].zh;
+            dst->ja = generic_res[i].ja;
+            dst->en = generic_res[i].en;
+            dst->value = v->valueint;
+            dst->step = generic_res[i].step;
+            dst->min_val = 0;
+            dst->max_val = 99999999;
+        }
+    }
+
+    /* 2. Populate C-verified character / general / worker arrays */
+    live_append_char_group(root, "ddPlayers", "ddPlayerEdit", "target", NULL);
+    live_append_char_group(root, "ddWorkers", "ddWorkerEdit", "index", "scope");
+    live_append_char_group(root, "evCharacters", "evCharEdit", "target", NULL);
+    live_append_char_group(root, "srCharacters", "srCharEdit", "charIdx", "factionIdx");
+    live_append_char_group(root, "r02Characters", "r02CharEdit", "target", NULL);
+    live_append_char_group(root, "r03Characters", "r03CharEdit", "target", NULL);
+    live_append_char_group(root, "r08Characters", "r08CharEdit", "target", NULL);
+    live_append_char_group(root, "r09Characters", "r09CharEdit", "target", NULL);
+    live_append_char_group(root, "exCharacters", "exCharEdit", "target", NULL);
+
+    if (s_live_res_idx >= s_live_res_count) s_live_res_idx = 0;
+    if (s_live_char_idx >= s_live_char_count) s_live_char_idx = 0;
+    if (s_live_char_count > 0 && s_live_field_idx >= s_live_chars[s_live_char_idx].field_count)
+        s_live_field_idx = 0;
+    cJSON_Delete(root);
+}
+#endif
 
 static bool sr_menu_item_matches_cat(const SrMenuItem *it, int cat)
 {
@@ -1313,6 +1764,188 @@ static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *ro
         return n;
     }
 
+    if (page == SWITCH_MENU_PAGE_TYPOGRAPHY) {
+        typo_ensure_loaded();
+        const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+        const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
+        size_t n = 0;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "字体大小", "フォントサイズ", "Font size"),
+            .action = TYPO_FONT_SCALE, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo_cfg.font_scale_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "字间距", "字間", "Letter spacing"),
+            .action = TYPO_LETTER_SPACING, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo_cfg.letter_spacing_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "行间距", "行間", "Line spacing"),
+            .action = TYPO_LINE_SPACING, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo_cfg.line_spacing_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "防文本溢出保护", "はみ出し防止", "Overflow guard"),
+            .action = TYPO_OVERFLOW_GUARD, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, s_typo_cfg.overflow_guard ? on_str : off_str, sizeof(rows[n].value));
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "重置排版微调", "組版設定を初期化", "Reset typography"),
+            .action = TYPO_RESET
+        };
+        SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
+        ++n;
+        return n;
+    }
+
+    if (page == SWITCH_MENU_PAGE_LIVE_EDIT) {
+#ifdef cJSON__h
+        live_ensure_loaded();
+        const char *game = modifier_api_current_game();
+        bool is_r10 = game && !strcmp(game, "rance10");
+        bool is_r02 = game && !strcmp(game, "rance02");
+        if (!s_live_in_game && !is_r10 && !is_r02)
+            return 0;
+        size_t n = 0;
+        if (s_live_res_count > 0 && n + 2 <= SWITCH_MENU_ROWS) {
+            const LiveResEntry *r = &s_live_res[s_live_res_idx];
+            snprintf(s_live_res_label, sizeof(s_live_res_label), "%s: %s",
+                     switch_menu_tr_lang(lang, "资源项", "資源項目", "Resource"),
+                     switch_menu_tr_lang(lang, r->zh, r->ja, r->en));
+            rows[n] = (SwitchMenuRow){
+                .label = s_live_res_label,
+                .action = LIVE_RES_SELECT, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%zu/%zu", s_live_res_idx + 1, s_live_res_count);
+            ++n;
+
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "当前数值 (左右调整 / 确认+10x)",
+                                             "現在値 (左右調整 / 決定+10x)",
+                                             "Value (-/+ or OK +10x)"),
+                .action = LIVE_RES_VALUE, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%d", r->value);
+            ++n;
+        }
+        if (s_live_char_count > 0 && n + 4 <= SWITCH_MENU_ROWS) {
+            const LiveCharEntry *c = &s_live_chars[s_live_char_idx];
+            if (s_live_field_idx >= c->field_count)
+                s_live_field_idx = 0;
+            const LiveCharField *f = &c->fields[s_live_field_idx];
+            snprintf(s_live_char_label, sizeof(s_live_char_label), "%s: %s",
+                     switch_menu_tr_lang(lang, "角色/武将", "キャラ", "Character"), c->name);
+            rows[n] = (SwitchMenuRow){
+                .label = s_live_char_label,
+                .action = LIVE_CHAR_SELECT, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%zu/%zu", s_live_char_idx + 1, s_live_char_count);
+            ++n;
+
+            snprintf(s_live_field_label, sizeof(s_live_field_label), "%s: %s",
+                     switch_menu_tr_lang(lang, "属性项", "能力項目", "Stat field"), f->key);
+            rows[n] = (SwitchMenuRow){
+                .label = s_live_field_label,
+                .action = LIVE_CHAR_FIELD, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%zu/%zu", s_live_field_idx + 1, c->field_count);
+            ++n;
+
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "属性值 (左右调整 / 确认+10x)",
+                                             "能力値 (左右調整 / 決定+10x)",
+                                             "Stat value (-/+ or OK +10x)"),
+                .action = LIVE_CHAR_VALUE, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%d", f->value);
+            ++n;
+
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "强化当前角色 (应用属性)",
+                                             "選択キャラを強化",
+                                             "Boost selected character"),
+                .action = LIVE_CHAR_BOOST
+            };
+            SDL_strlcpy(rows[n].value, switch_menu_tr_lang(lang, "执行", "実行", "Apply"), sizeof(rows[n].value));
+            ++n;
+        }
+        if (is_r10 && n + 2 <= SWITCH_MENU_ROWS) {
+            const R10CheatPreset *cp = &r10_cheat_presets[s_live_cheat_idx % SDL_arraysize(r10_cheat_presets)];
+            snprintf(s_live_cheat_label, sizeof(s_live_cheat_label), "%s: %s",
+                     switch_menu_tr_lang(lang, "MOD 作弊码", "MOD チート", "MOD Cheat"),
+                     switch_menu_tr_lang(lang, cp->zh, cp->ja, cp->en));
+            rows[n] = (SwitchMenuRow){
+                .label = s_live_cheat_label,
+                .action = LIVE_CHEAT_SELECT, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%zu/%zu",
+                     (s_live_cheat_idx % SDL_arraysize(r10_cheat_presets)) + 1,
+                     SDL_arraysize(r10_cheat_presets));
+            ++n;
+
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "发送所选 MOD 作弊码",
+                                             "選択中のチートを実行",
+                                             "Run selected MOD cheat"),
+                .action = LIVE_CHEAT_RUN, .confirm = true
+            };
+            SDL_strlcpy(rows[n].value, switch_menu_tr_lang(lang, "执行", "実行", "Run"), sizeof(rows[n].value));
+            ++n;
+        }
+        if (is_r02 && n + 3 <= SWITCH_MENU_ROWS) {
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "遇敌率", "エンカウント率", "Encounter rate"),
+                .action = LIVE_R02_ENC_RATE, .adjustable = true
+            };
+            snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_r02_enc_rate);
+            ++n;
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "清除遇敌步数", "エンカウントリセット", "Clear encounter steps"),
+                .action = LIVE_R02_ENC_CLEAR
+            };
+            SDL_strlcpy(rows[n].value, switch_menu_tr_lang(lang, "执行", "実行", "Run"), sizeof(rows[n].value));
+            ++n;
+            rows[n] = (SwitchMenuRow){
+                .label = switch_menu_tr_lang(lang, "立即触发遇敌", "今すぐエンカウント", "Trigger encounter now"),
+                .action = LIVE_R02_ENC_TRIGGER
+            };
+            SDL_strlcpy(rows[n].value, switch_menu_tr_lang(lang, "执行", "実行", "Run"), sizeof(rows[n].value));
+            ++n;
+        }
+        return n;
+#else
+        return 0;
+#endif
+    }
+
+    if (page == SWITCH_MENU_PAGE_AI_TRANSLATE) {
+        ai_ensure_loaded();
+        const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+        const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
+        size_t n = 0;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "启用 AI 实时翻译", "AI リアルタイム翻訳", "Enable AI translation"),
+            .action = AI_TRANS_ENABLE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, s_ai_enabled ? on_str : off_str, sizeof(rows[n].value));
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "译文显示模式", "表示モード", "Display mode"),
+            .action = AI_TRANS_MODE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value,
+                    s_ai_inject_mode
+                        ? switch_menu_tr_lang(lang, "画面注入", "画面置換", "Inject")
+                        : switch_menu_tr_lang(lang, "浮窗字幕", "字幕表示", "Subtitles"),
+                    sizeof(rows[n].value));
+        ++n;
+        return n;
+    }
+
     return 0;
 }
 
@@ -1412,6 +2045,165 @@ static void activate(void *context, int action, int direction, char *status)
                 }
             }
         }
+    } else if (action >= TYPO_FONT_SCALE && action <= TYPO_RESET) {
+        typo_ensure_loaded();
+        if (action == TYPO_FONT_SCALE) {
+            s_typo_cfg.font_scale_pct = next_scale(s_typo_cfg.font_scale_pct, direction,
+                                                   font_steps, SDL_arraysize(font_steps));
+        } else if (action == TYPO_LETTER_SPACING) {
+            int next = s_typo_cfg.letter_spacing_pct + (direction < 0 ? -5 : 5);
+            if (next < HUB_FONT_SPACING_MIN) next = HUB_FONT_SPACING_MIN;
+            if (next > HUB_FONT_SPACING_MAX) next = HUB_FONT_SPACING_MAX;
+            s_typo_cfg.letter_spacing_pct = next;
+        } else if (action == TYPO_LINE_SPACING) {
+            int next = s_typo_cfg.line_spacing_pct + (direction < 0 ? -5 : 5);
+            if (next < HUB_FONT_SPACING_MIN) next = HUB_FONT_SPACING_MIN;
+            if (next > HUB_FONT_SPACING_MAX) next = HUB_FONT_SPACING_MAX;
+            s_typo_cfg.line_spacing_pct = next;
+        } else if (action == TYPO_OVERFLOW_GUARD) {
+            s_typo_cfg.overflow_guard = !s_typo_cfg.overflow_guard;
+        } else if (action == TYPO_RESET) {
+            s_typo_cfg = hub_font_adj_defaults();
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang, "排版微调已恢复默认。",
+                                         "組版設定を初期状態に戻しました。",
+                                         "Typography reset to default."));
+        }
+        typo_apply_and_persist();
+    } else if (action == AI_TRANS_ENABLE || action == AI_TRANS_MODE) {
+        ai_ensure_loaded();
+        if (action == AI_TRANS_ENABLE)
+            s_ai_enabled = !s_ai_enabled;
+        else
+            s_ai_inject_mode = !s_ai_inject_mode;
+        ai_apply_and_persist();
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang, "AI 翻译设置已保存。",
+                                     "AI 翻訳設定を保存しました。",
+                                     "AI translation setting saved."));
+#ifdef cJSON__h
+    } else if (action == LIVE_RES_SELECT) {
+        live_ensure_loaded();
+        if (s_live_res_count > 0) {
+            int delta = direction < 0 ? -1 : 1;
+            s_live_res_idx = (size_t)(((int)s_live_res_idx + delta + (int)s_live_res_count) % (int)s_live_res_count);
+        }
+    } else if (action == LIVE_RES_VALUE) {
+        live_ensure_loaded();
+        if (s_live_res_idx < s_live_res_count) {
+            LiveResEntry *r = &s_live_res[s_live_res_idx];
+            long long delta = direction == 0 ? (long long)r->step * 10 : (direction < 0 ? -(long long)r->step : (long long)r->step);
+            long long next = (long long)r->value + delta;
+            if (next < r->min_val) next = r->min_val;
+            if (next > r->max_val) next = r->max_val;
+            r->value = (int)next;
+            cJSON *obj = cJSON_CreateObject();
+            if (obj) {
+                cJSON_AddNumberToObject(obj, r->action_key, r->value);
+                char *printed = cJSON_PrintUnformatted(obj);
+                if (printed) {
+                    modifier_api_apply_live_action(printed);
+                    free(printed);
+                }
+                cJSON_Delete(obj);
+            }
+            snprintf(status, SWITCH_MENU_STATUS, "%s -> %d",
+                     switch_menu_tr_lang(lang, r->zh, r->ja, r->en), r->value);
+        }
+    } else if (action == LIVE_CHAR_SELECT) {
+        live_ensure_loaded();
+        if (s_live_char_count > 0) {
+            int delta = direction < 0 ? -1 : 1;
+            s_live_char_idx = (size_t)(((int)s_live_char_idx + delta + (int)s_live_char_count) % (int)s_live_char_count);
+            s_live_field_idx = 0;
+        }
+    } else if (action == LIVE_CHAR_FIELD) {
+        live_ensure_loaded();
+        if (s_live_char_idx < s_live_char_count && s_live_chars[s_live_char_idx].field_count > 0) {
+            size_t fc = s_live_chars[s_live_char_idx].field_count;
+            int delta = direction < 0 ? -1 : 1;
+            s_live_field_idx = (size_t)(((int)s_live_field_idx + delta + (int)fc) % (int)fc);
+        }
+    } else if (action == LIVE_CHAR_VALUE || action == LIVE_CHAR_BOOST) {
+        live_ensure_loaded();
+        if (s_live_char_idx < s_live_char_count) {
+            LiveCharEntry *c = &s_live_chars[s_live_char_idx];
+            if (s_live_field_idx < c->field_count) {
+                LiveCharField *f = &c->fields[s_live_field_idx];
+                if (action == LIVE_CHAR_VALUE) {
+                    long long delta = direction == 0 ? (long long)f->step * 10 : (direction < 0 ? -(long long)f->step : (long long)f->step);
+                    long long next = (long long)f->value + delta;
+                    if (next < 0) next = 0;
+                    if (next > f->max_val) next = f->max_val;
+                    f->value = (int)next;
+                } else {
+                    long long boosted = (long long)f->value + (long long)f->step * 10;
+                    if (boosted > f->max_val) boosted = f->max_val;
+                    f->value = (int)boosted;
+                }
+                cJSON *root = cJSON_CreateObject();
+                cJSON *inner = cJSON_CreateObject();
+                if (root && inner) {
+                    cJSON_AddNumberToObject(inner, c->index_key, c->index_val);
+                    if (c->has_scope)
+                        cJSON_AddNumberToObject(inner, c->scope_key, c->scope_val);
+                    cJSON_AddNumberToObject(inner, f->key, f->value);
+                    cJSON_AddItemToObject(root, c->edit_key, inner);
+                    char *printed = cJSON_PrintUnformatted(root);
+                    if (printed) {
+                        modifier_api_apply_live_action(printed);
+                        free(printed);
+                    }
+                } else {
+                    cJSON_Delete(inner);
+                }
+                cJSON_Delete(root);
+                snprintf(status, SWITCH_MENU_STATUS, "%s.%s -> %d", c->name, f->key, f->value);
+            }
+        }
+    } else if (action == LIVE_CHEAT_SELECT) {
+        int delta = direction < 0 ? -1 : 1;
+        size_t total = SDL_arraysize(r10_cheat_presets);
+        s_live_cheat_idx = (size_t)(((int)s_live_cheat_idx + delta + (int)total) % (int)total);
+    } else if (action == LIVE_CHEAT_RUN) {
+        const R10CheatPreset *cp = &r10_cheat_presets[s_live_cheat_idx % SDL_arraysize(r10_cheat_presets)];
+        cJSON *obj = cJSON_CreateObject();
+        if (obj) {
+            cJSON_AddStringToObject(obj, "cheatCode", cp->code);
+            char *printed = cJSON_PrintUnformatted(obj);
+            if (printed) {
+                modifier_api_apply_live_action(printed);
+                free(printed);
+            }
+            cJSON_Delete(obj);
+        }
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang, "已队列执行作弊码，返回游戏生效。",
+                                     "チートコードを予約しました。",
+                                     "Cheat code queued for game resume."));
+    } else if (action == LIVE_R02_ENC_RATE) {
+        int next = s_r02_enc_rate + (direction < 0 ? -25 : 25);
+        if (next < 0) next = 0;
+        if (next > 400) next = 400;
+        s_r02_enc_rate = next;
+        char json[64];
+        snprintf(json, sizeof(json), "{\"r02EncountRate\":%d}", s_r02_enc_rate);
+        modifier_api_apply_live_action(json);
+        snprintf(status, SWITCH_MENU_STATUS, "%s -> %d%%",
+                 switch_menu_tr_lang(lang, "遇敌率", "エンカウント率", "Encounter rate"), s_r02_enc_rate);
+    } else if (action == LIVE_R02_ENC_CLEAR) {
+        modifier_api_apply_live_action("{\"r02EncountClear\":true}");
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang, "已队列清除遇敌步数。",
+                                     "エンカウント歩数をリセットしました。",
+                                     "Queued encounter step reset."));
+    } else if (action == LIVE_R02_ENC_TRIGGER) {
+        modifier_api_apply_live_action("{\"r02EncountTrigger\":true}");
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang, "已队列触发下次遇敌。",
+                                     "次のエンカウントを予約しました。",
+                                     "Queued immediate encounter trigger."));
+#endif
     } else if (action >= MIXER_MASTER && action <= MIXER_RESET) {
         struct mixer_user_state st;
         memset(&st, 0, sizeof(st));
@@ -1520,6 +2312,11 @@ static const SwitchMenu menu = {
 bool switch_menu4_poll(void)
 {
     sr_menu_reset_cache();
+    s_typo_loaded = false;
+    s_ai_loaded = false;
+#ifdef cJSON__h
+    live_reset_cache();
+#endif
     return switch_menu_poll(&menu, NULL);
 }
 

@@ -97,7 +97,9 @@ public sealed partial class RuntimeControlWindow : Window
     private readonly Dictionary<int, ToggleSwitch> _lockToggles = new();
     private readonly Dictionary<string, TextBox> _resourceInputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TextBox> _charInputs = new(StringComparer.Ordinal);
-    private readonly List<(int Index, string Label, Dictionary<string, int> Values)> _liveCharacters = new();
+    private readonly List<(int Index, int Scope, string Label, Dictionary<string, int> Values)> _liveCharacters = new();
+    private int _selectedCharGroupIndex;
+    private string? _lastRawStateJson;
     private readonly List<SrItemEntry> _liveSrItems = new();
     private readonly List<SrItemEntry> _filteredSrItems = new();
     private int _selectedSrItemId = -1;
@@ -132,7 +134,7 @@ public sealed partial class RuntimeControlWindow : Window
     private ModifierGameDefinition? _renderedDef;
     private int _currentLockMask;
     private int _selectedCharTarget = -1;
-    private (int Font, int Scrollbar)? _pendingUiScale;
+    private (int Font, int LetterSpacing, int LineSpacing, bool OverflowGuard, int Scrollbar)? _pendingFontAdj;
     private bool _uiScaleSending;
     private GameUpscalingConfig? _pendingUpscaler;
     private bool _upscalerSending;
@@ -450,10 +452,16 @@ public sealed partial class RuntimeControlWindow : Window
 
         AutoOpenTitle.Text = Strings.T(lang, "此实例启动时自动打开控制浮窗", "Auto-open controls for this instance", "このインスタンスの起動時にコントロールを自動で開く");
 
-        UiScaleSectionTitle.Text = Strings.T(lang, "界面缩放", "UI Scale", "UI スケール");
-        FontScaleTitle.Text = Strings.T(lang, "文本缩放", "Text Scale", "テキスト倍率");
+        UiScaleSectionTitle.Text = Strings.T(lang, "界面与字体微调", "UI Scale & Typography", "UI スケールとフォント調整");
+        FontScaleTitle.Text = Strings.T(lang, "字体大小", "Font Size", "フォントサイズ");
+        LetterSpacingTitle.Text = Strings.T(lang, "字间距", "Letter Spacing", "文字間隔");
+        LineSpacingTitle.Text = Strings.T(lang, "行间距", "Line Spacing", "行間");
+        OverflowGuardTitle.Text = Strings.T(lang, "字体溢出保护", "Overflow Guard", "はみ出し防止");
         ScrollbarScaleTitle.Text = Strings.T(lang, "滚动条缩放", "Scrollbar Scale", "スクロールバー倍率");
         ResetUiScaleButton.Content = Strings.T(lang, "重置 (100%)", "Reset (100%)", "リセット (100%)");
+        MenuOrderSectionTitle.Text = Strings.T(lang, "菜单卡片排序", "Menu Section Order", "メニュー並び替え");
+        ResetMenuOrderButton.Content = Strings.T(lang, "恢复默认", "Reset Order", "既定に戻す");
+        RebuildMenuOrderList(lang);
 
         UpscalerSectionTitle.Text = Strings.T(lang, "画面超分", "Image Upscaling", "画面アップスケーリング");
         string engineName = _session.Game.EngineDisplayName;
@@ -545,14 +553,21 @@ public sealed partial class RuntimeControlWindow : Window
             if (_session.SupportsFontScale)
             {
                 var (savedFont, savedScrollbar) = ReadSavedUiScale();
-                FontScaleSlider.Value = savedFont;
-                FontScaleValueText.Text = $"{savedFont}%";
+                FontAdjustmentConfig savedAdj = GameUiScaleSettings.ReadFontAdjustments(App.Settings, _session.Game, _session.DataRoot);
+                FontScaleSlider.Value = savedAdj.FontSizePercent;
+                FontScaleValueText.Text = $"{savedAdj.FontSizePercent}%";
+                LetterSpacingSlider.Value = savedAdj.LetterSpacingPercent;
+                LetterSpacingValueText.Text = $"{savedAdj.LetterSpacingPercent}%";
+                LineSpacingSlider.Value = savedAdj.LineSpacingPercent;
+                LineSpacingValueText.Text = $"{savedAdj.LineSpacingPercent}%";
+                OverflowGuardToggle.IsOn = savedAdj.OverflowGuard;
                 if (_session.SupportsScrollbarScale)
                 {
                     ScrollbarScaleSlider.Value = savedScrollbar;
                     ScrollbarScaleValueText.Text = $"{savedScrollbar}%";
                 }
             }
+            ApplyMenuSectionOrder();
             if (_session.SupportsLiveUpscaler)
             {
                 SelectUpscalerModeInCombo(GameUpscalingSettings.Read(App.Settings, _session.Game, _session.DataRoot));
@@ -751,11 +766,14 @@ public sealed partial class RuntimeControlWindow : Window
         _liveCharacters.Clear();
         _liveSrItems.Clear();
         _filteredSrItems.Clear();
+        _selectedCharGroupIndex = 0;
         _selectedCharTarget = -1;
         _selectedSrItemId = -1;
         LocksListPanel.Children.Clear();
         ResourcesFieldsPanel.Children.Clear();
         CharacterFieldsPanel.Children.Clear();
+        CharacterGroupCombo.Items.Clear();
+        CharacterGroupCombo.Visibility = Visibility.Collapsed;
         CharacterSelectorCombo.Items.Clear();
         SrItemSelectorCombo.Items.Clear();
         SrItemsCard.Visibility = Visibility.Collapsed;
@@ -825,15 +843,16 @@ public sealed partial class RuntimeControlWindow : Window
             ResourcesCard.Visibility = Visibility.Collapsed;
         }
 
-        if (!def.UsesStringActions && def.CharacterFields.Count > 0)
+        if (!def.UsesStringActions && def.EffectiveCharGroups.Count > 0)
         {
-            foreach (var field in def.CharacterFields)
+            if (def.EffectiveCharGroups.Count > 1)
             {
-                var (row, box) = CreateFieldInputRow(field.GetLabel(lang));
-                CharacterFieldsPanel.Children.Add(row);
-                _charInputs[field.Key] = box;
+                foreach (var g in def.EffectiveCharGroups)
+                    CharacterGroupCombo.Items.Add(g.GetLabel(lang));
+                CharacterGroupCombo.SelectedIndex = 0;
+                CharacterGroupCombo.Visibility = Visibility.Visible;
             }
-            BoostCharacterButton.Visibility = def.CharacterBoost.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            RebuildActiveCharacterGroupInputs(def, lang);
             CharactersCard.Visibility = Visibility.Visible;
         }
         else
@@ -893,9 +912,56 @@ public sealed partial class RuntimeControlWindow : Window
         return (row, input);
     }
 
+    private ModifierCharGroup? GetActiveCharGroup(ModifierGameDefinition? def)
+    {
+        if (def is null || def.EffectiveCharGroups.Count == 0)
+            return null;
+        int idx = Math.Clamp(_selectedCharGroupIndex, 0, def.EffectiveCharGroups.Count - 1);
+        return def.EffectiveCharGroups[idx];
+    }
+
+    private void RebuildActiveCharacterGroupInputs(ModifierGameDefinition def, string lang)
+    {
+        _charInputs.Clear();
+        _liveCharacters.Clear();
+        _selectedCharTarget = -1;
+        CharacterFieldsPanel.Children.Clear();
+        CharacterSelectorCombo.Items.Clear();
+
+        var group = GetActiveCharGroup(def);
+        if (group is null)
+            return;
+
+        foreach (var field in group.Fields)
+        {
+            var (row, box) = CreateFieldInputRow(field.GetLabel(lang));
+            CharacterFieldsPanel.Children.Add(row);
+            _charInputs[field.Key] = box;
+        }
+        BoostCharacterButton.Visibility =
+            string.Equals(group.EditKey, "exCharEdit", StringComparison.Ordinal) && def.CharacterBoost.Count > 0
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
+    private void CharacterGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents || _renderedDef is null)
+            return;
+        int idx = CharacterGroupCombo.SelectedIndex;
+        if (idx < 0 || idx >= _renderedDef.EffectiveCharGroups.Count || idx == _selectedCharGroupIndex)
+            return;
+        _selectedCharGroupIndex = idx;
+        RebuildActiveCharacterGroupInputs(_renderedDef, Strings.ResolveLanguage(App.Settings.Language));
+        if (!string.IsNullOrWhiteSpace(_lastRawStateJson))
+            RefreshLiveFieldsFromState(_renderedDef, _lastRawStateJson);
+    }
+
     private void RefreshLiveFieldsFromState(ModifierGameDefinition def, string rawStateJson)
     {
-        if (def.ResourceFields.Count == 0 && def.CharacterFields.Count == 0)
+        _lastRawStateJson = rawStateJson;
+        var activeGroup = GetActiveCharGroup(def);
+        if (def.ResourceFields.Count == 0 && activeGroup is null)
             return;
 
         try
@@ -908,7 +974,8 @@ public sealed partial class RuntimeControlWindow : Window
             {
                 if (_resourceInputs.TryGetValue(field.Key, out var box) &&
                     box.FocusState == FocusState.Unfocused &&
-                    doc.RootElement.TryGetProperty(field.Key, out var val) &&
+                    (doc.RootElement.TryGetProperty(field.EffectiveStateKey, out var val) ||
+                     doc.RootElement.TryGetProperty(field.Key, out val)) &&
                     val.ValueKind == JsonValueKind.Number &&
                     val.TryGetInt32(out int num))
                 {
@@ -918,28 +985,51 @@ public sealed partial class RuntimeControlWindow : Window
                 }
             }
 
-            if (def.CharacterFields.Count > 0 &&
-                doc.RootElement.TryGetProperty("exCharacters", out var arr) &&
+            if (activeGroup is not null &&
+                doc.RootElement.TryGetProperty(activeGroup.ListKey, out var arr) &&
                 arr.ValueKind == JsonValueKind.Array)
             {
                 string lang = Strings.ResolveLanguage(App.Settings.Language);
-                var updated = new List<(int Index, string Label, Dictionary<string, int> Values)>
+                bool supportsBatch = !string.Equals(activeGroup.EditKey, "ddWorkerEdit", StringComparison.Ordinal);
+                var updated = new List<(int Index, int Scope, string Label, Dictionary<string, int> Values)>();
+                if (supportsBatch)
                 {
-                    (-1, Strings.T(lang, "全体角色（批量修改）", "All Characters (Batch)", "全キャラ一括編集"), new Dictionary<string, int>(StringComparer.Ordinal)),
-                };
+                    updated.Add((-1, -1, Strings.T(lang, "全体角色（批量修改）", "All Characters (Batch)", "全キャラ一括編集"), new Dictionary<string, int>(StringComparer.Ordinal)));
+                }
+                int fallbackSeq = 0;
                 foreach (var item in arr.EnumerateArray())
                 {
-                    if (item.ValueKind != JsonValueKind.Object ||
-                        !item.TryGetProperty("index", out var idxProp) ||
-                        !idxProp.TryGetInt32(out int idx) ||
-                        idx < 0)
+                    if (item.ValueKind != JsonValueKind.Object)
                         continue;
+                    int idx;
+                    if (item.TryGetProperty("charIdx", out var ciProp) && ciProp.TryGetInt32(out int ciVal))
+                        idx = ciVal;
+                    else if (item.TryGetProperty("index", out var idxProp) && idxProp.TryGetInt32(out int idxVal))
+                        idx = idxVal;
+                    else
+                        idx = fallbackSeq;
+                    fallbackSeq++;
+                    if (idx < 0)
+                        continue;
+
+                    int scope = -1;
+                    if (activeGroup.ScopeKey is not null &&
+                        item.TryGetProperty(activeGroup.ScopeKey, out var scProp) &&
+                        scProp.TryGetInt32(out int scVal))
+                    {
+                        scope = scVal;
+                    }
 
                     string name = item.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String
                         ? (nProp.GetString() ?? string.Empty).Trim()
-                        : string.Empty;
+                        : (item.TryGetProperty("charName", out var cnProp) && cnProp.ValueKind == JsonValueKind.String
+                            ? (cnProp.GetString() ?? string.Empty).Trim()
+                            : string.Empty);
                     if (string.IsNullOrEmpty(name))
                         name = $"#{idx}";
+                    string scopeTag = string.Equals(activeGroup.EditKey, "ddWorkerEdit", StringComparison.Ordinal) && scope == 1
+                        ? " [Garage]"
+                        : string.Empty;
                     string lv = item.TryGetProperty("lv", out var lvProp) && lvProp.TryGetInt32(out int lvVal)
                         ? $" Lv{lvVal}"
                         : string.Empty;
@@ -950,16 +1040,16 @@ public sealed partial class RuntimeControlWindow : Window
                         : string.Empty;
 
                     var values = new Dictionary<string, int>(StringComparer.Ordinal);
-                    foreach (var f in def.CharacterFields)
+                    foreach (var f in activeGroup.Fields)
                     {
                         if (item.TryGetProperty(f.Key, out var fp) && fp.TryGetInt32(out int fv))
                             values[f.Key] = fv;
                     }
-                    updated.Add((idx, $"{name}{lv}{hp}", values));
+                    updated.Add((idx, scope, $"{name}{scopeTag}{lv}{hp}", values));
                 }
 
                 bool listChanged = updated.Count != _liveCharacters.Count ||
-                    updated.Where((c, i) => _liveCharacters[i].Index != c.Index || _liveCharacters[i].Label != c.Label).Any();
+                    updated.Where((c, i) => _liveCharacters[i].Index != c.Index || _liveCharacters[i].Scope != c.Scope || _liveCharacters[i].Label != c.Label).Any();
 
                 _liveCharacters.Clear();
                 _liveCharacters.AddRange(updated);
@@ -978,7 +1068,10 @@ public sealed partial class RuntimeControlWindow : Window
                                 selectedComboIdx = i;
                         }
                         if (CharacterSelectorCombo.Items.Count > 0)
+                        {
                             CharacterSelectorCombo.SelectedIndex = selectedComboIdx;
+                            _selectedCharTarget = _liveCharacters[selectedComboIdx].Index;
+                        }
                     }
                     finally
                     {
@@ -1076,8 +1169,16 @@ public sealed partial class RuntimeControlWindow : Window
             if (_isClosed || _session.Client is null || _renderedDef is null)
                 return;
 
+            var activeGroup = GetActiveCharGroup(_renderedDef);
+            if (activeGroup is null)
+                return;
+
             string lang = Strings.ResolveLanguage(App.Settings.Language);
-            var charEdit = new Dictionary<string, object?> { ["target"] = _selectedCharTarget };
+            int comboIdx = CharacterSelectorCombo.SelectedIndex;
+            int scopeVal = (comboIdx >= 0 && comboIdx < _liveCharacters.Count) ? _liveCharacters[comboIdx].Scope : -1;
+            var charEdit = new Dictionary<string, object?> { [activeGroup.IndexKey] = _selectedCharTarget };
+            if (activeGroup.ScopeKey is not null && scopeVal >= 0)
+                charEdit[activeGroup.ScopeKey] = scopeVal;
             int fieldCount = 0;
             foreach (var kv in _charInputs)
             {
@@ -1092,7 +1193,7 @@ public sealed partial class RuntimeControlWindow : Window
                 return;
 
             bool ok = await _session.Client.ApplySystem4ActionAsync(
-                new Dictionary<string, object?> { ["exCharEdit"] = charEdit });
+                new Dictionary<string, object?> { [activeGroup.EditKey] = charEdit });
             if (_isClosed)
                 return;
             ShowFeedback(
@@ -3086,11 +3187,7 @@ public sealed partial class RuntimeControlWindow : Window
             if (_suppressEvents || _isClosed || !_session.SupportsFontScale)
                 return;
 
-            int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
-            int scrollbar = _session.SupportsScrollbarScale
-                ? RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value))
-                : RuntimeControlClient.DefaultUiScalePercent;
-            await ApplyUiScaleAsync(font, scrollbar);
+            await ApplyCurrentFontAdjustmentsAsync();
         }
         catch (COMException)
         {
@@ -3101,6 +3198,38 @@ public sealed partial class RuntimeControlWindow : Window
         catch
         {
         }
+    }
+
+    private async void OverflowGuardToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_suppressEvents || _isClosed || !_session.SupportsFontScale)
+                return;
+
+            await ApplyCurrentFontAdjustmentsAsync();
+        }
+        catch (COMException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch
+        {
+        }
+    }
+
+    private Task ApplyCurrentFontAdjustmentsAsync()
+    {
+        int font = RuntimeControlClient.ClampFontScale((int)Math.Round(FontScaleSlider.Value));
+        int letter = GameUiScaleSettings.ClampSpacingPercent((int)Math.Round(LetterSpacingSlider.Value));
+        int line = GameUiScaleSettings.ClampSpacingPercent((int)Math.Round(LineSpacingSlider.Value));
+        bool guard = OverflowGuardToggle.IsOn;
+        int scrollbar = _session.SupportsScrollbarScale
+            ? RuntimeControlClient.ClampScrollbarScale((int)Math.Round(ScrollbarScaleSlider.Value))
+            : RuntimeControlClient.DefaultUiScalePercent;
+        return ApplyFontAdjustmentsAsync(font, letter, line, guard, scrollbar);
     }
 
     private async void ResetUiScaleButton_Click(object sender, RoutedEventArgs e)
@@ -3114,6 +3243,9 @@ public sealed partial class RuntimeControlWindow : Window
             try
             {
                 FontScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
+                LetterSpacingSlider.Value = FontAdjustmentConfig.DefaultSpacingPercent;
+                LineSpacingSlider.Value = FontAdjustmentConfig.DefaultSpacingPercent;
+                OverflowGuardToggle.IsOn = true;
                 if (_session.SupportsScrollbarScale)
                     ScrollbarScaleSlider.Value = RuntimeControlClient.DefaultUiScalePercent;
             }
@@ -3121,7 +3253,12 @@ public sealed partial class RuntimeControlWindow : Window
             {
                 _suppressEvents = false;
             }
-            await ApplyUiScaleAsync(RuntimeControlClient.DefaultUiScalePercent, RuntimeControlClient.DefaultUiScalePercent);
+            await ApplyFontAdjustmentsAsync(
+                RuntimeControlClient.DefaultUiScalePercent,
+                FontAdjustmentConfig.DefaultSpacingPercent,
+                FontAdjustmentConfig.DefaultSpacingPercent,
+                true,
+                RuntimeControlClient.DefaultUiScalePercent);
         }
         catch (COMException)
         {
@@ -3134,22 +3271,32 @@ public sealed partial class RuntimeControlWindow : Window
         }
     }
 
-    private async Task ApplyUiScaleAsync(int font, int scrollbar)
+    private async Task ApplyFontAdjustmentsAsync(int font, int letterSpacing, int lineSpacing, bool overflowGuard, int scrollbar)
     {
         if (_isClosed)
             return;
         font = RuntimeControlClient.ClampFontScale(font);
+        letterSpacing = GameUiScaleSettings.ClampSpacingPercent(letterSpacing);
+        lineSpacing = GameUiScaleSettings.ClampSpacingPercent(lineSpacing);
         scrollbar = _session.SupportsScrollbarScale
             ? RuntimeControlClient.ClampScrollbarScale(scrollbar)
             : RuntimeControlClient.DefaultUiScalePercent;
         FontScaleValueText.Text = $"{font}%";
+        LetterSpacingValueText.Text = $"{letterSpacing}%";
+        LineSpacingValueText.Text = $"{lineSpacing}%";
         if (_session.SupportsScrollbarScale)
             ScrollbarScaleValueText.Text = $"{scrollbar}%";
 
         try
         {
+            GameUiScaleSettings.WriteFontAdjustments(App.Settings, _session.Game, _session.DataRoot, new FontAdjustmentConfig
+            {
+                FontSizePercent = font,
+                LetterSpacingPercent = letterSpacing,
+                LineSpacingPercent = lineSpacing,
+                OverflowGuard = overflowGuard,
+            });
             string prefKey = GamePreferenceKey.Get(_session.Game, _session.DataRoot);
-            App.Settings.PerGameFontScales[prefKey] = font;
             if (_session.SupportsScrollbarScale)
                 App.Settings.PerGameScrollbarScales[prefKey] = scrollbar;
             ScheduleDebouncedPersist(savePreferences: false, saveAppSettings: true);
@@ -3162,17 +3309,24 @@ public sealed partial class RuntimeControlWindow : Window
         if (_session.Client is null)
             return;
 
-        _pendingUiScale = (font, scrollbar);
+        _pendingFontAdj = (font, letterSpacing, lineSpacing, overflowGuard, scrollbar);
         if (_uiScaleSending)
             return;
 
         _uiScaleSending = true;
         try
         {
-            while (!_isClosed && _pendingUiScale is { } next)
+            while (!_isClosed && _pendingFontAdj is { } next)
             {
-                _pendingUiScale = null;
-                await _session.Client.SetUiScaleAsync(next.Font, next.Scrollbar);
+                _pendingFontAdj = null;
+                bool ok = await _session.Client.SetFontAdjustmentsAsync(
+                    next.Font,
+                    next.LetterSpacing,
+                    next.LineSpacing,
+                    next.OverflowGuard,
+                    next.Scrollbar);
+                if (!ok && !_isClosed)
+                    await _session.Client.SetUiScaleAsync(next.Font, next.Scrollbar);
                 if (_isClosed)
                     return;
             }
@@ -3190,6 +3344,131 @@ public sealed partial class RuntimeControlWindow : Window
         {
             _uiScaleSending = false;
         }
+    }
+
+    private UIElement? ResolveSectionElement(string id) => id switch
+    {
+        "playback" => PlaybackCard,
+        "quicksave" => QuickSaveCard,
+        "restart" => RestartGameButton,
+        "mixer" => AudioMixerCard,
+        "uiscale" => UiScaleCard,
+        "upscaler" => UpscalerCard,
+        "livestate" => LiveStateCard,
+        "locks" => LocksCard,
+        "resources" => ResourcesCard,
+        "characters" => CharactersCard,
+        "items" => SrItemsCard,
+        "actions" => ActionsCard,
+        _ => null,
+    };
+
+    private static string GetSectionTitle(string id, string lang) => id switch
+    {
+        "playback" => Strings.T(lang, "快进与跳片", "Fast-Forward & Skip", "早送りとスキップ"),
+        "quicksave" => Strings.T(lang, "即时存档", "Quick Save", "クイックセーブ"),
+        "restart" => Strings.T(lang, "重启游戏", "Restart Game", "ゲーム再起動"),
+        "mixer" => Strings.T(lang, "独立混音器", "Audio Mixer", "ミキサー"),
+        "uiscale" => Strings.T(lang, "界面与字体微调", "UI Scale & Typography", "UI・フォント"),
+        "upscaler" => Strings.T(lang, "画面超分", "Image Upscaling", "超解像"),
+        "livestate" => Strings.T(lang, "实时状态反馈", "Live VM Feedback", "リアルタイム状態"),
+        "locks" => Strings.T(lang, "实时锁定", "Live Locks", "リアルタイムロック"),
+        "resources" => Strings.T(lang, "数值与资源", "Resources", "数値・リソース"),
+        "characters" => Strings.T(lang, "角色属性", "Characters", "キャラ属性"),
+        "items" => Strings.T(lang, "自选物品", "Item Picker", "アイテム選択"),
+        "actions" => Strings.T(lang, "快捷修改与作弊码", "Quick Actions", "クイック操作"),
+        _ => id,
+    };
+
+    private void ApplyMenuSectionOrder()
+    {
+        var order = RuntimeControlPreferences.NormalizeMenuSectionOrder(_session.Preferences.MenuSectionOrder);
+        var ordered = new List<UIElement> { FeedbackBar };
+        foreach (string id in order)
+        {
+            if (ResolveSectionElement(id) is { } el)
+                ordered.Add(el);
+        }
+        ordered.Add(MenuOrderCard);
+        ordered.Add(InstanceIdText);
+        ordered.Add(CloseGameButton);
+
+        ExpandedCardsPanel.Children.Clear();
+        foreach (var el in ordered)
+            ExpandedCardsPanel.Children.Add(el);
+    }
+
+    private void RebuildMenuOrderList(string lang)
+    {
+        MenuOrderListPanel.Children.Clear();
+        var order = RuntimeControlPreferences.NormalizeMenuSectionOrder(_session.Preferences.MenuSectionOrder);
+        for (int i = 0; i < order.Count; i++)
+        {
+            int idx = i;
+            string id = order[i];
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var lbl = new TextBlock
+            {
+                Text = GetSectionTitle(id, lang),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(lbl, 0);
+
+            var upBtn = new Button
+            {
+                Content = "↑",
+                Style = (Style)Application.Current.Resources["HubSecondaryButton"],
+                MinHeight = 24,
+                Padding = new Thickness(8, 0, 8, 0),
+                FontSize = 11,
+                IsEnabled = idx > 0,
+            };
+            upBtn.Click += (_, _) => MoveMenuSection(idx, -1);
+            Grid.SetColumn(upBtn, 1);
+
+            var downBtn = new Button
+            {
+                Content = "↓",
+                Style = (Style)Application.Current.Resources["HubSecondaryButton"],
+                MinHeight = 24,
+                Padding = new Thickness(8, 0, 8, 0),
+                FontSize = 11,
+                IsEnabled = idx < order.Count - 1,
+            };
+            downBtn.Click += (_, _) => MoveMenuSection(idx, 1);
+            Grid.SetColumn(downBtn, 2);
+
+            row.Children.Add(lbl);
+            row.Children.Add(upBtn);
+            row.Children.Add(downBtn);
+            MenuOrderListPanel.Children.Add(row);
+        }
+    }
+
+    private void MoveMenuSection(int index, int delta)
+    {
+        var order = RuntimeControlPreferences.NormalizeMenuSectionOrder(_session.Preferences.MenuSectionOrder);
+        int target = index + delta;
+        if (index < 0 || index >= order.Count || target < 0 || target >= order.Count)
+            return;
+        (order[index], order[target]) = (order[target], order[index]);
+        _session.Preferences.MenuSectionOrder = order;
+        ScheduleDebouncedPersist(savePreferences: true, saveAppSettings: false);
+        ApplyMenuSectionOrder();
+        RebuildMenuOrderList(Strings.ResolveLanguage(App.Settings.Language));
+    }
+
+    private void ResetMenuOrderButton_Click(object sender, RoutedEventArgs e)
+    {
+        _session.Preferences.MenuSectionOrder = null;
+        ScheduleDebouncedPersist(savePreferences: true, saveAppSettings: false);
+        ApplyMenuSectionOrder();
+        RebuildMenuOrderList(Strings.ResolveLanguage(App.Settings.Language));
     }
 
     internal void SyncUpscalerFromSettings()

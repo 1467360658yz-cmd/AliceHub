@@ -19,6 +19,8 @@ import {
 
 const FONT_SCALE_MIN: number = 75;
 const FONT_SCALE_MAX: number = 160;
+const SPACING_MIN: number = 50;
+const SPACING_MAX: number = 200;
 const SCROLLBAR_SCALE_MIN: number = 75;
 const SCROLLBAR_SCALE_MAX: number = 300;
 
@@ -31,6 +33,9 @@ export struct FontSettingsSheet {
   @Prop fontPath: string = '';
   @Prop fontName: string = '';
   @Prop @Watch('onExternalFontScaleChange') fontScale: number = 100;
+  @Prop @Watch('onExternalLetterSpacingChange') letterSpacingPercent: number = 100;
+  @Prop @Watch('onExternalLineSpacingChange') lineSpacingPercent: number = 100;
+  @Prop @Watch('onExternalOverflowGuardChange') overflowGuard: boolean = true;
   @Prop @Watch('onExternalScrollbarScaleChange') scrollbarScale: number = 100;
   @Prop customFonts: FontFileEntry[] = [];
   @Prop palette: ThemePalette = createDefaultLightPalette();
@@ -39,18 +44,39 @@ export struct FontSettingsSheet {
   onSelectFont: (path: string, name: string) => void = (_path: string, _name: string) => {};
   onImportFont: () => void = () => {};
   onUpdateFontScale: (scale: number) => void = (_scale: number) => {};
+  onUpdateLetterSpacing: (pct: number) => void = (_pct: number) => {};
+  onUpdateLineSpacing: (pct: number) => void = (_pct: number) => {};
+  onUpdateOverflowGuard: (enabled: boolean) => void = (_enabled: boolean) => {};
   onUpdateScrollbarScale: (scale: number) => void = (_scale: number) => {};
 
   @State private localFontScale: number = 100;
+  @State private localLetterSpacing: number = 100;
+  @State private localLineSpacing: number = 100;
+  @State private localOverflowGuard: boolean = true;
   @State private localScrollbarScale: number = 100;
 
   aboutToAppear(): void {
     this.localFontScale = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, Math.round(this.fontScale)));
+    this.localLetterSpacing = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(this.letterSpacingPercent)));
+    this.localLineSpacing = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(this.lineSpacingPercent)));
+    this.localOverflowGuard = this.overflowGuard !== false;
     this.localScrollbarScale = Math.max(SCROLLBAR_SCALE_MIN, Math.min(SCROLLBAR_SCALE_MAX, Math.round(this.scrollbarScale)));
   }
 
   private onExternalFontScaleChange(): void {
     this.localFontScale = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, Math.round(this.fontScale)));
+  }
+
+  private onExternalLetterSpacingChange(): void {
+    this.localLetterSpacing = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(this.letterSpacingPercent)));
+  }
+
+  private onExternalLineSpacingChange(): void {
+    this.localLineSpacing = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(this.lineSpacingPercent)));
+  }
+
+  private onExternalOverflowGuardChange(): void {
+    this.localOverflowGuard = this.overflowGuard !== false;
   }
 
   private onExternalScrollbarScaleChange(): void {
@@ -78,7 +104,11 @@ export struct FontSettingsSheet {
   }
 
   private previewLineHeight(): number {
-    return Math.round(this.previewFontSize() * 1.45);
+    return Math.max(12, Math.round(this.previewFontSize() * 1.45 * (this.localLineSpacing / 100.0)));
+  }
+
+  private previewLetterSpacing(): number {
+    return Math.round(((this.localLetterSpacing - 100) / 25.0) * 10) / 10;
   }
 
   private previewScrollbarWidth(): number {
@@ -87,9 +117,15 @@ export struct FontSettingsSheet {
 
   private handleResetDefaults(): void {
     this.localFontScale = 100;
+    this.localLetterSpacing = 100;
+    this.localLineSpacing = 100;
+    this.localOverflowGuard = true;
     this.localScrollbarScale = 100;
     this.onSelectFont('', '');
     this.onUpdateFontScale(100);
+    this.onUpdateLetterSpacing(100);
+    this.onUpdateLineSpacing(100);
+    this.onUpdateOverflowGuard(true);
     this.onUpdateScrollbarScale(100);
   }
 
@@ -348,11 +384,13 @@ export struct FontSettingsSheet {
                   Text('「ガハハハ！俺様こそが鬼畜戦士ランス様だ！」')
                     .fontSize(this.previewFontSize())
                     .lineHeight(this.previewLineHeight())
+                    .letterSpacing(this.previewLetterSpacing())
                     .fontColor(this.palette.textPrimary)
                     .width('100%')
                   Text('「嘎哈哈哈！本大爷就是鬼畜战士兰斯大人！」')
                     .fontSize(this.previewFontSize())
                     .lineHeight(this.previewLineHeight())
+                    .letterSpacing(this.previewLetterSpacing())
                     .fontColor(this.palette.textSecondary)
                     .width('100%')
                 }
@@ -419,13 +457,124 @@ export struct FontSettingsSheet {
                   this.onUpdateFontScale(rounded);
                 })
 
-              Text('调整游戏对话框文字渲染大小 (75% ~ 160%)，默认 100%。')
+              Text('调整游戏对话框文字渲染大小 (75% ~ 160%)，按游戏 + 字体分别保存，默认 100%。')
                 .fontSize(11.5)
                 .fontColor(this.palette.textMuted)
                 .width('100%')
             }
             .width('100%')
             .padding(16)
+
+            CardDivider({ palette: this.palette, insetHorizontal: 16 })
+
+            // Letter Spacing Slider (50%~200%)
+            Column({ space: 6 }) {
+              Row() {
+                Text('字距比例')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                  .layoutWeight(1)
+                Text(this.localLetterSpacing.toString() + '%')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontFamily('monospace')
+                  .fontColor(this.tunedAccent())
+              }
+              .width('100%')
+
+              Slider({
+                value: this.localLetterSpacing,
+                min: SPACING_MIN,
+                max: SPACING_MAX,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .selectedColor(this.tunedAccent())
+                .trackColor(this.palette.surfaceVariant)
+                .blockColor('#FFFFFF')
+                .onChange((val: number, _mode: SliderChangeMode) => {
+                  const rounded: number = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(val)));
+                  this.localLetterSpacing = rounded;
+                  this.onUpdateLetterSpacing(rounded);
+                })
+
+              Text('调整字符水平间距 (50% ~ 200%)，按当前游戏与字体指纹独立保存。')
+                .fontSize(11.5)
+                .fontColor(this.palette.textMuted)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+
+            CardDivider({ palette: this.palette, insetHorizontal: 16 })
+
+            // Line Spacing Slider (50%~200%)
+            Column({ space: 6 }) {
+              Row() {
+                Text('行距比例')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                  .layoutWeight(1)
+                Text(this.localLineSpacing.toString() + '%')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontFamily('monospace')
+                  .fontColor(this.tunedAccent())
+              }
+              .width('100%')
+
+              Slider({
+                value: this.localLineSpacing,
+                min: SPACING_MIN,
+                max: SPACING_MAX,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .selectedColor(this.tunedAccent())
+                .trackColor(this.palette.surfaceVariant)
+                .blockColor('#FFFFFF')
+                .onChange((val: number, _mode: SliderChangeMode) => {
+                  const rounded: number = Math.max(SPACING_MIN, Math.min(SPACING_MAX, Math.round(val)));
+                  this.localLineSpacing = rounded;
+                  this.onUpdateLineSpacing(rounded);
+                })
+
+              Text('调整多行对话的垂直行间距 (50% ~ 200%)，默认 100%。')
+                .fontSize(11.5)
+                .fontColor(this.palette.textMuted)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+
+            CardDivider({ palette: this.palette, insetHorizontal: 16 })
+
+            // Overflow Guard Toggle
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text('防溢出保护')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.textPrimary)
+                Text('当自定义字号或字距较宽时自动约束绘制边界，避免对话框文字裁切溢出')
+                  .fontSize(11.5)
+                  .fontColor(this.palette.textMuted)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.localOverflowGuard })
+                .selectedColor(this.tunedAccent())
+                .onChange((checked: boolean) => {
+                  this.localOverflowGuard = checked;
+                  this.onUpdateOverflowGuard(checked);
+                })
+            }
+            .width('100%')
+            .padding(16)
+            .alignItems(VerticalAlign.Center)
 
             CardDivider({ palette: this.palette, insetHorizontal: 16 })
 

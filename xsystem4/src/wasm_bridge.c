@@ -110,6 +110,96 @@ int alicehub_xsystem4_get_scrollbar_scale(void)
 }
 
 EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_letter_spacing(int pct)
+{
+	modifier_api_set_letter_spacing(pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_letter_spacing(void)
+{
+	return modifier_api_get_letter_spacing();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_line_spacing(int pct)
+{
+	modifier_api_set_line_spacing(pct);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_line_spacing(void)
+{
+	return modifier_api_get_line_spacing();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_set_overflow_guard(int enabled)
+{
+	modifier_api_set_overflow_guard(enabled != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_get_overflow_guard(void)
+{
+	return modifier_api_get_overflow_guard() ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_wasm_set_text_capture(int enabled)
+{
+	alicehub_xsystem4_set_text_capture_enabled(enabled != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_wasm_poll_captured_text(int64_t after_seq)
+{
+	return alicehub_xsystem4_poll_captured_text(after_seq);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_wasm_set_ai_enabled(int enabled, int prefetch)
+{
+	alicehub_xsystem4_set_ai_enabled(enabled != 0, prefetch != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_wasm_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
+{
+	alicehub_xsystem4_submit_ai_translation(source_utf8, translated_utf8);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_export_pc_save_file(const char *src_path, const char *dst_path)
+{
+	return modifier_api_export_pc_save_file(src_path, dst_path) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_read_local_save_summary(const char *path)
+{
+	return modifier_api_read_local_save_summary(path);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_write_local_save_mod(const char *path, const char *mod_json)
+{
+	return modifier_api_write_local_save_mod(path, mod_json) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+char *alicehub_xsystem4_read_global_save_summary(const char *global_path, const char *collection_path)
+{
+	return modifier_api_read_global_save_summary(global_path, collection_path);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int alicehub_xsystem4_write_global_save_mod(const char *global_path, const char *collection_path, const char *mod_json)
+{
+	return modifier_api_write_global_save_mod(global_path, collection_path, mod_json) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
 int alicehub_xsystem4_set_upscaler_json(const char *json)
 {
 	return modifier_api_set_upscaler_json(json) ? 1 : 0;

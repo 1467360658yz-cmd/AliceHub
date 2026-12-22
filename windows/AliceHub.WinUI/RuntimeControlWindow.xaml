@@ -179,7 +179,7 @@
             Grid.Row="1"
             Padding="12,10,12,14"
             VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="12">
+            <StackPanel x:Name="ExpandedCardsPanel" Spacing="12">
                 <!-- Status / Feedback Banner -->
                 <InfoBar
                     x:Name="FeedbackBar"
@@ -188,7 +188,7 @@
                     Severity="Informational" />
 
                 <!-- Core Runtime Controls (Ctrl Fast-Forward, Speed, Movie Skip) -->
-                <Border Style="{StaticResource HubCard}" Padding="16">
+                <Border x:Name="PlaybackCard" Style="{StaticResource HubCard}" Padding="16">
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="PlaybackSectionTitle" Style="{StaticResource HubCardTitle}" />
 
@@ -591,6 +591,74 @@
                                 ValueChanged="UiScaleSlider_ValueChanged" />
                         </StackPanel>
 
+                        <StackPanel Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LetterSpacingTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="LetterSpacingValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="LetterSpacingSlider"
+                                Minimum="50"
+                                Maximum="200"
+                                SmallChange="5"
+                                StepFrequency="5"
+                                TickFrequency="25"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="LineSpacingTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="LineSpacingValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="LineSpacingSlider"
+                                Minimum="50"
+                                Maximum="200"
+                                SmallChange="5"
+                                StepFrequency="5"
+                                TickFrequency="25"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="OverflowGuardTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ToggleSwitch
+                                x:Name="OverflowGuardToggle"
+                                Grid.Column="1"
+                                MinWidth="0"
+                                IsOn="True"
+                                OnContent=""
+                                OffContent=""
+                                Toggled="OverflowGuardToggle_Toggled" />
+                        </Grid>
+
                         <StackPanel x:Name="ScrollbarScalePanel" Spacing="4">
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -636,7 +704,7 @@
                 </Border>
 
                 <!-- Live VM State Feedback -->
-                <Border Style="{StaticResource HubCard}" Padding="16">
+                <Border x:Name="LiveStateCard" Style="{StaticResource HubCard}" Padding="16">
                     <StackPanel Spacing="8">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -721,6 +789,11 @@
                                 FontSize="11"
                                 Click="BoostCharacterButton_Click" />
                         </Grid>
+                        <ComboBox
+                            x:Name="CharacterGroupCombo"
+                            HorizontalAlignment="Stretch"
+                            Visibility="Collapsed"
+                            SelectionChanged="CharacterGroupCombo_SelectionChanged" />
                         <ComboBox
                             x:Name="CharacterSelectorCombo"
                             HorizontalAlignment="Stretch"
@@ -907,6 +980,28 @@
                                 FontSize="12"
                                 Click="ApplyCheatCodeButton_Click" />
                         </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Menu Order Customization Card -->
+                <Border x:Name="MenuOrderCard" Style="{StaticResource HubCard}" Padding="16">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="MenuOrderSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" VerticalAlignment="Center" />
+                            <Button
+                                x:Name="ResetMenuOrderButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="26"
+                                Padding="8,2"
+                                FontSize="11"
+                                Click="ResetMenuOrderButton_Click" />
+                        </Grid>
+                        <StackPanel x:Name="MenuOrderListPanel" Spacing="4" />
                     </StackPanel>
                 </Border>
 

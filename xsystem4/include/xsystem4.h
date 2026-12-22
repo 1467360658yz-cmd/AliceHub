@@ -19,6 +19,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 enum resume_save_format {
 	SAVE_FORMAT_JSON,
@@ -206,13 +207,22 @@ bool sys_is_sdl_main_thread(void);
 bool msgskip_get_flag(int msgnum);
 bool msgskip_get_adv_flag(const char *adv_name, int version, int step);
 bool msgskip_is_active(void);
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
+#define ALICEHUB_HAS_TEXT_TRANSLATE 1
 bool text_capture_is_enabled(void);
 void text_capture_push_vm_string(const char *raw, size_t len);
 bool text_inject_is_enabled(void);
 struct string;
 struct string *text_inject_translate_vm_string(const char *raw, size_t len);
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages);
+typedef void (*alicehub_ai_translate_cb_t)(const char *source_utf8);
+void alicehub_xsystem4_set_ai_callback(alicehub_ai_translate_cb_t cb);
+void alicehub_xsystem4_submit_ai_translation(const char *source_utf8, const char *translated_utf8);
+void alicehub_xsystem4_set_ai_enabled(bool enabled, bool prefetch);
+void alicehub_xsystem4_set_text_capture_enabled(bool enabled);
+char *alicehub_xsystem4_poll_captured_text(int64_t after_seq);
+#else
+#define ALICEHUB_HAS_TEXT_TRANSLATE 0
 #endif
 
 #endif /* XSYSTEM4_H */

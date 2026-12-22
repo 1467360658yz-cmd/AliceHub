@@ -32,6 +32,13 @@ enum {
     MIXER_VOICE = 66,
     MIXER_MUTE_VOICE = 67,
     MIXER_RESET = 68,
+    TYPO_FONT_SCALE = 80,
+    TYPO_LETTER_SPACING = 81,
+    TYPO_LINE_SPACING = 82,
+    TYPO_OVERFLOW_GUARD = 83,
+    TYPO_RESET = 84,
+    AI_TRANS_ENABLE = 90,
+    AI_TRANS_MODE = 91,
     SYS35_MAX_ACTIONS = 8,
     SYS35_MAX_LOCKS = 4
 };
@@ -427,15 +434,257 @@ static int step_mixer_pct(int current, int direction, int max_pct)
     return next;
 }
 
+static bool s_typo35_loaded;
+static HubFontAdjustmentConfig s_typo35_cfg;
+static bool s_ai35_loaded;
+static bool s_ai35_enabled;
+static bool s_ai35_inject_mode;
+
+static void typo35_ensure_loaded(void)
+{
+    if (s_typo35_loaded)
+        return;
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir)
+        s_typo35_cfg = hub_game_font_adj_get(game_dir, "default");
+    else
+        s_typo35_cfg = hub_font_adj_defaults();
+    int cur_fs = xsystem35_get_font_scale();
+    if (cur_fs >= HUB_FONT_SCALE_MIN && cur_fs <= HUB_FONT_SCALE_MAX &&
+        s_typo35_cfg.font_scale_pct == HUB_FONT_SCALE_DEFAULT)
+        s_typo35_cfg.font_scale_pct = cur_fs;
+    hub_font_adj_normalize(&s_typo35_cfg);
+    s_typo35_loaded = true;
+}
+
+static void typo35_apply_and_persist(void)
+{
+    hub_font_adj_normalize(&s_typo35_cfg);
+    xsystem35_set_font_scale(s_typo35_cfg.font_scale_pct);
+    char act[64];
+    snprintf(act, sizeof(act), "sys35_letter_spacing=%d", s_typo35_cfg.letter_spacing_pct);
+    xsystem35_modifier_apply_action(act);
+    snprintf(act, sizeof(act), "sys35_line_spacing=%d", s_typo35_cfg.line_spacing_pct);
+    xsystem35_modifier_apply_action(act);
+    snprintf(act, sizeof(act), "sys35_overflow_guard=%d", s_typo35_cfg.overflow_guard ? 1 : 0);
+    xsystem35_modifier_apply_action(act);
+    const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+    if (game_dir && *game_dir) {
+        (void)hub_game_font_scale_set(game_dir, s_typo35_cfg.font_scale_pct);
+        (void)hub_game_font_adj_set(game_dir, "default", &s_typo35_cfg);
+    }
+}
+
+static bool ai35_config_path(char *out, size_t cap)
+{
+    char root_buf[512];
+    const char *root = switch_menu_resolve_hub_root(root_buf, sizeof(root_buf));
+    if (!root || !*root)
+        return false;
+    int n = snprintf(out, cap, "%s/ai_translate.json", root);
+    return n > 0 && (size_t)n < cap;
+}
+
+static void ai35_ensure_loaded(void)
+{
+    if (s_ai35_loaded)
+        return;
+    s_ai35_loaded = true;
+    s_ai35_enabled = false;
+    s_ai35_inject_mode = false;
+    char path[600];
+    if (!ai35_config_path(path, sizeof(path)))
+        return;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return;
+    char buf[4096];
+    size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+    const char *en = strstr(buf, "\"enabled\"");
+    if (en) {
+        const char *colon = strchr(en, ':');
+        if (colon) {
+            ++colon;
+            while (*colon && isspace((unsigned char)*colon)) ++colon;
+            s_ai35_enabled = strncmp(colon, "true", 4) == 0;
+        }
+    }
+    const char *md = strstr(buf, "\"mode\"");
+    if (md) {
+        const char *colon = strchr(md, ':');
+        if (colon) {
+            const char *q = strchr(colon, '"');
+            if (q && strncmp(q + 1, "inject\"", 7) == 0)
+                s_ai35_inject_mode = true;
+        }
+    }
+}
+
+static void ai35_persist_json_bool_and_mode(const char *path, bool enabled, bool inject_mode)
+{
+    char buf[4096];
+    size_t len = 0;
+    FILE *fp = fopen(path, "rb");
+    if (fp) {
+        len = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+    }
+    buf[len] = '\0';
+
+    char out[4608];
+    const char *mode_str = inject_mode ? "inject" : "subtitles";
+    if (len == 0 || !strchr(buf, '{')) {
+        snprintf(out, sizeof(out), "{\"enabled\":%s,\"mode\":\"%s\"}\n",
+                 enabled ? "true" : "false", mode_str);
+    } else {
+        /* Preserve all existing provider/API keys while updating enabled & mode cleanly. */
+        size_t opos = 0;
+        bool wrote_en = false, wrote_md = false;
+        const char *p = buf;
+        while (*p && opos + 64 < sizeof(out)) {
+            if (!wrote_en && strncmp(p, "\"enabled\"", 9) == 0) {
+                const char *c = strchr(p + 9, ':');
+                if (c) {
+                    ++c;
+                    while (*c && isspace((unsigned char)*c)) ++c;
+                    if (strncmp(c, "true", 4) == 0) c += 4;
+                    else if (strncmp(c, "false", 5) == 0) c += 5;
+                    opos += (size_t)snprintf(out + opos, sizeof(out) - opos,
+                                             "\"enabled\": %s", enabled ? "true" : "false");
+                    wrote_en = true;
+                    p = c;
+                    continue;
+                }
+            }
+            if (!wrote_md && strncmp(p, "\"mode\"", 6) == 0) {
+                const char *c = strchr(p + 6, ':');
+                if (c) {
+                    const char *q1 = strchr(c, '"');
+                    const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+                    if (q1 && q2) {
+                        opos += (size_t)snprintf(out + opos, sizeof(out) - opos,
+                                                 "\"mode\": \"%s\"", mode_str);
+                        wrote_md = true;
+                        p = q2 + 1;
+                        continue;
+                    }
+                }
+            }
+            if (*p == '}' && (!wrote_en || !wrote_md) && strchr(p + 1, '}') == NULL) {
+                if (!wrote_en) {
+                    opos += (size_t)snprintf(out + opos, sizeof(out) - opos,
+                                             ",\"enabled\":%s", enabled ? "true" : "false");
+                    wrote_en = true;
+                }
+                if (!wrote_md) {
+                    opos += (size_t)snprintf(out + opos, sizeof(out) - opos,
+                                             ",\"mode\":\"%s\"", mode_str);
+                    wrote_md = true;
+                }
+            }
+            out[opos++] = *p++;
+        }
+        out[opos] = '\0';
+    }
+    char tmp[620];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp))
+        return;
+    FILE *wf = fopen(tmp, "wb");
+    if (!wf)
+        return;
+    size_t olen = strlen(out);
+    bool ok = fwrite(out, 1, olen, wf) == olen && fclose(wf) == 0;
+    if (ok) {
+        if (rename(tmp, path) != 0) {
+            remove(path);
+            if (rename(tmp, path) != 0)
+                remove(tmp);
+        }
+    } else {
+        remove(tmp);
+    }
+}
+
+static void ai35_apply_and_persist(void)
+{
+    char path[600];
+    if (ai35_config_path(path, sizeof(path)))
+        ai35_persist_json_bool_and_mode(path, s_ai35_enabled, s_ai35_inject_mode);
+    xsystem35_modifier_apply_action(s_ai35_enabled ? "sys35_ai_enabled=1" : "sys35_ai_enabled=0");
+    xsystem35_modifier_apply_action(s_ai35_enabled ? "sys35_text_capture=1" : "sys35_text_capture=0");
+}
+
 static size_t page_options(void *context, SwitchMenuPage page, SwitchMenuRow *rows)
 {
     (void)context;
-    if (page != SWITCH_MENU_PAGE_AUDIO_MIXER)
-        return 0;
-
     SwitchMenuLang lang = switch_menu_current_lang();
     const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
     const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
+
+    if (page == SWITCH_MENU_PAGE_TYPOGRAPHY) {
+        typo35_ensure_loaded();
+        size_t n = 0;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "字体大小", "フォントサイズ", "Font size"),
+            .action = TYPO_FONT_SCALE, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo35_cfg.font_scale_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "字间距", "字間", "Letter spacing"),
+            .action = TYPO_LETTER_SPACING, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo35_cfg.letter_spacing_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "行间距", "行間", "Line spacing"),
+            .action = TYPO_LINE_SPACING, .adjustable = true
+        };
+        snprintf(rows[n].value, sizeof(rows[n].value), "%d%%", s_typo35_cfg.line_spacing_pct);
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "防文本溢出保护", "はみ出し防止", "Overflow guard"),
+            .action = TYPO_OVERFLOW_GUARD, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, s_typo35_cfg.overflow_guard ? on_str : off_str, sizeof(rows[n].value));
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "重置排版微调", "組版設定を初期化", "Reset typography"),
+            .action = TYPO_RESET
+        };
+        SDL_strlcpy(rows[n].value, "100%", sizeof(rows[n].value));
+        ++n;
+        return n;
+    }
+
+    if (page == SWITCH_MENU_PAGE_AI_TRANSLATE) {
+        ai35_ensure_loaded();
+        size_t n = 0;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "启用 AI 实时翻译", "AI リアルタイム翻訳", "Enable AI translation"),
+            .action = AI_TRANS_ENABLE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value, s_ai35_enabled ? on_str : off_str, sizeof(rows[n].value));
+        ++n;
+        rows[n] = (SwitchMenuRow){
+            .label = switch_menu_tr_lang(lang, "译文显示模式", "表示モード", "Display mode"),
+            .action = AI_TRANS_MODE, .adjustable = true
+        };
+        SDL_strlcpy(rows[n].value,
+                    s_ai35_inject_mode
+                        ? switch_menu_tr_lang(lang, "画面注入", "画面置換", "Inject")
+                        : switch_menu_tr_lang(lang, "浮窗字幕", "字幕表示", "Subtitles"),
+                    sizeof(rows[n].value));
+        ++n;
+        return n;
+    }
+
+    if (page != SWITCH_MENU_PAGE_AUDIO_MIXER)
+        return 0;
+
     struct volume_user_state st;
     memset(&st, 0, sizeof(st));
     volume_get_user_overrides(&st);
@@ -551,6 +800,46 @@ static void activate(void *context, int action, int direction, char *status)
         xsystem35_modifier_apply_action("sys35_quit_game");
         return;
     }
+    if (action >= TYPO_FONT_SCALE && action <= TYPO_RESET) {
+        typo35_ensure_loaded();
+        if (action == TYPO_FONT_SCALE) {
+            s_typo35_cfg.font_scale_pct = next_step(s_typo35_cfg.font_scale_pct, direction,
+                                                    font_steps, SDL_arraysize(font_steps));
+        } else if (action == TYPO_LETTER_SPACING) {
+            int next = s_typo35_cfg.letter_spacing_pct + (direction < 0 ? -5 : 5);
+            if (next < HUB_FONT_SPACING_MIN) next = HUB_FONT_SPACING_MIN;
+            if (next > HUB_FONT_SPACING_MAX) next = HUB_FONT_SPACING_MAX;
+            s_typo35_cfg.letter_spacing_pct = next;
+        } else if (action == TYPO_LINE_SPACING) {
+            int next = s_typo35_cfg.line_spacing_pct + (direction < 0 ? -5 : 5);
+            if (next < HUB_FONT_SPACING_MIN) next = HUB_FONT_SPACING_MIN;
+            if (next > HUB_FONT_SPACING_MAX) next = HUB_FONT_SPACING_MAX;
+            s_typo35_cfg.line_spacing_pct = next;
+        } else if (action == TYPO_OVERFLOW_GUARD) {
+            s_typo35_cfg.overflow_guard = !s_typo35_cfg.overflow_guard;
+        } else if (action == TYPO_RESET) {
+            s_typo35_cfg = hub_font_adj_defaults();
+            snprintf(status, SWITCH_MENU_STATUS, "%s",
+                     switch_menu_tr_lang(lang, "排版微调已恢复默认。",
+                                         "組版設定を初期状態に戻しました。",
+                                         "Typography reset to default."));
+        }
+        typo35_apply_and_persist();
+        return;
+    }
+    if (action == AI_TRANS_ENABLE || action == AI_TRANS_MODE) {
+        ai35_ensure_loaded();
+        if (action == AI_TRANS_ENABLE)
+            s_ai35_enabled = !s_ai35_enabled;
+        else
+            s_ai35_inject_mode = !s_ai35_inject_mode;
+        ai35_apply_and_persist();
+        snprintf(status, SWITCH_MENU_STATUS, "%s",
+                 switch_menu_tr_lang(lang, "AI 翻译设置已保存。",
+                                     "AI 翻訳設定を保存しました。",
+                                     "AI translation setting saved."));
+        return;
+    }
     if (action >= MIXER_MASTER && action <= MIXER_RESET) {
         struct volume_user_state st;
         memset(&st, 0, sizeof(st));
@@ -628,6 +917,8 @@ static const SwitchMenu menu = {
 
 bool switch_menu35_poll(SDL_Renderer *renderer)
 {
+    s_typo35_loaded = false;
+    s_ai35_loaded = false;
     return renderer && switch_menu_poll(&menu, renderer);
 }
 

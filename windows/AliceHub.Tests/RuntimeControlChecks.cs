@@ -274,6 +274,99 @@ internal static class RuntimeControlChecks
         var parsedPrefetch = TranslationClient.ParsePrefetchLines("line1\u001e  \u001eline2\u001eline1\u001ebad\0line\u001eline3", maxLines: 2);
         check(parsedPrefetch.SequenceEqual(new[] { "line1", "line2" }),
             "ParsePrefetchLines splits 0x1e records, drops blank/null lines, deduplicates, and honors maxLines");
+
+        // 58-game modifier catalog + verified charGroups & stateKey mappings
+        check(ModifierGameCatalog.All.Count >= 58,
+            "ModifierGameCatalog covers all 58 games across System 4, System 3.5, and System 3");
+        var ddDef = ModifierGameCatalog.All.FirstOrDefault(g => g.GameId == "dohnadohna");
+        var srDef = ModifierGameCatalog.All.FirstOrDefault(g => g.GameId == "sengokurance");
+        var evDef = ModifierGameCatalog.All.FirstOrDefault(g => g.GameId == "evenicle");
+        var r02Def = ModifierGameCatalog.All.FirstOrDefault(g => g.GameId == "rance02");
+        check(ddDef is not null &&
+              ddDef.ResourceFields.Any(r => r.Key == "ddMoney" && r.EffectiveStateKey == "money") &&
+              ddDef.EffectiveCharGroups.Count == 2 &&
+              ddDef.EffectiveCharGroups[0].EditKey == "ddPlayerEdit" &&
+              ddDef.EffectiveCharGroups[0].IndexKey == "target" &&
+              ddDef.EffectiveCharGroups[1].EditKey == "ddWorkerEdit" &&
+              ddDef.EffectiveCharGroups[1].IndexKey == "index" &&
+              ddDef.EffectiveCharGroups[1].ScopeKey == "scope",
+            "Dohna Dohna catalog exposes money stateKey and both ddPlayerEdit/ddWorkerEdit char groups");
+        check(srDef is not null &&
+              srDef.ResourceFields.Any(r => r.Key == "srGold" && r.EffectiveStateKey == "gold") &&
+              srDef.EffectiveCharGroups.Count == 1 &&
+              srDef.EffectiveCharGroups[0].EditKey == "srCharEdit" &&
+              srDef.EffectiveCharGroups[0].IndexKey == "charIdx",
+            "Sengoku Rance catalog exposes srGold->gold stateKey and srCharEdit charIdx group");
+        check(evDef is not null &&
+              evDef.ResourceFields.Any(r => r.Key == "evMoney" && r.EffectiveStateKey == "money") &&
+              evDef.EffectiveCharGroups.Count == 1 &&
+              evDef.EffectiveCharGroups[0].EditKey == "evCharEdit",
+            "Evenicle catalog exposes evMoney->money stateKey and evCharEdit group");
+        check(r02Def is not null &&
+              r02Def.ResourceFields.Any(r => r.Key == "r02EncountRate" && r.EffectiveStateKey == "encountRate") &&
+              r02Def.EffectiveCharGroups.Count == 1 &&
+              r02Def.EffectiveCharGroups[0].EditKey == "r02CharEdit",
+            "Rance 02 catalog exposes r02EncountRate->encountRate and r02CharEdit group");
+
+        // 4-item per-game + per-font MD5 typography adjustments and env var emission
+        string fontSrcA = Path.Combine(fpsRoot, "fontA.ttf");
+        string fontSrcB = Path.Combine(fpsRoot, "fontB.ttf");
+        File.WriteAllBytes(fontSrcA, Encoding.ASCII.GetBytes("FONT_A_BYTES"));
+        File.WriteAllBytes(fontSrcB, Encoding.ASCII.GetBytes("FONT_B_BYTES"));
+        string fontNameA = GameFontSettings.ImportFont(fpsRoot, fontSrcA);
+        string fontNameB = GameFontSettings.ImportFont(fpsRoot, fontSrcB);
+        string fontIdA = GameFontSettings.ComputeFontId(fontSrcA);
+        string fontIdB = GameFontSettings.ComputeFontId(fontSrcB);
+        check(fontIdA != "default" && fontIdB != "default" && fontIdA != fontIdB &&
+              GameFontSettings.ComputeFontId(null) == "default",
+            "GameFontSettings.ComputeFontId computes distinct MD5 hashes per font file and 'default' for null");
+
+        var adjSettings = new AppSettings();
+        string s4PrefKey = GamePreferenceKey.Get(s4Game, fpsRoot);
+        adjSettings.PerGameFonts[s4PrefKey] = fontNameA;
+        GameUiScaleSettings.WriteFontAdjustments(adjSettings, s4Game, fpsRoot,
+            new FontAdjustmentConfig { FontSizePercent = 120, LetterSpacingPercent = 95, LineSpacingPercent = 115, OverflowGuard = false });
+        adjSettings.PerGameFonts[s4PrefKey] = fontNameB;
+        GameUiScaleSettings.WriteFontAdjustments(adjSettings, s4Game, fpsRoot,
+            new FontAdjustmentConfig { FontSizePercent = 105, LetterSpacingPercent = 100, LineSpacingPercent = 100, OverflowGuard = true });
+
+        adjSettings.PerGameFonts[s4PrefKey] = fontNameA;
+        var readA = GameUiScaleSettings.ReadFontAdjustments(adjSettings, s4Game, fpsRoot);
+        adjSettings.PerGameFonts[s4PrefKey] = fontNameB;
+        var readB = GameUiScaleSettings.ReadFontAdjustments(adjSettings, s4Game, fpsRoot);
+        check(readA.FontSizePercent == 120 && readA.LetterSpacingPercent == 95 && readA.LineSpacingPercent == 115 && !readA.OverflowGuard &&
+              readB.FontSizePercent == 105 && readB.LetterSpacingPercent == 100 && readB.LineSpacingPercent == 100 && readB.OverflowGuard,
+            "GameUiScaleSettings isolates 4-item typography adjustments per font MD5 within the same game");
+
+        adjSettings.PerGameFonts[s4PrefKey] = fontNameA;
+        ProcessStartInfo psiS4Adj = EngineLauncher.BuildLaunchInfo(s4Game, adjSettings, fpsRoot, fpsBin, devConfig: null);
+        check(psiS4Adj.Environment.TryGetValue("XSYS4_FONT_SCALE", out string? s4Fs) && s4Fs == "120" &&
+              psiS4Adj.Environment.TryGetValue("XSYS4_LETTER_SPACING", out string? s4Ls) && s4Ls == "95" &&
+              psiS4Adj.Environment.TryGetValue("XSYS4_LINE_SPACING", out string? s4Ln) && s4Ln == "115" &&
+              psiS4Adj.Environment.TryGetValue("XSYS4_OVERFLOW_GUARD", out string? s4Og) && s4Og == "0",
+            "EngineLauncher emits all 4 XSYS4 typography env vars for the active per-font MD5 profile");
+
+        GameUiScaleSettings.WriteFontAdjustments(adjSettings, s35Game, fpsRoot,
+            new FontAdjustmentConfig { FontSizePercent = 115, LetterSpacingPercent = 90, LineSpacingPercent = 125, OverflowGuard = false });
+        ProcessStartInfo psiS35Adj = EngineLauncher.BuildLaunchInfo(s35Game, adjSettings, fpsRoot, fpsBin, devConfig: null);
+        check(psiS35Adj.Environment.TryGetValue("XSYS35_FONT_SCALE", out string? s35Fs) && s35Fs == "115" &&
+              psiS35Adj.Environment.TryGetValue("XSYS35_LETTER_SPACING", out string? s35Ls) && s35Ls == "90" &&
+              psiS35Adj.Environment.TryGetValue("XSYS35_LINE_SPACING", out string? s35Ln) && s35Ln == "125" &&
+              psiS35Adj.Environment.TryGetValue("XSYS35_OVERFLOW_GUARD", out string? s35Og) && s35Og == "0",
+            "EngineLauncher emits all 4 XSYS35 typography env vars when customized");
+
+        // Reorderable runtime menu section order normalization & persistence
+        var normOrder = RuntimeControlPreferences.NormalizeMenuSectionOrder(["mixer", "quicksave", "unknown_id", "mixer"]);
+        check(normOrder.Count == RuntimeControlPreferences.DefaultMenuSectionOrder.Count &&
+              normOrder[0] == "mixer" && normOrder[1] == "quicksave" &&
+              normOrder.Distinct().Count() == normOrder.Count,
+            "RuntimeControlPreferences.NormalizeMenuSectionOrder deduplicates, drops invalid keys, and appends missing sections");
+        prefs.MenuSectionOrder = normOrder;
+        prefs.SaveToPath(path);
+        var reloadedOrder = RuntimeControlPreferences.LoadFromPath(path).MenuSectionOrder;
+        check(reloadedOrder is not null && reloadedOrder.SequenceEqual(normOrder),
+            "RuntimeControlPreferences persists custom MenuSectionOrder across reload");
+
         RunAudioMixerAndQuickSaveChecksAsync(root, check).GetAwaiter().GetResult();
     }
 

@@ -115,10 +115,109 @@
           "highRisk": false
         }
       ],
-      "resources": [],
+      "resources": [
+        {
+          "key": "foodTicket",
+          "stateKey": "foodTicket",
+          "zh": "食券",
+          "en": "Food Tickets",
+          "ja": "食券"
+        },
+        {
+          "key": "honor",
+          "stateKey": "honor",
+          "zh": "勋章",
+          "en": "Honor",
+          "ja": "勲章"
+        },
+        {
+          "key": "friendPoint",
+          "stateKey": "friendPoint",
+          "zh": "好友点数",
+          "en": "Friend Points",
+          "ja": "フレンドP"
+        },
+        {
+          "key": "totalExp",
+          "stateKey": "totalExp",
+          "zh": "总经验",
+          "en": "Total EXP",
+          "ja": "累計EXP"
+        },
+        {
+          "key": "partyRank",
+          "stateKey": "partyRank",
+          "zh": "部队等级",
+          "en": "Party Rank",
+          "ja": "部隊ランク"
+        },
+        {
+          "key": "partyHp",
+          "stateKey": "partyHp",
+          "zh": "部队当前 HP",
+          "en": "Party HP",
+          "ja": "部隊現在HP"
+        },
+        {
+          "key": "partyMaxHp",
+          "stateKey": "partyMaxHp",
+          "zh": "部队最大 HP",
+          "en": "Party Max HP",
+          "ja": "部隊最大HP"
+        },
+        {
+          "key": "rareLuck",
+          "stateKey": "rareLuck",
+          "zh": "稀有掉落运",
+          "en": "Rare Luck",
+          "ja": "レア運"
+        },
+        {
+          "key": "hannyZippo",
+          "stateKey": "hannyZippo",
+          "zh": "哈尼打火机",
+          "en": "Hanny Zippo",
+          "ja": "ハニージッポ"
+        },
+        {
+          "key": "allStatusPer",
+          "stateKey": "allStatusPer",
+          "zh": "全属性倍率%",
+          "en": "All Status %",
+          "ja": "全能力倍率%"
+        },
+        {
+          "key": "difficulty",
+          "stateKey": "difficulty",
+          "zh": "难度",
+          "en": "Difficulty",
+          "ja": "難易度"
+        },
+        {
+          "key": "curseTurn",
+          "stateKey": "curseTurn",
+          "zh": "魔人诅咒回合",
+          "en": "Curse Turn",
+          "ja": "呪いターン"
+        }
+      ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "foodTicket",
+          "zh": "食券",
+          "en": "Food",
+          "ja": "食"
+        },
+        {
+          "key": "honor",
+          "zh": "勋",
+          "en": "Hon",
+          "ja": "勲"
+        }
+      ]
     },
     {
       "id": "dohnadohna",
@@ -214,12 +313,193 @@
           },
           "system35": null,
           "highRisk": false
+        },
+        {
+          "zh": "全体人材属性拉满",
+          "en": "Max all worker stats",
+          "ja": "全人材ステータス最大",
+          "doneZh": "全体人材属性已拉满",
+          "doneEn": "All worker stats maxed",
+          "doneJa": "全人材のステータスを最大にしました",
+          "system4": {
+            "ddCheatWorkersMaxStats": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "战斗成员一键强化",
+          "en": "Super boost party",
+          "ja": "戦闘メンバー一括強化",
+          "doneZh": "战斗成员已强化",
+          "doneEn": "Party boosted",
+          "doneJa": "戦闘メンバーを強化しました",
+          "system4": {
+            "ddCheatPartySuperBoost": true
+          },
+          "system35": null,
+          "highRisk": true
         }
       ],
-      "resources": [],
+      "resources": [
+        {
+          "key": "ddMoney",
+          "stateKey": "money",
+          "zh": "资金",
+          "en": "Money",
+          "ja": "資金"
+        },
+        {
+          "key": "ddTp",
+          "stateKey": "tp",
+          "zh": "调教点 TP",
+          "en": "TP",
+          "ja": "TP"
+        },
+        {
+          "key": "ddTpMax",
+          "stateKey": "tpMax",
+          "zh": "调教点上限",
+          "en": "Max TP",
+          "ja": "最大TP"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "ddPlayers",
+          "editKey": "ddPlayerEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "战斗成员",
+          "en": "Party Members",
+          "ja": "戦闘メンバー",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "vp",
+              "zh": "VP",
+              "en": "VP",
+              "ja": "VP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "tec",
+              "zh": "技巧",
+              "en": "TEC",
+              "ja": "技巧"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            }
+          ]
+        },
+        {
+          "listKey": "ddWorkers",
+          "editKey": "ddWorkerEdit",
+          "indexKey": "index",
+          "scopeKey": "scope",
+          "zh": "春销人材",
+          "en": "Workers",
+          "ja": "人材",
+          "fields": [
+            {
+              "key": "rank",
+              "zh": "等级",
+              "en": "Rank",
+              "ja": "ランク"
+            },
+            {
+              "key": "looks",
+              "zh": "容姿",
+              "en": "Looks",
+              "ja": "ルックス"
+            },
+            {
+              "key": "technic",
+              "zh": "技巧",
+              "en": "Technic",
+              "ja": "テクニック"
+            },
+            {
+              "key": "mental",
+              "zh": "精神",
+              "en": "Mental",
+              "ja": "メンタル"
+            },
+            {
+              "key": "pill",
+              "zh": "避孕药",
+              "en": "Pill",
+              "ja": "ピル"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "money",
+          "zh": "金",
+          "en": "Money",
+          "ja": "金"
+        },
+        {
+          "key": "tp",
+          "zh": "TP",
+          "en": "TP",
+          "ja": "TP"
+        }
+      ]
     },
     {
       "id": "evenicle",
@@ -279,6 +559,19 @@
           "highRisk": false
         },
         {
+          "zh": "所持金拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "所持金已拉满",
+          "doneEn": "Gold maxed",
+          "doneJa": "所持金を最大にしました",
+          "system4": {
+            "evCheatMaxMoney": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "出战角色全员满 HP 与满 5 BP",
           "en": "Full heal party HP & BP",
           "ja": "出撃キャラ全員の HP・BP を最大回復",
@@ -292,6 +585,19 @@
           "highRisk": false
         },
         {
+          "zh": "全员技能点 999",
+          "en": "Party SkillP 999",
+          "ja": "全員スキルP 999",
+          "doneZh": "技能点已设为 999",
+          "doneEn": "SkillP set to 999",
+          "doneJa": "スキルPを999にしました",
+          "system4": {
+            "evCheatPartySkillP999": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "清空当前遇敌危险度至安全状态",
           "en": "Clear encounter danger",
           "ja": "エンカウント危険度をリセット",
@@ -303,12 +609,107 @@
           },
           "system35": null,
           "highRisk": false
+        },
+        {
+          "zh": "立即触发遇敌",
+          "en": "Trigger encounter",
+          "ja": "エンカウント発生",
+          "doneZh": "已触发遇敌",
+          "doneEn": "Encounter triggered",
+          "doneJa": "エンカウントを発生させました",
+          "system4": {
+            "evCheatTriggerEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
         }
       ],
-      "resources": [],
+      "resources": [
+        {
+          "key": "evMoney",
+          "stateKey": "money",
+          "zh": "所持金",
+          "en": "Money",
+          "ja": "所持金"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "evCharacters",
+          "editKey": "evCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "skillP",
+              "zh": "技能点",
+              "en": "Skill P",
+              "ja": "スキルP"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "money",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
     },
     {
       "id": "eveniclerance",
@@ -368,6 +769,19 @@
           "highRisk": false
         },
         {
+          "zh": "所持金拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "所持金已拉满",
+          "doneEn": "Gold maxed",
+          "doneJa": "所持金を最大にしました",
+          "system4": {
+            "evCheatMaxMoney": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "出战角色全员满 HP 与满 5 BP",
           "en": "Full heal party HP & BP",
           "ja": "出撃キャラ全員の HP・BP を最大回復",
@@ -381,6 +795,19 @@
           "highRisk": false
         },
         {
+          "zh": "全员技能点 999",
+          "en": "Party SkillP 999",
+          "ja": "全員スキルP 999",
+          "doneZh": "技能点已设为 999",
+          "doneEn": "SkillP set to 999",
+          "doneJa": "スキルPを999にしました",
+          "system4": {
+            "evCheatPartySkillP999": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "清空当前遇敌危险度至安全状态",
           "en": "Clear encounter danger",
           "ja": "エンカウント危険度をリセット",
@@ -392,12 +819,107 @@
           },
           "system35": null,
           "highRisk": false
+        },
+        {
+          "zh": "立即触发遇敌",
+          "en": "Trigger encounter",
+          "ja": "エンカウント発生",
+          "doneZh": "已触发遇敌",
+          "doneEn": "Encounter triggered",
+          "doneJa": "エンカウントを発生させました",
+          "system4": {
+            "evCheatTriggerEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
         }
       ],
-      "resources": [],
+      "resources": [
+        {
+          "key": "evMoney",
+          "stateKey": "money",
+          "zh": "所持金",
+          "en": "Money",
+          "ja": "所持金"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "evCharacters",
+          "editKey": "evCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "skillP",
+              "zh": "技能点",
+              "en": "Skill P",
+              "ja": "スキルP"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "money",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
     },
     {
       "id": "eveniclegaiden",
@@ -457,6 +979,19 @@
           "highRisk": false
         },
         {
+          "zh": "所持金拉满",
+          "en": "Max Gold",
+          "ja": "所持金最大",
+          "doneZh": "所持金已拉满",
+          "doneEn": "Gold maxed",
+          "doneJa": "所持金を最大にしました",
+          "system4": {
+            "evCheatMaxMoney": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "出战角色全员满 HP 与满 5 BP",
           "en": "Full heal party HP & BP",
           "ja": "出撃キャラ全員の HP・BP を最大回復",
@@ -470,6 +1005,19 @@
           "highRisk": false
         },
         {
+          "zh": "全员技能点 999",
+          "en": "Party SkillP 999",
+          "ja": "全員スキルP 999",
+          "doneZh": "技能点已设为 999",
+          "doneEn": "SkillP set to 999",
+          "doneJa": "スキルPを999にしました",
+          "system4": {
+            "evCheatPartySkillP999": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
           "zh": "清空当前遇敌危险度至安全状态",
           "en": "Clear encounter danger",
           "ja": "エンカウント危険度をリセット",
@@ -481,12 +1029,107 @@
           },
           "system35": null,
           "highRisk": false
+        },
+        {
+          "zh": "立即触发遇敌",
+          "en": "Trigger encounter",
+          "ja": "エンカウント発生",
+          "doneZh": "已触发遇敌",
+          "doneEn": "Encounter triggered",
+          "doneJa": "エンカウントを発生させました",
+          "system4": {
+            "evCheatTriggerEncounter": true
+          },
+          "system35": null,
+          "highRisk": false
         }
       ],
-      "resources": [],
+      "resources": [
+        {
+          "key": "evMoney",
+          "stateKey": "money",
+          "zh": "所持金",
+          "en": "Money",
+          "ja": "所持金"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "evCharacters",
+          "editKey": "evCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "skillP",
+              "zh": "技能点",
+              "en": "Skill P",
+              "ja": "スキルP"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "money",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
     },
     {
       "id": "sengokurance",
@@ -531,11 +1174,207 @@
           "ja": "武将の行動回数無限"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "回满行动点",
+          "en": "Refill AP",
+          "ja": "行動力全回復",
+          "doneZh": "已执行：回满行动点",
+          "doneEn": "Applied: Refill AP",
+          "doneJa": "適用しました：行動力全回復",
+          "system4": {
+            "srRefillAp": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全武将回满兵力",
+          "en": "Heal All Troops",
+          "ja": "全武将兵数回復",
+          "doneZh": "已执行：全武将回满兵力",
+          "doneEn": "Applied: Heal All Troops",
+          "doneJa": "適用しました：全武将兵数回復",
+          "system4": {
+            "srHealAllTroops": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "重置全武将行动",
+          "en": "Reset All Actions",
+          "ja": "全武将行動リセット",
+          "doneZh": "已执行：重置全武将行动",
+          "doneEn": "Applied: Reset All Actions",
+          "doneJa": "適用しました：全武将行動リセット",
+          "system4": {
+            "srResetAllActions": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全武将强化",
+          "en": "Boost All Generals",
+          "ja": "全武将強化",
+          "doneZh": "已执行：全武将强化",
+          "doneEn": "Applied: Boost All Generals",
+          "doneJa": "適用しました：全武将強化",
+          "system4": {
+            "srBoostAllParty": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "解锁多周目与通关奖励",
+          "en": "Unlock NG+ & Clear Bonuses",
+          "ja": "周回・クリア特典解放",
+          "doneZh": "已执行：解锁多周目与通关奖励",
+          "doneEn": "Applied: Unlock NG+ & Clear Bonuses",
+          "doneJa": "適用しました：周回・クリア特典解放",
+          "system4": {
+            "srUnlockNgPlus": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全 CG 与 BGM",
+          "en": "Unlock All CG & BGM",
+          "ja": "全 CG・BGM 解放",
+          "doneZh": "已执行：解锁全 CG 与 BGM",
+          "doneEn": "Applied: Unlock All CG & BGM",
+          "doneJa": "適用しました：全 CG・BGM 解放",
+          "system4": {
+            "srUnlockGallery": true
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "srGold",
+          "stateKey": "gold",
+          "zh": "军资金",
+          "en": "Gold",
+          "ja": "軍資金"
+        },
+        {
+          "key": "srAp",
+          "stateKey": "ap",
+          "zh": "行动力",
+          "en": "AP",
+          "ja": "行動力"
+        },
+        {
+          "key": "srApMax",
+          "stateKey": "apMax",
+          "zh": "行动力上限",
+          "en": "Max AP",
+          "ja": "最大行動力"
+        },
+        {
+          "key": "srSatisfaction",
+          "stateKey": "satisfaction",
+          "zh": "满足度",
+          "en": "Satisfaction",
+          "ja": "満足度"
+        },
+        {
+          "key": "srTroopLimit",
+          "stateKey": "troopLimit",
+          "zh": "兵力上限",
+          "en": "Troop Limit",
+          "ja": "兵力上限"
+        },
+        {
+          "key": "srClearPoints",
+          "stateKey": "clearPoints",
+          "zh": "周目点数",
+          "en": "Clear Points",
+          "ja": "クリアP"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "srCharacters",
+          "editKey": "srCharEdit",
+          "indexKey": "charIdx",
+          "scopeKey": "factionIdx",
+          "zh": "武将属性",
+          "en": "Generals",
+          "ja": "武将",
+          "fields": [
+            {
+              "key": "troops",
+              "zh": "兵力",
+              "en": "Troops",
+              "ja": "兵数"
+            },
+            {
+              "key": "troopsMax",
+              "zh": "最大兵力",
+              "en": "Max Troops",
+              "ja": "最大兵数"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "intel",
+              "zh": "智力",
+              "en": "INT",
+              "ja": "知"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "wazaNow",
+              "zh": "特技次数",
+              "en": "Skill Uses",
+              "ja": "特技回数"
+            },
+            {
+              "key": "wazaMax",
+              "zh": "特技上限",
+              "en": "Max Skill Uses",
+              "ja": "最大特技"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "ap",
+          "zh": "AP",
+          "en": "AP",
+          "ja": "AP"
+        }
+      ]
     },
     {
       "id": "rance01",
@@ -574,11 +1413,115 @@
           "ja": "状態異常無効"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "全状态回满",
+          "en": "Full Heal",
+          "ja": "HP 全回復",
+          "doneZh": "已执行：全状态回满",
+          "doneEn": "Applied: Full Heal",
+          "doneJa": "適用しました：HP 全回復",
+          "system4": {
+            "r01HealFull": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "筹码上限最大",
+          "en": "Max Chip Cap",
+          "ja": "チップ上限最大",
+          "doneZh": "已执行：筹码上限最大",
+          "doneEn": "Applied: Max Chip Cap",
+          "doneJa": "適用しました：チップ上限最大",
+          "system4": {
+            "r01MaxChipCap": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "解锁全 CG 与画廊",
+          "en": "Unlock Gallery",
+          "ja": "全ギャラリー解放",
+          "doneZh": "已执行：解锁全 CG 与画廊",
+          "doneEn": "Applied: Unlock Gallery",
+          "doneJa": "適用しました：全ギャラリー解放",
+          "system4": {
+            "r01UnlockGallery": true
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "r01Gold",
+          "stateKey": "gold",
+          "zh": "所持金",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "r01Level",
+          "stateKey": "level",
+          "zh": "等级",
+          "en": "Level",
+          "ja": "レベル"
+        },
+        {
+          "key": "r01MaxLevelCap",
+          "stateKey": "maxLevelCap",
+          "zh": "等级上限",
+          "en": "Level Cap",
+          "ja": "レベル上限"
+        },
+        {
+          "key": "r01Hp",
+          "stateKey": "hp",
+          "zh": "当前 HP",
+          "en": "HP",
+          "ja": "現在HP"
+        },
+        {
+          "key": "r01MaxHp",
+          "stateKey": "maxHp",
+          "zh": "最大 HP",
+          "en": "Max HP",
+          "ja": "最大HP"
+        },
+        {
+          "key": "r01Exp",
+          "stateKey": "exp",
+          "zh": "经验值",
+          "en": "EXP",
+          "ja": "経験値"
+        },
+        {
+          "key": "r01Luck",
+          "stateKey": "luck",
+          "zh": "幸运",
+          "en": "Luck",
+          "ja": "運"
+        }
+      ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "level",
+          "zh": "Lv",
+          "en": "Lv",
+          "ja": "Lv"
+        }
+      ]
     },
     {
       "id": "rance02",
@@ -617,11 +1560,231 @@
           "ja": "ランダムエンカウント無効"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "全员回满 HP/SP",
+          "en": "Full Heal Party",
+          "ja": "全員HP・SP全回復",
+          "doneZh": "已执行：全员回满 HP/SP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP・SP全回復",
+          "system4": {
+            "r02HealAll": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "补满消耗道具",
+          "en": "Refill Consumables",
+          "ja": "消耗品補充",
+          "doneZh": "已执行：补满消耗道具",
+          "doneEn": "Applied: Refill Consumables",
+          "doneJa": "適用しました：消耗品補充",
+          "system4": {
+            "r02SupplyItems": true
+          },
+          "system35": null,
+          "highRisk": true
+        },
+        {
+          "zh": "遇敌率 0%（不遇敌）",
+          "en": "Encounter Rate 0%",
+          "ja": "エンカウント率 0%",
+          "doneZh": "已执行：遇敌率 0%（不遇敌）",
+          "doneEn": "Applied: Encounter Rate 0%",
+          "doneJa": "適用しました：エンカウント率 0%",
+          "system4": {
+            "r02EncountRate": 0
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "遇敌率 50%",
+          "en": "Encounter Rate 50%",
+          "ja": "エンカウント率 50%",
+          "doneZh": "已执行：遇敌率 50%",
+          "doneEn": "Applied: Encounter Rate 50%",
+          "doneJa": "適用しました：エンカウント率 50%",
+          "system4": {
+            "r02EncountRate": 50
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "遇敌率 100%（默认）",
+          "en": "Encounter Rate 100%",
+          "ja": "エンカウント率 100%",
+          "doneZh": "已执行：遇敌率 100%（默认）",
+          "doneEn": "Applied: Encounter Rate 100%",
+          "doneJa": "適用しました：エンカウント率 100%",
+          "system4": {
+            "r02EncountRate": 100
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "遇敌率 200%",
+          "en": "Encounter Rate 200%",
+          "ja": "エンカウント率 200%",
+          "doneZh": "已执行：遇敌率 200%",
+          "doneEn": "Applied: Encounter Rate 200%",
+          "doneJa": "適用しました：エンカウント率 200%",
+          "system4": {
+            "r02EncountRate": 200
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "清空遇敌步数计数",
+          "en": "Clear Encounter Steps",
+          "ja": "エンカウント歩数クリア",
+          "doneZh": "已执行：清空遇敌步数计数",
+          "doneEn": "Applied: Clear Encounter Steps",
+          "doneJa": "適用しました：エンカウント歩数クリア",
+          "system4": {
+            "r02EncountClear": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "下一步强制遇敌",
+          "en": "Trigger Encounter Next Step",
+          "ja": "次歩で強制エンカウント",
+          "doneZh": "已执行：下一步强制遇敌",
+          "doneEn": "Applied: Trigger Encounter Next Step",
+          "doneJa": "適用しました：次歩で強制エンカウント",
+          "system4": {
+            "r02EncountTrigger": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "解锁全 CG 与通关标记",
+          "en": "Unlock Gallery & Clear Flags",
+          "ja": "全 CG・クリアフラグ解放",
+          "doneZh": "已执行：解锁全 CG 与通关标记",
+          "doneEn": "Applied: Unlock Gallery & Clear Flags",
+          "doneJa": "適用しました：全 CG・クリアフラグ解放",
+          "system4": {
+            "r02UnlockGallery": true
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "r02Gold",
+          "stateKey": "gold",
+          "zh": "所持金",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "r02Karma",
+          "stateKey": "karma",
+          "zh": "业力值",
+          "en": "Karma",
+          "ja": "カルマ"
+        },
+        {
+          "key": "r02EncountRate",
+          "stateKey": "encountRate",
+          "zh": "遇敌率%",
+          "en": "Encounter Rate %",
+          "ja": "エンカウント率%"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "r02Characters",
+          "editKey": "r02CharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "sp",
+              "zh": "当前 SP",
+              "en": "Current SP",
+              "ja": "現在 SP"
+            },
+            {
+              "key": "spMax",
+              "zh": "最大 SP",
+              "en": "Max SP",
+              "ja": "最大 SP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "encountRate",
+          "zh": "遇敌",
+          "en": "Enc",
+          "ja": "遇敵"
+        }
+      ]
     },
     {
       "id": "rance03",
@@ -660,11 +1823,120 @@
           "ja": "敵を一撃で倒す"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": {
+            "r03HealAllParty": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员经验最大化",
+          "en": "Max All EXP",
+          "ja": "全員経験値最大",
+          "doneZh": "已执行：全员经验最大化",
+          "doneEn": "Applied: Max All EXP",
+          "doneJa": "適用しました：全員経験値最大",
+          "system4": {
+            "r03MaxAllExp": true
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "r03Gold",
+          "stateKey": "gold",
+          "zh": "所持金",
+          "en": "Gold",
+          "ja": "所持金"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "r03Characters",
+          "editKey": "r03CharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        }
+      ]
     },
     {
       "id": "rance08",
@@ -709,11 +1981,146 @@
           "ja": "ランダムエンカウント無効"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": {
+            "r08HealAllParty": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "魔剑蓄力拉满",
+          "en": "Max Magnum Charge",
+          "ja": "マグナム最大",
+          "doneZh": "已执行：魔剑蓄力拉满",
+          "doneEn": "Applied: Max Magnum Charge",
+          "doneJa": "適用しました：マグナム最大",
+          "system4": {
+            "r08MagnumMax": true
+          },
+          "system35": null,
+          "highRisk": false
+        }
+      ],
+      "resources": [
+        {
+          "key": "r08Gold",
+          "stateKey": "gold",
+          "zh": "所持金",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "r08Fame",
+          "stateKey": "fame",
+          "zh": "名声",
+          "en": "Fame",
+          "ja": "名声"
+        },
+        {
+          "key": "r08FameMax",
+          "stateKey": "fameMax",
+          "zh": "名声上限",
+          "en": "Max Fame",
+          "ja": "最大名声"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "r08Characters",
+          "editKey": "r08CharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "lvMax",
+              "zh": "等级上限",
+              "en": "Level Cap",
+              "ja": "レベル上限"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "fame",
+          "zh": "名声",
+          "en": "Fame",
+          "ja": "名声"
+        }
+      ]
     },
     {
       "id": "rance09",
@@ -752,11 +2159,152 @@
           "ja": "資源無限"
         }
       ],
-      "actions": [],
-      "resources": [],
+      "actions": [
+        {
+          "zh": "全员回满 HP",
+          "en": "Full Heal Party",
+          "ja": "全員HP全回復",
+          "doneZh": "已执行：全员回满 HP",
+          "doneEn": "Applied: Full Heal Party",
+          "doneJa": "適用しました：全員HP全回復",
+          "system4": {
+            "r09HealAllParty": true
+          },
+          "system35": null,
+          "highRisk": false
+        },
+        {
+          "zh": "全员技能强化拉满",
+          "en": "Max All Skill Upgrades",
+          "ja": "全員スキル最大強化",
+          "doneZh": "已执行：全员技能强化拉满",
+          "doneEn": "Applied: Max All Skill Upgrades",
+          "doneJa": "適用しました：全員スキル最大強化",
+          "system4": {
+            "r09MaxAllSkillUp": true
+          },
+          "system35": null,
+          "highRisk": true
+        }
+      ],
+      "resources": [
+        {
+          "key": "r09Gold",
+          "stateKey": "gold",
+          "zh": "所持金",
+          "en": "Gold",
+          "ja": "所持金"
+        },
+        {
+          "key": "r09SeimaPoint",
+          "stateKey": "seimaPoint",
+          "zh": "圣魔点数",
+          "en": "Seima Points",
+          "ja": "聖魔P"
+        },
+        {
+          "key": "r09SeimaStone",
+          "stateKey": "seimaStone",
+          "zh": "圣魔石",
+          "en": "Seima Stones",
+          "ja": "聖魔石"
+        }
+      ],
       "charFields": [],
+      "charGroups": [
+        {
+          "listKey": "r09Characters",
+          "editKey": "r09CharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "mov",
+              "zh": "移动",
+              "en": "MOV",
+              "ja": "移動"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            }
+          ]
+        }
+      ],
       "charBoost": {},
-      "summary": []
+      "summary": [
+        {
+          "key": "gold",
+          "zh": "金",
+          "en": "Gold",
+          "ja": "金"
+        },
+        {
+          "key": "seimaPoint",
+          "zh": "圣魔",
+          "en": "Seima",
+          "ja": "聖魔"
+        }
+      ]
     },
     {
       "id": "escalayer",
@@ -792,6 +2340,7 @@
       "actions": [],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": []
     },
@@ -930,12 +2479,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "luck",
+          "stateKey": "luck",
           "zh": "开运值",
           "en": "Luck",
           "ja": "開運"
@@ -1019,6 +2570,97 @@
           "zh": "回避",
           "en": "EVA",
           "ja": "回避"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "lvMax",
+              "zh": "等级上限",
+              "en": "Level Cap",
+              "ja": "レベル上限"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "ap",
+              "zh": "行动点",
+              "en": "AP",
+              "ja": "行動力"
+            },
+            {
+              "key": "apMax",
+              "zh": "行动上限",
+              "en": "Max AP",
+              "ja": "行動上限"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -1189,6 +2831,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -1254,6 +2897,79 @@
           "zh": "BP",
           "en": "BP",
           "ja": "BP"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "skillP",
+              "zh": "技能点",
+              "en": "Skill P",
+              "ja": "スキルP"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -1415,6 +3131,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -1480,6 +3197,79 @@
           "zh": "BP",
           "en": "BP",
           "ja": "BP"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "skillP",
+              "zh": "技能点",
+              "en": "Skill P",
+              "ja": "スキルP"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -1603,12 +3393,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "turn",
+          "stateKey": "turn",
           "zh": "回合",
           "en": "Turn",
           "ja": "ターン"
@@ -1674,6 +3466,79 @@
           "zh": "忠诚度",
           "en": "Loyalty",
           "ja": "忠誠度"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "vit",
+              "zh": "当前精力",
+              "en": "Vit",
+              "ja": "現在気力"
+            },
+            {
+              "key": "vitMax",
+              "zh": "最大精力",
+              "en": "Max Vit",
+              "ja": "最大気力"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "love",
+              "zh": "忠诚度",
+              "en": "Loyalty",
+              "ja": "忠誠度"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -1832,12 +3697,14 @@
       "resources": [
         {
           "key": "resource",
+          "stateKey": "resource",
           "zh": "资源",
           "en": "Resource",
           "ja": "資源"
         },
         {
           "key": "technology",
+          "stateKey": "technology",
           "zh": "技术",
           "en": "Technology",
           "ja": "技術"
@@ -1879,6 +3746,55 @@
           "zh": "索敌",
           "en": "Scout",
           "ja": "索敵"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "scout",
+              "zh": "索敌",
+              "en": "Scout",
+              "ja": "索敵"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -2022,12 +3938,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "exp",
+          "stateKey": "exp",
           "zh": "迷宫经验",
           "en": "Dungeon EXP",
           "ja": "迷宮EXP"
@@ -2081,6 +3999,67 @@
           "zh": "好感度",
           "en": "Affection",
           "ja": "好感度"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -2229,60 +4208,70 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "lv",
+          "stateKey": "lv",
           "zh": "等级",
           "en": "Level",
           "ja": "レベル"
         },
         {
           "key": "hp",
+          "stateKey": "hp",
           "zh": "当前 HP",
           "en": "Current HP",
           "ja": "現在 HP"
         },
         {
           "key": "hpMax",
+          "stateKey": "hpMax",
           "zh": "最大 HP",
           "en": "Max HP",
           "ja": "最大 HP"
         },
         {
           "key": "atk",
+          "stateKey": "atk",
           "zh": "攻击",
           "en": "ATK",
           "ja": "攻撃"
         },
         {
           "key": "def",
+          "stateKey": "def",
           "zh": "防御",
           "en": "DEF",
           "ja": "防御"
         },
         {
           "key": "hit",
+          "stateKey": "hit",
           "zh": "命中",
           "en": "HIT",
           "ja": "命中"
         },
         {
           "key": "eva",
+          "stateKey": "eva",
           "zh": "回避",
           "en": "EVA",
           "ja": "回避"
         },
         {
           "key": "exp",
+          "stateKey": "exp",
           "zh": "经验",
           "en": "EXP",
           "ja": "経験値"
         }
       ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -2417,12 +4406,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "ap",
+          "stateKey": "ap",
           "zh": "行动点",
           "en": "AP",
           "ja": "行動力"
@@ -2482,6 +4473,73 @@
           "zh": "移动力",
           "en": "Move",
           "ja": "移動力"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "move",
+              "zh": "移动力",
+              "en": "Move",
+              "ja": "移動力"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -2608,6 +4666,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -2661,6 +4720,67 @@
           "zh": "魔力",
           "en": "MAG",
           "ja": "魔力"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -2775,6 +4895,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -2828,6 +4949,67 @@
           "zh": "命中",
           "en": "HIT",
           "ja": "命中"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "res",
+              "zh": "魔防",
+              "en": "RES",
+              "ja": "魔防"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -2960,12 +5142,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "luck",
+          "stateKey": "luck",
           "zh": "幸运",
           "en": "Luck",
           "ja": "幸運"
@@ -3007,6 +5191,55 @@
           "zh": "速度",
           "en": "SPD",
           "ja": "速度"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -3133,6 +5366,55 @@
           "ja": "経験値"
         }
       ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            }
+          ]
+        }
+      ],
       "charBoost": {
         "lv": 99,
         "hp": 9999,
@@ -3256,18 +5538,21 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "credit",
+          "stateKey": "credit",
           "zh": "信用点数",
           "en": "Credit",
           "ja": "信用ポイント"
         },
         {
           "key": "quota",
+          "stateKey": "quota",
           "zh": "上缴额度",
           "en": "Quota",
           "ja": "上納額"
@@ -3291,6 +5576,37 @@
           "zh": "魅力",
           "en": "Visual",
           "ja": "ビジュアル"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "skill",
+              "zh": "技巧",
+              "en": "Skill",
+              "ja": "テクニック"
+            },
+            {
+              "key": "visual",
+              "zh": "魅力",
+              "en": "Visual",
+              "ja": "ビジュアル"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -3391,6 +5707,37 @@
           "zh": "受孕槽",
           "en": "Fert Gauge",
           "ja": "受精ゲージ"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "防卫值",
+              "en": "Love Guard",
+              "ja": "ラブガード"
+            },
+            {
+              "key": "star",
+              "zh": "星级",
+              "en": "Stars",
+              "ja": "勝ち星"
+            },
+            {
+              "key": "fert",
+              "zh": "受孕槽",
+              "en": "Fert Gauge",
+              "ja": "受精ゲージ"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -3514,48 +5861,56 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "hp",
+          "stateKey": "hp",
           "zh": "当前 HP",
           "en": "Current HP",
           "ja": "現在 HP"
         },
         {
           "key": "hpMax",
+          "stateKey": "hpMax",
           "zh": "最大 HP",
           "en": "Max HP",
           "ja": "最大 HP"
         },
         {
           "key": "sp",
+          "stateKey": "sp",
           "zh": "当前 SP",
           "en": "Current SP",
           "ja": "現在 SP"
         },
         {
           "key": "spMax",
+          "stateKey": "spMax",
           "zh": "最大 SP",
           "en": "Max SP",
           "ja": "最大 SP"
         },
         {
           "key": "lv",
+          "stateKey": "lv",
           "zh": "等级",
           "en": "Level",
           "ja": "レベル"
         },
         {
           "key": "exp",
+          "stateKey": "exp",
           "zh": "经验",
           "en": "EXP",
           "ja": "経験値"
         }
       ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -3658,6 +6013,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -3711,6 +6067,67 @@
           "zh": "防御",
           "en": "DEF",
           "ja": "防御"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -3818,6 +6235,7 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
@@ -3871,6 +6289,67 @@
           "zh": "防御",
           "en": "DEF",
           "ja": "防御"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -3967,54 +6446,63 @@
       "resources": [
         {
           "key": "peace",
+          "stateKey": "peace",
           "zh": "和平点",
           "en": "Peace",
           "ja": "ピース"
         },
         {
           "key": "love",
+          "stateKey": "love",
           "zh": "爱情",
           "en": "Love",
           "ja": "愛情"
         },
         {
           "key": "libido",
+          "stateKey": "libido",
           "zh": "Libido",
           "en": "Libido",
           "ja": "リビドー"
         },
         {
           "key": "energy",
+          "stateKey": "energy",
           "zh": "能量",
           "en": "Energy",
           "ja": "エネルギー"
         },
         {
           "key": "shield",
+          "stateKey": "shield",
           "zh": "护盾",
           "en": "Shield",
           "ja": "シールド"
         },
         {
           "key": "atk",
+          "stateKey": "atk",
           "zh": "攻击",
           "en": "ATK",
           "ja": "攻撃"
         },
         {
           "key": "def",
+          "stateKey": "def",
           "zh": "防御",
           "en": "DEF",
           "ja": "防御"
         },
         {
           "key": "spd",
+          "stateKey": "spd",
           "zh": "速度",
           "en": "SPD",
           "ja": "速度"
         }
       ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -4129,12 +6617,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "魔石板",
           "en": "Magic Plates",
           "ja": "マジックプレート"
         },
         {
           "key": "energy",
+          "stateKey": "energy",
           "zh": "能源",
           "en": "Energy",
           "ja": "エネルギー"
@@ -4188,6 +6678,67 @@
           "zh": "污染度",
           "en": "Pollution",
           "ja": "汚染度"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "energy",
+              "zh": "能量",
+              "en": "Energy",
+              "ja": "エネルギー"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "pollute",
+              "zh": "污染度",
+              "en": "Pollution",
+              "ja": "汚染度"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -4328,12 +6879,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "ap",
+          "stateKey": "ap",
           "zh": "行动点",
           "en": "AP",
           "ja": "行動力"
@@ -4369,6 +6922,49 @@
           "zh": "当前 SP",
           "en": "Current SP",
           "ja": "現在 SP"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "bp",
+              "zh": "BP",
+              "en": "BP",
+              "ja": "BP"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "sp",
+              "zh": "当前 SP",
+              "en": "Current SP",
+              "ja": "現在 SP"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -4454,42 +7050,49 @@
       "resources": [
         {
           "key": "ap",
+          "stateKey": "ap",
           "zh": "行动点",
           "en": "AP",
           "ja": "行動力"
         },
         {
           "key": "lv",
+          "stateKey": "lv",
           "zh": "等级",
           "en": "Level",
           "ja": "レベル"
         },
         {
           "key": "exp",
+          "stateKey": "exp",
           "zh": "经验",
           "en": "EXP",
           "ja": "経験値"
         },
         {
           "key": "mental",
+          "stateKey": "mental",
           "zh": "精神力",
           "en": "Mental",
           "ja": "メンタル"
         },
         {
           "key": "refresh",
+          "stateKey": "refresh",
           "zh": "恢复点数",
           "en": "Refresh Point",
           "ja": "リフレッシュP"
         },
         {
           "key": "days",
+          "stateKey": "days",
           "zh": "剩余天数",
           "en": "Days Left",
           "ja": "残り日数"
         }
       ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -4612,12 +7215,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "energy",
+          "stateKey": "energy",
           "zh": "精力",
           "en": "Energy",
           "ja": "精力"
@@ -4647,6 +7252,43 @@
           "zh": "情敌值",
           "en": "Rival",
           "ja": "敵値"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "seed",
+              "zh": "主角进度",
+              "en": "Seed",
+              "ja": "進行値"
+            },
+            {
+              "key": "rival",
+              "zh": "情敌值",
+              "en": "Rival",
+              "ja": "敵値"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -4725,30 +7367,35 @@
       "resources": [
         {
           "key": "condom",
+          "stateKey": "condom",
           "zh": "道具数",
           "en": "Items",
           "ja": "アイテム数"
         },
         {
           "key": "wild",
+          "stateKey": "wild",
           "zh": "野性度",
           "en": "Wild",
           "ja": "ワイルド"
         },
         {
           "key": "mcon",
+          "stateKey": "mcon",
           "zh": "恋母度",
           "en": "Mother Complex",
           "ja": "マザコン度"
         },
         {
           "key": "humor",
+          "stateKey": "humor",
           "zh": "心情",
           "en": "Humor",
           "ja": "機嫌"
         }
       ],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -4889,30 +7536,35 @@
       "resources": [
         {
           "key": "sai",
+          "stateKey": "sai",
           "zh": "行动骰子",
           "en": "Dice",
           "ja": "サイコロ"
         },
         {
           "key": "peace",
+          "stateKey": "peace",
           "zh": "和平度",
           "en": "Peace",
           "ja": "ピース"
         },
         {
           "key": "dark",
+          "stateKey": "dark",
           "zh": "鬼畜度",
           "en": "Dark",
           "ja": "鬼畜度"
         },
         {
           "key": "libido",
+          "stateKey": "libido",
           "zh": "欲求度",
           "en": "Libido",
           "ja": "リビドー"
         },
         {
           "key": "days",
+          "stateKey": "days",
           "zh": "期限天数",
           "en": "Limit Days",
           "ja": "リミット日数"
@@ -4966,6 +7618,67 @@
           "zh": "恋爱值",
           "en": "Romance",
           "ja": "恋愛値"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "energy",
+              "zh": "淫力",
+              "en": "Energy",
+              "ja": "淫力"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "反应",
+              "en": "Reaction",
+              "ja": "反応力"
+            },
+            {
+              "key": "border",
+              "zh": "恋爱值",
+              "en": "Romance",
+              "ja": "恋愛値"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -5146,12 +7859,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "credits",
+          "stateKey": "credits",
           "zh": "学分",
           "en": "Credits",
           "ja": "単位"
@@ -5247,6 +7962,109 @@
           "zh": "学分",
           "en": "Credits",
           "ja": "単位"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "cp",
+              "zh": "当前 CP",
+              "en": "Current CP",
+              "ja": "現在 CP"
+            },
+            {
+              "key": "cpMax",
+              "zh": "最大 CP",
+              "en": "Max CP",
+              "ja": "最大 CP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "romance",
+              "zh": "恋爱值",
+              "en": "Romance",
+              "ja": "恋愛値"
+            },
+            {
+              "key": "credits",
+              "zh": "学分",
+              "en": "Credits",
+              "ja": "単位"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -5418,12 +8236,14 @@
       "resources": [
         {
           "key": "gold",
+          "stateKey": "gold",
           "zh": "金钱",
           "en": "Gold",
           "ja": "所持金"
         },
         {
           "key": "credits",
+          "stateKey": "credits",
           "zh": "学分",
           "en": "Credits",
           "ja": "単位"
@@ -5519,6 +8339,109 @@
           "zh": "学分",
           "en": "Credits",
           "ja": "単位"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "cp",
+              "zh": "当前 CP",
+              "en": "Current CP",
+              "ja": "現在 CP"
+            },
+            {
+              "key": "cpMax",
+              "zh": "最大 CP",
+              "en": "Max CP",
+              "ja": "最大 CP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "love",
+              "zh": "好感度",
+              "en": "Affection",
+              "ja": "好感度"
+            },
+            {
+              "key": "romance",
+              "zh": "恋爱值",
+              "en": "Romance",
+              "ja": "恋愛値"
+            },
+            {
+              "key": "credits",
+              "zh": "学分",
+              "en": "Credits",
+              "ja": "単位"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -5717,6 +8640,97 @@
           "ja": "必殺回数"
         }
       ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "mdef",
+              "zh": "魔抵",
+              "en": "MDEF",
+              "ja": "魔抵力"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "mov",
+              "zh": "移动",
+              "en": "MOV",
+              "ja": "移動"
+            },
+            {
+              "key": "movMax",
+              "zh": "最大移动",
+              "en": "Max MOV",
+              "ja": "最大移動"
+            },
+            {
+              "key": "special",
+              "zh": "必杀次数",
+              "en": "Special",
+              "ja": "必殺回数"
+            }
+          ]
+        }
+      ],
       "charBoost": {
         "lv": 50,
         "hp": 9999,
@@ -5864,6 +8878,49 @@
           "ja": "攻撃"
         }
       ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            }
+          ]
+        }
+      ],
       "charBoost": {
         "lv": 99,
         "hp": 9999,
@@ -5996,6 +9053,7 @@
       "resources": [
         {
           "key": "exp",
+          "stateKey": "exp",
           "zh": "共享经验",
           "en": "Shared EXP",
           "ja": "共有EXP"
@@ -6085,6 +9143,103 @@
           "zh": "加点",
           "en": "Pts",
           "ja": "振り分け"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "mp",
+              "zh": "当前 MP",
+              "en": "Current MP",
+              "ja": "現在 MP"
+            },
+            {
+              "key": "mpMax",
+              "zh": "最大 MP",
+              "en": "Max MP",
+              "ja": "最大 MP"
+            },
+            {
+              "key": "ki",
+              "zh": "气合",
+              "en": "Ki",
+              "ja": "気合"
+            },
+            {
+              "key": "kiMax",
+              "zh": "气合上限",
+              "en": "Max Ki",
+              "ja": "気合上限"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "mag",
+              "zh": "魔力",
+              "en": "MAG",
+              "ja": "魔力"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "mdef",
+              "zh": "抵抗",
+              "en": "RES",
+              "ja": "抵抗力"
+            },
+            {
+              "key": "hit",
+              "zh": "命中",
+              "en": "HIT",
+              "ja": "命中"
+            },
+            {
+              "key": "eva",
+              "zh": "回避",
+              "en": "EVA",
+              "ja": "回避"
+            },
+            {
+              "key": "act",
+              "zh": "行动",
+              "en": "ACT",
+              "ja": "行動"
+            },
+            {
+              "key": "pts",
+              "zh": "加点",
+              "en": "Pts",
+              "ja": "振り分け"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -6231,6 +9386,7 @@
       "resources": [
         {
           "key": "tickets",
+          "stateKey": "tickets",
           "zh": "技能券",
           "en": "Tickets",
           "ja": "スキルチケット"
@@ -6296,6 +9452,79 @@
           "zh": "技能槽",
           "en": "Skill Space",
           "ja": "スキル枠"
+        }
+      ],
+      "charGroups": [
+        {
+          "listKey": "exCharacters",
+          "editKey": "exCharEdit",
+          "indexKey": "target",
+          "scopeKey": null,
+          "zh": "角色属性",
+          "en": "Characters",
+          "ja": "キャラ属性",
+          "fields": [
+            {
+              "key": "lv",
+              "zh": "等级",
+              "en": "Level",
+              "ja": "レベル"
+            },
+            {
+              "key": "exp",
+              "zh": "经验",
+              "en": "EXP",
+              "ja": "経験値"
+            },
+            {
+              "key": "hp",
+              "zh": "当前 HP",
+              "en": "Current HP",
+              "ja": "現在 HP"
+            },
+            {
+              "key": "hpMax",
+              "zh": "最大 HP",
+              "en": "Max HP",
+              "ja": "最大 HP"
+            },
+            {
+              "key": "sp",
+              "zh": "当前 SP",
+              "en": "Current SP",
+              "ja": "現在 SP"
+            },
+            {
+              "key": "spMax",
+              "zh": "最大 SP",
+              "en": "Max SP",
+              "ja": "最大 SP"
+            },
+            {
+              "key": "atk",
+              "zh": "攻击",
+              "en": "ATK",
+              "ja": "攻撃"
+            },
+            {
+              "key": "def",
+              "zh": "防御",
+              "en": "DEF",
+              "ja": "防御"
+            },
+            {
+              "key": "spd",
+              "zh": "速度",
+              "en": "SPD",
+              "ja": "速度"
+            },
+            {
+              "key": "skillSpace",
+              "zh": "技能槽",
+              "en": "Skill Space",
+              "ja": "スキル枠"
+            }
+          ]
         }
       ],
       "charBoost": {
@@ -6430,6 +9659,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -6536,6 +9766,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -6619,6 +9850,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -6691,6 +9923,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -6763,6 +9996,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -6885,6 +10119,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7013,6 +10248,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7141,6 +10377,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7258,6 +10495,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7392,6 +10630,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7531,6 +10770,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7670,6 +10910,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7809,6 +11050,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -7909,6 +11151,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -8009,6 +11252,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {
@@ -8137,6 +11381,7 @@
       ],
       "resources": [],
       "charFields": [],
+      "charGroups": [],
       "charBoost": {},
       "summary": [
         {

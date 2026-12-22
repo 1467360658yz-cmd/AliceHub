@@ -60,11 +60,14 @@ struct MacLaunchPlan {
         let modifierID = GameLibrary.catalogIDResolver?(game) ?? game.artworkKey ?? game.id
         env["XSYSTEM35_MODIFIER_GAME"] = modifierID
         env["XSYSTEM35_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierID)"))
-        let fontScalePct = GameDisplayScale.font.percent(for: game.id)
-        if info.engine == .system3 && fontScalePct != GameDisplayScale.defaultPercent {
-            env["XSYS35_FONT_SCALE"] = String(fontScalePct)
-        } else {
-            env.removeValue(forKey: "XSYS35_FONT_SCALE")
+        let activeFontID = CustomFontStore.computeFontID(for: selectedFontPath)
+        let activeFontAdj = FontAdjustmentStore.load(for: game.id, fontID: activeFontID)
+        for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS4") { env.removeValue(forKey: k) }
+        for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS35") { env.removeValue(forKey: k) }
+        if info.engine == .system4 {
+            for (k, v) in activeFontAdj.environmentVariables(prefix: "XSYS4") { env[k] = v }
+        } else if info.engine == .system3 {
+            for (k, v) in activeFontAdj.environmentVariables(prefix: "XSYS35") { env[k] = v }
         }
         env["ALICEHUB_SYS3_MODIFIER_LOCKS"] = String(UserDefaults.standard.integer(forKey: "modifier.s3.locks.\(modifierID)"))
         env["XSYS4_MOD_GAME_KEY"] = game.id
@@ -95,6 +98,7 @@ struct MacLaunchPlan {
     var lastSyncError: String?
     @Published var favorites: Set<String>
     private var subscriptions = Set<AnyCancellable>()
+    private var translationServers: [String: MacTranslationServer] = [:]
 
     init() {
         root = MacPaths.root
@@ -218,6 +222,15 @@ struct MacLaunchPlan {
             try FileManager.default.createDirectory(at: visibilityDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             var environment = plan.environment
             environment["ALICEHUB_VISIBILITY_DIR"] = visibilityDirectory.path
+            environment.removeValue(forKey: "ALICEHUB_TRANSLATION_PIPE")
+            environment.removeValue(forKey: "ALICEHUB_TRANSLATION_MODE")
+            let aiConfig = AiTranslateConfig.load()
+            let translationServer = aiConfig.enabled ? MacTranslationServer(config: aiConfig) : nil
+            if let translationServer {
+                environment["ALICEHUB_TRANSLATION_PIPE"] = translationServer.socketPath
+                environment["ALICEHUB_TRANSLATION_MODE"] = translationServer.mode
+                translationServers[item.id] = translationServer
+            }
             child.environment = environment
             child.currentDirectoryURL = plan.workingDirectory
             child.standardOutput = handle
@@ -227,6 +240,7 @@ struct MacLaunchPlan {
             let syncSaveKey: String? = (SaveSyncFolder.isConfigured || (wdLaunch.isAutoSyncActive && wdLaunch.shouldSync(game: saveName))) ? saveName.lowercased() : nil
             try sessions.start(id: item.id, name: title, savePath: MacPaths.identity(saves), syncSaveKey: syncSaveKey, process: child, output: handle, visibilityDirectory: visibilityDirectory) { [weak self] child in
                     guard let self else { return }
+                    self.translationServers.removeValue(forKey: item.id)?.stop()
                     let transfer = UUID(); HubTransferActivity.setActive(true, token: transfer)
                     self.pendingUploads += 1
                     SaveSyncFolder.enqueue {
@@ -258,7 +272,10 @@ struct MacLaunchPlan {
             }
             library.launching = false
             lastStatus = macText("遊戲執行中", "Game running")
-        } catch { library.launching = false; self.error = error.localizedDescription }
+        } catch {
+            translationServers.removeValue(forKey: item.id)?.stop()
+            library.launching = false; self.error = error.localizedDescription
+        }
     }
 
     func stop() { sessions.stopAll() }

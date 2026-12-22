@@ -3,7 +3,35 @@
  * Mirrors cmake/switch/hub/runtime_menu_system4.c & runtime_menu_system3.cpp.
  */
 
+import {
+  SYS35_MODIFIER_SPECS,
+  SYS4_FULL_CATALOG,
+  SYS3_FULL_CATALOG,
+} from './modifier_catalog.js';
+
+export { SYS35_MODIFIER_SPECS, SYS4_FULL_CATALOG, SYS3_FULL_CATALOG };
+
 export const PREFS_STORAGE_KEY = 'alicehub.web.prefs.v1';
+export const FONT_ADJ_STORAGE_KEY = 'alicehub.web.font_adjustments.v1';
+export const HUD_ORDER_STORAGE_KEY = 'alicehub.web.hud_order.v1';
+
+export const DEFAULT_HUD_MENU_ORDER = Object.freeze([
+  'quicksave',
+  'restart',
+  'mixer',
+  'panel',
+  'screenshot',
+  'save_sync',
+  'save_export',
+  'fullscreen',
+]);
+
+export const DEFAULT_FONT_ADJUSTMENT = Object.freeze({
+  fontPct: 100,
+  letterSpacingPct: 100,
+  lineSpacingPct: 100,
+  overflowGuard: true,
+});
 
 export const DEFAULT_AUDIO_MIXER = Object.freeze({
   master: 100,
@@ -100,6 +128,98 @@ export function savePlayerPrefs(prefs, storage = globalThis.localStorage) {
     // ignore storage quota errors
   }
   return normalized;
+}
+
+export function normalizeHudMenuOrder(raw) {
+  const valid = new Set(DEFAULT_HUD_MENU_ORDER);
+  const out = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const id = String(item || '').trim();
+      if (valid.has(id) && !out.includes(id)) out.push(id);
+    }
+  }
+  for (const id of DEFAULT_HUD_MENU_ORDER) {
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+export function loadHudMenuOrder(storage = globalThis.localStorage) {
+  try {
+    const text = storage?.getItem?.(HUD_ORDER_STORAGE_KEY);
+    if (!text) return [...DEFAULT_HUD_MENU_ORDER];
+    return normalizeHudMenuOrder(JSON.parse(text));
+  } catch {
+    return [...DEFAULT_HUD_MENU_ORDER];
+  }
+}
+
+export function saveHudMenuOrder(order, storage = globalThis.localStorage) {
+  const normalized = normalizeHudMenuOrder(order);
+  try {
+    storage?.setItem?.(HUD_ORDER_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage quota errors
+  }
+  return normalized;
+}
+
+export function computeFontContentHash(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return 'default';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const len = bytes.byteLength;
+  const step = len > 131072 ? Math.max(1, Math.floor(len / 65536)) : 1;
+  for (let i = 0; i < len; i += step) {
+    const b = bytes[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + (i & 0xff)), 0x85ebca6b) >>> 0;
+  }
+  h1 = Math.imul(h1 ^ len, 0x01000193) >>> 0;
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function normalizeFontAdjustment(raw = {}) {
+  return {
+    fontPct: clampInt(raw?.fontPct, 75, 160, DEFAULT_FONT_ADJUSTMENT.fontPct),
+    letterSpacingPct: clampInt(raw?.letterSpacingPct, 50, 200, DEFAULT_FONT_ADJUSTMENT.letterSpacingPct),
+    lineSpacingPct: clampInt(raw?.lineSpacingPct, 50, 200, DEFAULT_FONT_ADJUSTMENT.lineSpacingPct),
+    overflowGuard: raw?.overflowGuard !== undefined ? Boolean(raw.overflowGuard) : DEFAULT_FONT_ADJUSTMENT.overflowGuard,
+  };
+}
+
+function loadFontAdjMap(storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem?.(FONT_ADJ_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getFontAdjustmentForGame(gameKey, fontId = 'default', storage = globalThis.localStorage) {
+  const gk = String(gameKey || 'default').trim().toLowerCase() || 'default';
+  const fid = String(fontId || 'default').trim() || 'default';
+  const map = loadFontAdjMap(storage);
+  const entry = map[`${gk}\u001f${fid}`];
+  return normalizeFontAdjustment(entry || {});
+}
+
+export function saveFontAdjustmentForGame(gameKey, fontId = 'default', adj = {}, storage = globalThis.localStorage) {
+  const gk = String(gameKey || 'default').trim().toLowerCase() || 'default';
+  const fid = String(fontId || 'default').trim() || 'default';
+  const norm = normalizeFontAdjustment(adj);
+  const map = loadFontAdjMap(storage);
+  map[`${gk}\u001f${fid}`] = norm;
+  try {
+    storage?.setItem?.(FONT_ADJ_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+  return norm;
 }
 
 /**
@@ -430,7 +550,34 @@ export const SYS3_MODIFIER_SPECS = Object.freeze({
 
 export function getModifierSpec(engine, gameId) {
   if (!gameId) return null;
-  if (engine === 'xsystem4') return SYS4_MODIFIER_SPECS[gameId] || null;
-  if (engine === 'system3') return SYS3_MODIFIER_SPECS[gameId] || null;
+  const key = String(gameId).trim().toLowerCase();
+  if (engine === 'xsystem4') {
+    const full = SYS4_FULL_CATALOG[key] || null;
+    const base = SYS4_MODIFIER_SPECS[key] || (key === 'escalayer_reboot' ? SYS4_MODIFIER_SPECS.escalayerreboot : null);
+    if (full && base) {
+      return {
+        ...full,
+        locks: base.locks,
+        inverted: base.inverted ?? full.inverted ?? 0,
+        actions: full.actions && full.actions.length > 0 ? full.actions : (base.actions || []),
+      };
+    }
+    return full || base || null;
+  }
+  if (engine === 'xsystem35') {
+    return SYS35_MODIFIER_SPECS[key] || null;
+  }
+  if (engine === 'system3') {
+    const full = SYS3_FULL_CATALOG[key] || null;
+    const base = SYS3_MODIFIER_SPECS[key] || null;
+    if (full && base) {
+      return {
+        ...full,
+        locks: base.locks,
+        actions: base.actions,
+      };
+    }
+    return base || full || null;
+  }
   return null;
 }

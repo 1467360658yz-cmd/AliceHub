@@ -1616,9 +1616,11 @@ static struct text_style default_text_style = {
 void parts_state_reset(struct parts_state *state, enum parts_type type)
 {
 	enum parts_type old_type = state->type;
+	bool old_single_char_cproc = (old_type == PARTS_CONSTRUCTION_PROCESS
+			&& state->cproc.single_char_valid);
 	parts_state_free(state);
 	state->type = type;
-	if (old_type == PARTS_TEXT || type == PARTS_TEXT)
+	if (old_type == PARTS_TEXT || type == PARTS_TEXT || old_single_char_cproc)
 		parts_text_layout_dirty();
 	switch (type) {
 	case PARTS_TEXT:
@@ -3113,6 +3115,13 @@ bool PE_Init(void)
 	parts_message_window_mul_color_rate = 1.0f;
 	parts_message_window_alpha_rate = 1.0f;
 	parts_render_init();
+	static const struct parts_mixed_display_ops mixed_display_ops = {
+		.uses_mixed = parts_uses_mixed_display_text,
+		.prepare_display = parts_prepare_display_text,
+		.set_text_display = parts_text_set_display_override,
+		.set_cproc_display = parts_cproc_set_single_char_display,
+	};
+	parts_register_mixed_display_ops(&mixed_display_ops);
 	parts_debug_init();
 	ctrl_stack_init();
 	gfx_register_reset_callback(parts_on_gl_reset, NULL);

@@ -2932,3 +2932,225 @@ body.is-player-rotated-landscape.has-open-modal .toast.is-shown {
   .spinner,
   .hud-stream-pill { animation: none; }
 }
+
+/* ==========================================================================
+   ANDROID PARITY ADDITIONS (AI Subtitles, Free VPad Editor, WebDAV, HUD Order, Mod Forms)
+   ========================================================================== */
+.ai-subtitle-bar {
+  position: absolute;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  max-width: min(92%, 820px);
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: rgba(8, 10, 16, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  z-index: 28;
+  white-space: pre-wrap;
+}
+
+.webdav-panel {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.webdav-summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--text-1);
+}
+
+.webdav-grid,
+.ai-form-grid,
+.mod-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.webdav-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mod-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mod-inline-row > input,
+.mod-inline-row > select {
+  flex: 1 1 160px;
+}
+
+.mod-enc-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mod-field-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.mod-field-card label {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.hud-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.hud-order-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 13px;
+}
+
+.hud-order-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.vpad-edit-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  z-index: 42;
+  pointer-events: auto;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(12, 14, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.vpad-edit-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vpad-add-select {
+  width: auto;
+  min-width: 110px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.vpad-inline-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.vpad-custom-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 36;
+}
+
+.vpad-custom-ctrl {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(15, 18, 28, 0.68);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 58px;
+  min-height: 58px;
+  padding: 6px 10px;
+}
+
+.vpad-custom-ctrl.is-editing {
+  outline: 2px dashed rgba(56, 189, 248, 0.85);
+  cursor: move;
+}
+
+.vpad-custom-ctrl.is-stick,
+.vpad-custom-ctrl.is-dpad {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+}
+
+.vpad-stick-knob {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(56, 189, 248, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  pointer-events: none;
+}
+
+.vpad-ctrl-del {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 0;
+  background: #ef4444;
+  color: #fff;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .webdav-grid,
+  .ai-form-grid,
+  .mod-form-grid {
+    grid-template-columns: 1fr;
+  }
+}

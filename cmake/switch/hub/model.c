@@ -1341,6 +1341,285 @@ bool hub_game_audio_mixer_set(const char *dir, const HubAudioMixerConfig *cfg)
     return publish(dir, HUB_AUDIO_MIXER_SETTING, record);
 }
 
+HubFontAdjustmentConfig hub_font_adj_defaults(void)
+{
+    return (HubFontAdjustmentConfig){
+        HUB_FONT_SCALE_DEFAULT,
+        HUB_FONT_SPACING_DEFAULT,
+        HUB_FONT_SPACING_DEFAULT,
+        true
+    };
+}
+
+void hub_font_adj_normalize(HubFontAdjustmentConfig *cfg)
+{
+    if (!cfg)
+        return;
+    cfg->font_scale_pct = clamp_int(cfg->font_scale_pct, HUB_FONT_SCALE_MIN, HUB_FONT_SCALE_MAX);
+    cfg->letter_spacing_pct = clamp_int(cfg->letter_spacing_pct, HUB_FONT_SPACING_MIN, HUB_FONT_SPACING_MAX);
+    cfg->line_spacing_pct = clamp_int(cfg->line_spacing_pct, HUB_FONT_SPACING_MIN, HUB_FONT_SPACING_MAX);
+}
+
+bool hub_font_adj_is_default(const HubFontAdjustmentConfig *cfg)
+{
+    if (!cfg)
+        return true;
+    HubFontAdjustmentConfig norm = *cfg;
+    hub_font_adj_normalize(&norm);
+    return norm.font_scale_pct == HUB_FONT_SCALE_DEFAULT &&
+           norm.letter_spacing_pct == HUB_FONT_SPACING_DEFAULT &&
+           norm.line_spacing_pct == HUB_FONT_SPACING_DEFAULT &&
+           norm.overflow_guard;
+}
+
+/* Self-contained RFC 1321 MD5 for per-font profile hashing without external crypto libs. */
+static void hub_md5_transform(uint32_t state[4], const uint8_t block[64])
+{
+    static const uint32_t k[64] = {
+        0xd76aa478u,0xe8c7b756u,0x242070dbu,0xc1bdceeeu,0xf57c0fafu,0x4787c62au,0xa8304613u,0xfd469501u,
+        0x698098d8u,0x8b44f7afu,0xffff5bb1u,0x895cd7beu,0x6b901122u,0xfd987193u,0xa679438eu,0x49b40821u,
+        0xf61e2562u,0xc040b340u,0x265e5a51u,0xe9b6c7aau,0xd62f105du,0x02441453u,0xd8a1e681u,0xe7d3fbc8u,
+        0x21e1cde6u,0xc33707d6u,0xf4d50d87u,0x455a14edu,0xa9e3e905u,0xfcefa3f8u,0x676f02d9u,0x8d2a4c8au,
+        0xfffa3942u,0x8771f681u,0x6d9d6122u,0xfde5380cu,0xa4beea44u,0x4bdecfa9u,0xf6bb4b60u,0xbebfbc70u,
+        0x289b7ec6u,0xeaa127fau,0xd4ef3085u,0x04881d05u,0xd9d4d039u,0xe6db99e5u,0x1fa27cf8u,0xc4ac5665u,
+        0xf4292244u,0x432aff97u,0xab9423a7u,0xfc93a039u,0x655b59c3u,0x8f0ccc92u,0xffeff47du,0x85845dd1u,
+        0x6fa87e4fu,0xfe2ce6e0u,0xa3014314u,0x4e0811a1u,0xf7537e82u,0xbd3af235u,0x2ad7d2bbu,0xeb86d391u
+    };
+    static const unsigned s[64] = {
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    };
+    uint32_t m[16];
+    for (unsigned i = 0; i < 16; ++i) {
+        m[i] = (uint32_t)block[i * 4] |
+               ((uint32_t)block[i * 4 + 1] << 8) |
+               ((uint32_t)block[i * 4 + 2] << 16) |
+               ((uint32_t)block[i * 4 + 3] << 24);
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    for (unsigned i = 0; i < 64; ++i) {
+        uint32_t f, g;
+        if (i < 16) {
+            f = (b & c) | ((~b) & d);
+            g = i;
+        } else if (i < 32) {
+            f = (d & b) | ((~d) & c);
+            g = (5u * i + 1u) & 15u;
+        } else if (i < 48) {
+            f = b ^ c ^ d;
+            g = (3u * i + 5u) & 15u;
+        } else {
+            f = c ^ (b | (~d));
+            g = (7u * i) & 15u;
+        }
+        uint32_t tmp = d;
+        d = c;
+        c = b;
+        uint32_t x = a + f + k[i] + m[g];
+        b = b + ((x << s[i]) | (x >> (32u - s[i])));
+        a = tmp;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+}
+
+bool hub_compute_file_md5_hex(const char *path, char out[33])
+{
+    if (!out)
+        return false;
+    snprintf(out, 33, "%s", "default");
+    if (!path || !*path)
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return false;
+    uint32_t state[4] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u};
+    uint8_t buf[4096];
+    uint8_t tail[64];
+    size_t tail_len = 0;
+    uint64_t total = 0;
+    for (;;) {
+        size_t n = fread(buf, 1, sizeof(buf), fp);
+        if (n == 0)
+            break;
+        total += (uint64_t)n;
+        size_t off = 0;
+        if (tail_len > 0) {
+            size_t take = 64u - tail_len;
+            if (take > n) take = n;
+            memcpy(tail + tail_len, buf, take);
+            tail_len += take;
+            off += take;
+            if (tail_len == 64u) {
+                hub_md5_transform(state, tail);
+                tail_len = 0;
+            }
+        }
+        while (off + 64u <= n) {
+            hub_md5_transform(state, buf + off);
+            off += 64u;
+        }
+        if (off < n) {
+            tail_len = n - off;
+            memcpy(tail, buf + off, tail_len);
+        }
+    }
+    bool io_err = ferror(fp) != 0;
+    fclose(fp);
+    if (io_err)
+        return false;
+    tail[tail_len++] = 0x80u;
+    if (tail_len > 56u) {
+        memset(tail + tail_len, 0, 64u - tail_len);
+        hub_md5_transform(state, tail);
+        tail_len = 0;
+    }
+    memset(tail + tail_len, 0, 56u - tail_len);
+    uint64_t bits = total * 8u;
+    for (unsigned i = 0; i < 8; ++i)
+        tail[56u + i] = (uint8_t)((bits >> (i * 8u)) & 0xffu);
+    hub_md5_transform(state, tail);
+    uint8_t digest[16];
+    for (unsigned i = 0; i < 4; ++i) {
+        digest[i * 4 + 0] = (uint8_t)(state[i] & 0xffu);
+        digest[i * 4 + 1] = (uint8_t)((state[i] >> 8) & 0xffu);
+        digest[i * 4 + 2] = (uint8_t)((state[i] >> 16) & 0xffu);
+        digest[i * 4 + 3] = (uint8_t)((state[i] >> 24) & 0xffu);
+    }
+    static const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 16; ++i) {
+        out[i * 2] = hex[(digest[i] >> 4) & 0x0fu];
+        out[i * 2 + 1] = hex[digest[i] & 0x0fu];
+    }
+    out[32] = '\0';
+    return true;
+}
+
+static bool sanitize_font_id_token(const char *raw, char out[40])
+{
+    if (!raw || !*raw) {
+        snprintf(out, 40, "%s", "default");
+        return true;
+    }
+    size_t len = 0;
+    for (const char *p = raw; *p && len < 39; ++p) {
+        unsigned char ch = (unsigned char)*p;
+        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
+            (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '-') {
+            out[len++] = (char)(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch);
+        }
+    }
+    if (len == 0) {
+        snprintf(out, 40, "%s", "default");
+        return true;
+    }
+    out[len] = '\0';
+    return true;
+}
+
+HubFontAdjustmentConfig hub_game_font_adj_get(const char *dir, const char *font_id)
+{
+    HubFontAdjustmentConfig cfg = hub_font_adj_defaults();
+    if (!dir || !*dir)
+        return cfg;
+    char fid[40];
+    sanitize_font_id_token(font_id, fid);
+    char path[HUB_PATH_SIZE];
+    if (storage_path(path, dir, HUB_FONT_ADJ_SETTING, "")) {
+        FILE *fp = fopen(path, "rb");
+        if (!fp && storage_path(path, dir, HUB_FONT_ADJ_SETTING, ".bak"))
+            fp = fopen(path, "rb");
+        if (fp) {
+            char line[128];
+            bool matched = false;
+            while (fgets(line, sizeof(line), fp)) {
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                if (strcmp(line, fid) != 0) continue;
+                int fs = 100, ls = 100, ln = 100, og = 1;
+                if (sscanf(eq + 1, "%d,%d,%d,%d", &fs, &ls, &ln, &og) == 4) {
+                    cfg.font_scale_pct = fs;
+                    cfg.letter_spacing_pct = ls;
+                    cfg.line_spacing_pct = ln;
+                    cfg.overflow_guard = (og != 0);
+                    hub_font_adj_normalize(&cfg);
+                    matched = true;
+                    break;
+                }
+            }
+            fclose(fp);
+            if (matched)
+                return cfg;
+        }
+    }
+    cfg.font_scale_pct = hub_game_font_scale_get(dir);
+    hub_font_adj_normalize(&cfg);
+    return cfg;
+}
+
+bool hub_game_font_adj_set(const char *dir, const char *font_id, const HubFontAdjustmentConfig *cfg)
+{
+    if (!dir || !*dir || !cfg)
+        return false;
+    HubFontAdjustmentConfig norm = *cfg;
+    hub_font_adj_normalize(&norm);
+    char fid[40];
+    sanitize_font_id_token(font_id, fid);
+
+    char out[4096];
+    size_t pos = 0;
+    out[0] = '\0';
+    char path[HUB_PATH_SIZE];
+    if (storage_path(path, dir, HUB_FONT_ADJ_SETTING, "")) {
+        FILE *fp = fopen(path, "rb");
+        if (fp) {
+            char line[128];
+            while (fgets(line, sizeof(line), fp)) {
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                size_t klen = (size_t)(eq - line);
+                if (klen == strlen(fid) && memcmp(line, fid, klen) == 0)
+                    continue;
+                size_t llen = strlen(line);
+                if (pos + llen + 2 < sizeof(out)) {
+                    memcpy(out + pos, line, llen);
+                    pos += llen;
+                    if (llen > 0 && line[llen - 1] != '\n')
+                        out[pos++] = '\n';
+                    out[pos] = '\0';
+                }
+            }
+            fclose(fp);
+        }
+    }
+    if (!hub_font_adj_is_default(&norm)) {
+        int n = snprintf(out + pos, sizeof(out) - pos, "%s=%d,%d,%d,%d\n",
+                         fid, norm.font_scale_pct, norm.letter_spacing_pct,
+                         norm.line_spacing_pct, norm.overflow_guard ? 1 : 0);
+        if (n > 0 && (size_t)n < sizeof(out) - pos)
+            pos += (size_t)n;
+    }
+    (void)hub_game_font_scale_set(dir, norm.font_scale_pct);
+    if (pos == 0) {
+        char bak[HUB_PATH_SIZE], tmp[HUB_PATH_SIZE];
+        if (!storage_path(path, dir, HUB_FONT_ADJ_SETTING, "") ||
+            !storage_path(bak, dir, HUB_FONT_ADJ_SETTING, ".bak") ||
+            !storage_path(tmp, dir, HUB_FONT_ADJ_SETTING, ".tmp"))
+            return false;
+        bool ok = (unlink(path) == 0 || errno == ENOENT);
+        if (unlink(bak) != 0 && errno != ENOENT)
+            ok = false;
+        (void)unlink(tmp);
+        return ok;
+    }
+    return publish(dir, HUB_FONT_ADJ_SETTING, out);
+}
+
 static atomic_int active_language = HUB_LANG_EN;
 
 void hub_language_apply(HubLanguage setting, int system_lang)

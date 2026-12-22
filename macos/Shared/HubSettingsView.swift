@@ -289,6 +289,9 @@ struct HubSettingsView: View {
                     Text(macLocalized("選擇 Finder 中的同步資料夾。啟動前雙向同步，遊戲結束後上傳；發生衝突時保留兩份，覆蓋前會備份。亦可使用 ZIP 匯入與匯出。"))
                 }.listRowBackground(HubTheme.surface)
                 Section("工具") {
+                    NavigationLink { AiTranslateSettingsView() } label: {
+                        HubActionLabel(title: "AI 实时翻译", symbol: "globe", navigates: false)
+                    }
                     NavigationLink { HubCacheView(games: games, busy: $clearingCache) } label: {
                         HubActionLabel(title: "清理缓存", symbol: "trash", navigates: false)
                     }

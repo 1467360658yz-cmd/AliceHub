@@ -3,6 +3,35 @@ using System.Text.Json.Nodes;
 
 namespace AliceHub.Core;
 
+public sealed class FontAdjustmentConfig
+{
+    public const int DefaultFontSizePercent = 100;
+    public const int MinFontSizePercent = 75;
+    public const int MaxFontSizePercent = 160;
+    public const int DefaultSpacingPercent = 100;
+    public const int MinSpacingPercent = 50;
+    public const int MaxSpacingPercent = 200;
+
+    public int FontSizePercent { get; set; } = DefaultFontSizePercent;
+    public int LetterSpacingPercent { get; set; } = DefaultSpacingPercent;
+    public int LineSpacingPercent { get; set; } = DefaultSpacingPercent;
+    public bool OverflowGuard { get; set; } = true;
+
+    public bool IsDefault =>
+        FontSizePercent == DefaultFontSizePercent &&
+        LetterSpacingPercent == DefaultSpacingPercent &&
+        LineSpacingPercent == DefaultSpacingPercent &&
+        OverflowGuard;
+
+    public FontAdjustmentConfig NormalizedCopy() => new()
+    {
+        FontSizePercent = Math.Clamp(FontSizePercent, MinFontSizePercent, MaxFontSizePercent),
+        LetterSpacingPercent = Math.Clamp(LetterSpacingPercent, MinSpacingPercent, MaxSpacingPercent),
+        LineSpacingPercent = Math.Clamp(LineSpacingPercent, MinSpacingPercent, MaxSpacingPercent),
+        OverflowGuard = OverflowGuard,
+    };
+}
+
 public static class GameUiScaleSettings
 {
     public const int DefaultFontScalePct = 100;
@@ -19,6 +48,49 @@ public static class GameUiScaleSettings
 
     public static int ClampFontScale(int value) => Math.Clamp(value, MinFontScalePct, MaxFontScalePct);
     public static int ClampScrollbarScale(int value) => Math.Clamp(value, MinScrollbarScalePct, MaxScrollbarScalePct);
+    public static int ClampSpacingPercent(int value) => Math.Clamp(value, FontAdjustmentConfig.MinSpacingPercent, FontAdjustmentConfig.MaxSpacingPercent);
+
+    public static FontAdjustmentConfig ReadFontAdjustments(AppSettings settings, GameEntry game, string dataRoot)
+    {
+        if (!GameTextEncoding.SupportsFontScale(game.Engine))
+            return new FontAdjustmentConfig();
+        string prefKey = GamePreferenceKey.Get(game, dataRoot);
+        string fontId = GameFontSettings.ComputeFontId(GameFontSettings.ResolveFontPath(settings, game, dataRoot));
+        if (settings.PerGameFontAdjustments.TryGetValue(prefKey, out var perFont) &&
+            perFont is not null &&
+            perFont.TryGetValue(fontId, out var entry) &&
+            entry is not null)
+        {
+            return entry.NormalizedCopy();
+        }
+        var (legacyFont, _) = Read(settings, game, dataRoot);
+        return new FontAdjustmentConfig { FontSizePercent = ClampFontScale(legacyFont) };
+    }
+
+    public static void WriteFontAdjustments(AppSettings settings, GameEntry game, string dataRoot, FontAdjustmentConfig config)
+    {
+        if (!GameTextEncoding.SupportsFontScale(game.Engine))
+            return;
+        string prefKey = GamePreferenceKey.Get(game, dataRoot);
+        string fontId = GameFontSettings.ComputeFontId(GameFontSettings.ResolveFontPath(settings, game, dataRoot));
+        FontAdjustmentConfig norm = config.NormalizedCopy();
+        if (!settings.PerGameFontAdjustments.TryGetValue(prefKey, out var perFont) || perFont is null)
+        {
+            perFont = new Dictionary<string, FontAdjustmentConfig>(StringComparer.OrdinalIgnoreCase);
+            settings.PerGameFontAdjustments[prefKey] = perFont;
+        }
+        if (norm.IsDefault)
+        {
+            perFont.Remove(fontId);
+            if (perFont.Count == 0)
+                settings.PerGameFontAdjustments.Remove(prefKey);
+        }
+        else
+        {
+            perFont[fontId] = norm;
+        }
+        settings.PerGameFontScales[prefKey] = norm.FontSizePercent;
+    }
 
     internal static string GetConfigPath(string dataRoot) =>
         Path.GetFullPath(Path.Combine(dataRoot, "xsystem4", "modifier_config.json"));

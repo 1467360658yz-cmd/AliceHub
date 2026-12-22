@@ -137,6 +137,30 @@ export class SaveManagerService {
     return true;
   }
 
+  public async exportPcSave(entry: SaveFileEntry): Promise<boolean> {
+    const ctx: common.UIAbilityContext = this.getContext();
+    const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+    const opt: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+    opt.newFileNames = [entry.name];
+    const uris: string[] = await docPicker.save(opt);
+    if (uris.length === 0) {
+      return false;
+    }
+    const cacheDir: string = GameStorageService.getInstance().getCacheDir();
+    const tempOut: string = joinPath(cacheDir, 'pc_export_' + Date.now().toString() + '_' + entry.name.replace(/[\\/:*?"<>|]/g, '_'));
+    try {
+      const converted: boolean = alicehub.exportPcSaveFile(entry.fullPath, tempOut);
+      if (converted) {
+        await copyFileToUriAsync(tempOut, uris[0]);
+        return true;
+      }
+      await copyFileToUriAsync(entry.fullPath, uris[0]);
+      return true;
+    } finally {
+      await removeRecursiveAsync(tempOut);
+    }
+  }
+
   public deleteSave(entry: SaveFileEntry): void {
     removeRecursiveSync(entry.fullPath);
   }

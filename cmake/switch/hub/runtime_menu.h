@@ -28,6 +28,10 @@ typedef enum {
     SWITCH_MENU_PAGE_MODIFIERS = 1,
     SWITCH_MENU_PAGE_QUICKSAVE = 2,
     SWITCH_MENU_PAGE_AUDIO_MIXER = 3,
+    SWITCH_MENU_PAGE_TYPOGRAPHY = 4,
+    SWITCH_MENU_PAGE_LIVE_EDIT = 5,
+    SWITCH_MENU_PAGE_AI_TRANSLATE = 6,
+    SWITCH_MENU_PAGE_MENU_ORDER = 7,
 } SwitchMenuPage;
 
 typedef enum {
@@ -380,37 +384,43 @@ static inline SwitchMenuLang switch_menu_resolve_lang(const char *root, int syst
                             : SWITCH_MENU_LANG_EN;
 }
 
+static inline const char *switch_menu_resolve_hub_root(char *root_buf, size_t cap)
+{
+    const char *env_data = getenv("ALICEHUB_DATA_DIR");
+    const char *env_root = getenv("ALICEHUB_ROOT");
+    if (env_data && *env_data)
+        return env_data;
+    if (env_root && *env_root)
+        return env_root;
+#ifdef ALICEHUB_LINUX
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    int n = 0;
+    if (root_buf && cap > 1) {
+        if (xdg && xdg[0] == '/') {
+            n = snprintf(root_buf, cap, "%s/AliceHub", xdg);
+        } else if (home && home[0] == '/') {
+#ifdef ALICEHUB_MACOS
+            n = snprintf(root_buf, cap, "%s/Library/Application Support/AliceHub", home);
+#else
+            n = snprintf(root_buf, cap, "%s/.local/share/AliceHub", home);
+#endif
+        }
+        if (n > 0 && (size_t)n < cap)
+            return root_buf;
+    }
+    return NULL;
+#else
+    (void)root_buf;
+    (void)cap;
+    return "sdmc:/switch/alicehub";
+#endif
+}
+
 static inline SwitchMenuLang switch_menu_current_lang(void)
 {
     char root_buf[512];
-    const char *root = NULL;
-    const char *env_data = getenv("ALICEHUB_DATA_DIR");
-    const char *env_root = getenv("ALICEHUB_ROOT");
-    if (env_data && *env_data) {
-        root = env_data;
-    } else if (env_root && *env_root) {
-        root = env_root;
-    } else {
-#ifdef ALICEHUB_LINUX
-        const char *xdg = getenv("XDG_DATA_HOME");
-        const char *home = getenv("HOME");
-        int n = 0;
-        if (xdg && xdg[0] == '/') {
-            n = snprintf(root_buf, sizeof(root_buf), "%s/AliceHub", xdg);
-        } else if (home && home[0] == '/') {
-#ifdef ALICEHUB_MACOS
-            n = snprintf(root_buf, sizeof(root_buf), "%s/Library/Application Support/AliceHub", home);
-#else
-            n = snprintf(root_buf, sizeof(root_buf), "%s/.local/share/AliceHub", home);
-#endif
-        }
-        if (n > 0 && (size_t)n < sizeof(root_buf))
-            root = root_buf;
-#else
-        (void)root_buf;
-        root = "sdmc:/switch/alicehub";
-#endif
-    }
+    const char *root = switch_menu_resolve_hub_root(root_buf, sizeof(root_buf));
 
     int sys_lang = 0;
     int cached_sys_override = switch_menu_get_cached_sys_lang();

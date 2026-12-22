@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     private static let modifierButtonTag = 0x4D4F44
     private static let screenshotButtonTag = 0x534352
     private static let screenshotToastTag = 0x534354
+    private static let aiSubtitleBannerTag = 0x535542
     private static let defaultScreenshotOverlayX = 0.05
     private static let defaultScreenshotOverlayY = 0.35
 
@@ -167,10 +168,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             self.screenshotToastWorkItem?.cancel()
             self.screenshotToastWorkItem = nil
             self.activeGameRoot?.view.viewWithTag(Self.screenshotButtonTag)?.removeFromSuperview()
+            self.activeGameRoot?.view.viewWithTag(Self.aiSubtitleBannerTag)?.removeFromSuperview()
             self.activeGameWindow?.viewWithTag(Self.screenshotToastTag)?.removeFromSuperview()
             self.activeGameRoot?.view.viewWithTag(Self.screenshotToastTag)?.removeFromSuperview()
             self.activeGameRoot = nil
             self.activeGameWindow = nil
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: .aliceHubAiSubtitleUpdated, object: nil, queue: .main) { [weak self] note in
+            let text = (note.userInfo?["translated"] as? String) ?? ""
+            self?.updateAiSubtitleBanner(text: text)
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: .aliceHubAiTranslateConfigChanged, object: nil, queue: .main) { [weak self] _ in
+            let cfg = AiTranslateConfig.load()
+            if !cfg.enabled || cfg.isInjectMode {
+                self?.updateAiSubtitleBanner(text: "")
+            } else {
+                self?.updateAiSubtitleBanner(text: AiTranslateSessionBridge.shared.currentSubtitle)
+            }
         })
         observers.append(NotificationCenter.default.addObserver(forName: .aliceHubTriggerCleanScreenshot, object: nil, queue: .main) { [weak self] note in
             let engine = (note.userInfo?["engine"] as? String).flatMap(ModifierEngine.init(rawValue:))
@@ -235,6 +249,56 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             y: min(max(button.center.y + delta.y, bounds.minY + half), bounds.maxY - half)
         )
         pan.setTranslation(.zero, in: superview)
+    }
+
+    private func updateAiSubtitleBanner(text: String) {
+        guard let container = activeGameRoot?.view else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cfg = AiTranslateConfig.load()
+        guard !trimmed.isEmpty, cfg.enabled, !cfg.isInjectMode, ModifierBridge.activeEngine != nil else {
+            container.viewWithTag(Self.aiSubtitleBannerTag)?.removeFromSuperview()
+            return
+        }
+        let banner: UIView
+        let label: UILabel
+        if let existing = container.viewWithTag(Self.aiSubtitleBannerTag),
+           let existingLabel = existing.subviews.first as? UILabel {
+            banner = existing
+            label = existingLabel
+        } else {
+            let created = UIView()
+            created.tag = Self.aiSubtitleBannerTag
+            created.translatesAutoresizingMaskIntoConstraints = false
+            created.isUserInteractionEnabled = false
+            created.layer.cornerRadius = 10
+            let lbl = UILabel()
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            lbl.numberOfLines = 4
+            lbl.textAlignment = .center
+            lbl.font = .systemFont(ofSize: 15, weight: .semibold)
+            lbl.textColor = .white
+            lbl.shadowColor = UIColor.black.withAlphaComponent(0.9)
+            lbl.shadowOffset = CGSize(width: 0, height: 1)
+            created.addSubview(lbl)
+            container.addSubview(created)
+            NSLayoutConstraint.activate([
+                lbl.topAnchor.constraint(equalTo: created.topAnchor, constant: 8),
+                lbl.bottomAnchor.constraint(equalTo: created.bottomAnchor, constant: -8),
+                lbl.leadingAnchor.constraint(equalTo: created.leadingAnchor, constant: 14),
+                lbl.trailingAnchor.constraint(equalTo: created.trailingAnchor, constant: -14),
+                created.centerXAnchor.constraint(equalTo: container.safeAreaLayoutGuide.centerXAnchor),
+                created.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -14),
+                created.widthAnchor.constraint(lessThanOrEqualTo: container.safeAreaLayoutGuide.widthAnchor, multiplier: 0.88),
+            ])
+            banner = created
+            label = lbl
+        }
+        banner.backgroundColor = cfg.transparentSubtitles
+            ? UIColor.black.withAlphaComponent(0.18)
+            : UIColor.black.withAlphaComponent(0.72)
+        banner.isHidden = screenshotModalOpen || activeGameRoot?.presentedViewController != nil
+        label.text = trimmed
+        container.bringSubviewToFront(banner)
     }
 
     private func syncScreenshotOverlay() {

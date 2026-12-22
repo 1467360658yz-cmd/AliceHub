@@ -149,7 +149,12 @@ function(isolate_engine name)
     list(APPEND inputs "${stage}/lib/lib${library}.a")
   endforeach()
   set(exports -Wl,-exported_symbol,_${name}_main)
+  set(translation_exports set_ai_callback set_ai_enabled set_text_capture_enabled
+      submit_ai_translation poll_captured_text)
   if(name STREQUAL "xsystem4")
+    foreach(symbol IN LISTS translation_exports)
+      list(APPEND exports -Wl,-exported_symbol,_alicehub_xsystem4_${symbol})
+    endforeach()
     list(APPEND exports -Wl,-exported_symbol,_alicehub_ios_prepare_window
       -Wl,-exported_symbol,_alicehub_ios_bind_drawable
       -Wl,-exported_symbol,_alicehub_ios_set_background_hook
@@ -168,12 +173,14 @@ function(isolate_engine name)
         set_virtual_button clear_virtual_inputs save_screenshot
         set_game_speed get_game_speed set_ctrl_skip get_ctrl_skip
         set_audio_mixer get_audio_mixer_json
-        set_font_scale get_font_scale reload_upscaler)
+        set_font_scale get_font_scale set_letter_spacing get_letter_spacing
+        set_line_spacing get_line_spacing set_overflow_guard get_overflow_guard
+        reload_upscaler ${translation_exports})
       list(APPEND exports -Wl,-exported_symbol,_xsystem35_${symbol})
     endforeach()
   elseif(name STREQUAL "system3")
     foreach(symbol current_game live_state_json set_game_locks get_game_locks
-        apply_action request_restart save_screenshot)
+        apply_action request_restart save_screenshot ${translation_exports})
       list(APPEND exports -Wl,-exported_symbol,_alicehub_s3_${symbol})
     endforeach()
   endif()

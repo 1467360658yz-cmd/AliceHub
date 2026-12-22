@@ -6,7 +6,21 @@ public sealed record ModifierLockItem(int Bit, string TitleZh, string TitleEn, s
     public string GetTitle(bool isChinese) => isChinese ? TitleZh : TitleEn;
 }
 
-public sealed record ModifierFieldItem(string Key, string LabelZh, string LabelEn, string LabelJa)
+public sealed record ModifierFieldItem(string Key, string LabelZh, string LabelEn, string LabelJa, string? StateKey = null)
+{
+    public string EffectiveStateKey => string.IsNullOrEmpty(StateKey) ? Key : StateKey;
+    public string GetLabel(string lang) => Strings.T(lang, LabelZh, LabelEn, LabelJa);
+}
+
+public sealed record ModifierCharGroup(
+    string ListKey,
+    string EditKey,
+    string IndexKey,
+    string LabelZh,
+    string LabelEn,
+    string LabelJa,
+    IReadOnlyList<ModifierFieldItem> Fields,
+    string? ScopeKey = null)
 {
     public string GetLabel(string lang) => Strings.T(lang, LabelZh, LabelEn, LabelJa);
 }
@@ -38,12 +52,19 @@ public sealed record ModifierGameDefinition(
     IReadOnlyList<ModifierFieldItem>? Resources = null,
     IReadOnlyList<ModifierFieldItem>? CharFields = null,
     IReadOnlyDictionary<string, object?>? CharBoost = null,
-    IReadOnlyList<ModifierFieldItem>? SummaryFields = null)
+    IReadOnlyList<ModifierFieldItem>? SummaryFields = null,
+    IReadOnlyList<ModifierCharGroup>? CharGroups = null)
 {
     public IReadOnlyList<ModifierFieldItem> ResourceFields => Resources ?? Array.Empty<ModifierFieldItem>();
     public IReadOnlyList<ModifierFieldItem> CharacterFields => CharFields ?? Array.Empty<ModifierFieldItem>();
     public IReadOnlyDictionary<string, object?> CharacterBoost => CharBoost ?? EmptyDict;
     public IReadOnlyList<ModifierFieldItem> SummarySpecFields => SummaryFields ?? Array.Empty<ModifierFieldItem>();
+    public IReadOnlyList<ModifierCharGroup> EffectiveCharGroups =>
+        CharGroups is { Count: > 0 }
+            ? CharGroups
+            : (CharacterFields.Count > 0
+                ? [new ModifierCharGroup("exCharacters", "exCharEdit", "target", "角色属性", "Characters", "キャラ属性", CharacterFields)]
+                : Array.Empty<ModifierCharGroup>());
     public bool UsesStringActions => Engine is GameEngine.System35 or GameEngine.System3;
 
     private static readonly IReadOnlyDictionary<string, object?> EmptyDict =
@@ -60,8 +81,8 @@ public static class ModifierGameCatalog
     private static ModifierLockItem L(int bitIndex, string zh, string ja, string en) =>
         new(1 << bitIndex, zh, en, ja);
 
-    private static ModifierFieldItem F(string key, string zh, string ja, string en) =>
-        new(key, zh, en, ja);
+    private static ModifierFieldItem F(string key, string zh, string ja, string en, string? stateKey = null) =>
+        new(key, zh, en, ja, stateKey);
 
     private static ModifierActionItem S4(
         string zh,
@@ -123,14 +144,37 @@ public static class ModifierGameCatalog
         new(1 << 5, "无限所持金 · 保底 9999999", "Infinite gold (>= 9,999,999)", "所持金を 9,999,999 以上に維持"),
     ];
 
+    private static readonly IReadOnlyList<ModifierFieldItem> EvenicleResources =
+    [
+        F("evMoney", "所持金", "所持金", "Money", stateKey: "money"),
+    ];
+
+    private static readonly IReadOnlyList<ModifierCharGroup> EvenicleCharGroups =
+    [
+        new(
+            "evCharacters",
+            "evCharEdit",
+            "target",
+            "角色属性",
+            "Characters",
+            "キャラ属性",
+            [FLv, FHp, FHpMax, FAtk, FDef, FMag, FSpd, F("skillP", "技能点", "スキルP", "Skill P"), F("bp", "BP", "BP", "BP")]),
+    ];
+
     private static readonly IReadOnlyList<ModifierActionItem> EvenicleActions =
     [
         new("所持金增加 10 万", "Add 100,000 Gold", "所持金を 10 万追加", "所持金已增加 10 万", "Added 100,000 Gold", "所持金を 10 万追加しました",
             new Dictionary<string, object?> { ["evCheatAddMoney"] = 100_000 }),
+        new("所持金拉满", "Max Gold", "所持金最大", "所持金已拉满", "Gold maxed", "所持金を最大にしました",
+            new Dictionary<string, object?> { ["evCheatMaxMoney"] = true }, HighRisk: true),
         new("出战角色全员满 HP 与满 5 BP", "Full heal party HP & BP", "出撃キャラ全員の HP・BP を最大回復", "出战角色已回满 HP 与 BP", "Party HP & BP restored", "出撃キャラの HP・BP を回復しました",
             new Dictionary<string, object?> { ["evCheatPartyFullHeal"] = true }),
+        new("全员技能点 999", "Party SkillP 999", "全員スキルP 999", "技能点已设为 999", "SkillP set to 999", "スキルPを999にしました",
+            new Dictionary<string, object?> { ["evCheatPartySkillP999"] = true }, HighRisk: true),
         new("清空当前遇敌危险度至安全状态", "Clear encounter danger", "エンカウント危険度をリセット", "遇敌危险度已重置", "Encounter danger cleared", "エンカウント危険度をリセットしました",
             new Dictionary<string, object?> { ["evCheatClearEncounter"] = true }),
+        new("立即触发遇敌", "Trigger encounter", "エンカウント発生", "已触发遇敌", "Encounter triggered", "エンカウントを発生させました",
+            new Dictionary<string, object?> { ["evCheatTriggerEncounter"] = true }),
     ];
 
     private static readonly IReadOnlyList<ModifierLockItem> System35EscalayerLocks =
@@ -382,7 +426,23 @@ public static class ModifierGameCatalog
                 new("部队点数 +10", "Party points +10", "部隊ポイント +10", "部队点数已增加 10", "Added 10 party points", "部隊ポイントを 10 追加しました",
                     new Dictionary<string, object?> { ["cheatCode"] = "部队点数up10" }),
             ],
-            SupportsCheatCodes: true),
+            SupportsCheatCodes: true,
+            Resources:
+            [
+                F("foodTicket", "食券", "食券", "Food Tickets"),
+                F("honor", "勋章", "勲章", "Honor"),
+                F("friendPoint", "好友点数", "フレンドP", "Friend Points"),
+                F("totalExp", "总经验", "累計EXP", "Total EXP"),
+                F("partyRank", "部队等级", "部隊ランク", "Party Rank"),
+                F("partyHp", "部队当前 HP", "部隊現在HP", "Party HP"),
+                F("partyMaxHp", "部队最大 HP", "部隊最大HP", "Party Max HP"),
+                F("rareLuck", "稀有掉落运", "レア運", "Rare Luck"),
+                F("hannyZippo", "哈尼打火机", "ハニージッポ", "Hanny Zippo"),
+                F("allStatusPer", "全属性倍率%", "全能力倍率%", "All Status %"),
+                F("difficulty", "难度", "難易度", "Difficulty"),
+                F("curseTurn", "魔人诅咒回合", "呪いターン", "Curse Turn"),
+            ],
+            SummaryFields: [F("foodTicket", "食券", "食", "Food"), F("honor", "勋", "勲", "Hon")]),
 
         new(
             "dohnadohna",
@@ -405,11 +465,48 @@ public static class ModifierGameCatalog
                     new Dictionary<string, object?> { ["ddCheatPartyFullHeal"] = true }),
                 new("全体春销人材状态回满并治愈异常", "Heal all workers", "全人材の体力回復と異常治療", "全体人材已恢复", "All workers healed", "全人材の状態を回復しました",
                     new Dictionary<string, object?> { ["ddCheatWorkersHeal"] = true }),
+                new("全体人材属性拉满", "Max all worker stats", "全人材ステータス最大", "全体人材属性已拉满", "All worker stats maxed", "全人材のステータスを最大にしました",
+                    new Dictionary<string, object?> { ["ddCheatWorkersMaxStats"] = true }, HighRisk: true),
+                new("战斗成员一键强化", "Super boost party", "戦闘メンバー一括強化", "战斗成员已强化", "Party boosted", "戦闘メンバーを強化しました",
+                    new Dictionary<string, object?> { ["ddCheatPartySuperBoost"] = true }, HighRisk: true),
+            ],
+            Resources:
+            [
+                F("ddMoney", "资金", "資金", "Money", stateKey: "money"),
+                F("ddTp", "调教点 TP", "TP", "TP", stateKey: "tp"),
+                F("ddTpMax", "调教点上限", "最大TP", "Max TP", stateKey: "tpMax"),
+            ],
+            SummaryFields: [F("money", "金", "金", "Money"), F("tp", "TP", "TP", "TP")],
+            CharGroups:
+            [
+                new(
+                    "ddPlayers",
+                    "ddPlayerEdit",
+                    "target",
+                    "战斗成员",
+                    "Party Members",
+                    "戦闘メンバー",
+                    [FLv, FExp, FHp, FHpMax, FMp, FMpMax, F("vp", "VP", "VP", "VP"), FAtk, FSpd, F("tec", "技巧", "技巧", "TEC"), FDef]),
+                new(
+                    "ddWorkers",
+                    "ddWorkerEdit",
+                    "index",
+                    "春销人材",
+                    "Workers",
+                    "人材",
+                    [
+                        F("rank", "等级", "ランク", "Rank"),
+                        F("looks", "容姿", "ルックス", "Looks"),
+                        F("technic", "技巧", "テクニック", "Technic"),
+                        F("mental", "精神", "メンタル", "Mental"),
+                        F("pill", "避孕药", "ピル", "Pill"),
+                    ],
+                    ScopeKey: "scope"),
             ]),
 
-        new("evenicle", "イブニクル", GameEngine.System4, EvenicleLocks, EvenicleActions),
-        new("eveniclerance", "イブニクル ランス", GameEngine.System4, EvenicleLocks, EvenicleActions),
-        new("eveniclegaiden", "イブニクル 外伝", GameEngine.System4, EvenicleLocks, EvenicleActions),
+        new("evenicle", "イブニクル", GameEngine.System4, EvenicleLocks, EvenicleActions, Resources: EvenicleResources, SummaryFields: [F("money", "金", "金", "Gold")], CharGroups: EvenicleCharGroups),
+        new("eveniclerance", "イブニクル ランス", GameEngine.System4, EvenicleLocks, EvenicleActions, Resources: EvenicleResources, SummaryFields: [F("money", "金", "金", "Gold")], CharGroups: EvenicleCharGroups),
+        new("eveniclegaiden", "イブニクル 外伝", GameEngine.System4, EvenicleLocks, EvenicleActions, Resources: EvenicleResources, SummaryFields: [F("money", "金", "金", "Gold")], CharGroups: EvenicleCharGroups),
 
         new(
             "sengokurance",
@@ -423,7 +520,44 @@ public static class ModifierGameCatalog
                 new(1 << 4, "敌方兵力锁定为 1", "Set enemy troops to 1", "敵兵数を 1 に固定"),
                 new(1 << 5, "武将无限行动", "Unlimited commander actions", "武将の行動回数無限"),
             ],
-            []),
+            [
+                S4("回满行动点", "行動力全回復", "Refill AP", new() { ["srRefillAp"] = true }),
+                S4("全武将回满兵力", "全武将兵数回復", "Heal All Troops", new() { ["srHealAllTroops"] = true }),
+                S4("重置全武将行动", "全武将行動リセット", "Reset All Actions", new() { ["srResetAllActions"] = true }),
+                S4("全武将强化", "全武将強化", "Boost All Generals", new() { ["srBoostAllParty"] = true }, highRisk: true),
+                S4("解锁多周目与通关奖励", "周回・クリア特典解放", "Unlock NG+ & Clear Bonuses", new() { ["srUnlockNgPlus"] = true }, highRisk: true),
+                S4("解锁全 CG 与 BGM", "全 CG・BGM 解放", "Unlock All CG & BGM", new() { ["srUnlockGallery"] = true }, highRisk: true),
+            ],
+            Resources:
+            [
+                F("srGold", "军资金", "軍資金", "Gold", stateKey: "gold"),
+                F("srAp", "行动力", "行動力", "AP", stateKey: "ap"),
+                F("srApMax", "行动力上限", "最大行動力", "Max AP", stateKey: "apMax"),
+                F("srSatisfaction", "满足度", "満足度", "Satisfaction", stateKey: "satisfaction"),
+                F("srTroopLimit", "兵力上限", "兵力上限", "Troop Limit", stateKey: "troopLimit"),
+                F("srClearPoints", "周目点数", "クリアP", "Clear Points", stateKey: "clearPoints"),
+            ],
+            SummaryFields: [F("gold", "金", "金", "Gold"), F("ap", "AP", "AP", "AP")],
+            CharGroups:
+            [
+                new(
+                    "srCharacters",
+                    "srCharEdit",
+                    "charIdx",
+                    "武将属性",
+                    "Generals",
+                    "武将",
+                    [
+                        F("troops", "兵力", "兵数", "Troops"),
+                        F("troopsMax", "最大兵力", "最大兵数", "Max Troops"),
+                        FAtk, FDef,
+                        F("intel", "智力", "知", "INT"),
+                        FSpd,
+                        F("wazaNow", "特技次数", "特技回数", "Skill Uses"),
+                        F("wazaMax", "特技上限", "最大特技", "Max Skill Uses"),
+                    ],
+                    ScopeKey: "factionIdx"),
+            ]),
 
         new(
             "rance01",
@@ -436,7 +570,22 @@ public static class ModifierGameCatalog
                 new(1 << 3, "宝箱与卡片必掉", "Guaranteed chest and card drops", "宝箱とカードのドロップ率 100%"),
                 new(1 << 4, "免疫异常状态", "Prevent status ailments", "状態異常無効"),
             ],
-            []),
+            [
+                S4("全状态回满", "HP 全回復", "Full Heal", new() { ["r01HealFull"] = true }),
+                S4("筹码上限最大", "チップ上限最大", "Max Chip Cap", new() { ["r01MaxChipCap"] = true }, highRisk: true),
+                S4("解锁全 CG 与画廊", "全ギャラリー解放", "Unlock Gallery", new() { ["r01UnlockGallery"] = true }, highRisk: true),
+            ],
+            Resources:
+            [
+                F("r01Gold", "所持金", "所持金", "Gold", stateKey: "gold"),
+                F("r01Level", "等级", "レベル", "Level", stateKey: "level"),
+                F("r01MaxLevelCap", "等级上限", "レベル上限", "Level Cap", stateKey: "maxLevelCap"),
+                F("r01Hp", "当前 HP", "現在HP", "HP", stateKey: "hp"),
+                F("r01MaxHp", "最大 HP", "最大HP", "Max HP", stateKey: "maxHp"),
+                F("r01Exp", "经验值", "経験値", "EXP", stateKey: "exp"),
+                F("r01Luck", "幸运", "運", "Luck", stateKey: "luck"),
+            ],
+            SummaryFields: [F("gold", "金", "金", "Gold"), F("level", "Lv", "Lv", "Lv")]),
 
         new(
             "rance02",
@@ -449,7 +598,35 @@ public static class ModifierGameCatalog
                 new(1 << 3, "无限消耗品", "Infinite consumables", "消耗アイテム無限"),
                 new(1 << 4, "禁止随机遇敌", "Disable random encounters", "ランダムエンカウント無効"),
             ],
-            []),
+            [
+                S4("全员回满 HP/SP", "全員HP・SP全回復", "Full Heal Party", new() { ["r02HealAll"] = true }),
+                S4("补满消耗道具", "消耗品補充", "Refill Consumables", new() { ["r02SupplyItems"] = true }, highRisk: true),
+                S4("遇敌率 0%（不遇敌）", "エンカウント率 0%", "Encounter Rate 0%", new() { ["r02EncountRate"] = 0 }),
+                S4("遇敌率 50%", "エンカウント率 50%", "Encounter Rate 50%", new() { ["r02EncountRate"] = 50 }),
+                S4("遇敌率 100%（默认）", "エンカウント率 100%", "Encounter Rate 100%", new() { ["r02EncountRate"] = 100 }),
+                S4("遇敌率 200%", "エンカウント率 200%", "Encounter Rate 200%", new() { ["r02EncountRate"] = 200 }),
+                S4("清空遇敌步数计数", "エンカウント歩数クリア", "Clear Encounter Steps", new() { ["r02EncountClear"] = true }),
+                S4("下一步强制遇敌", "次歩で強制エンカウント", "Trigger Encounter Next Step", new() { ["r02EncountTrigger"] = true }),
+                S4("解锁全 CG 与通关标记", "全 CG・クリアフラグ解放", "Unlock Gallery & Clear Flags", new() { ["r02UnlockGallery"] = true }, highRisk: true),
+            ],
+            Resources:
+            [
+                F("r02Gold", "所持金", "所持金", "Gold", stateKey: "gold"),
+                F("r02Karma", "业力值", "カルマ", "Karma", stateKey: "karma"),
+                F("r02EncountRate", "遇敌率%", "エンカウント率%", "Encounter Rate %", stateKey: "encountRate"),
+            ],
+            SummaryFields: [F("gold", "金", "金", "Gold"), F("encountRate", "遇敌", "遇敵", "Enc")],
+            CharGroups:
+            [
+                new(
+                    "r02Characters",
+                    "r02CharEdit",
+                    "target",
+                    "角色属性",
+                    "Characters",
+                    "キャラ属性",
+                    [FLv, FHp, FHpMax, FSp, FSpMax, FAtk, FDef, FSpd, FExp]),
+            ]),
 
         new(
             "rance03",
@@ -462,7 +639,23 @@ public static class ModifierGameCatalog
                 new(1 << 3, "战利品必掉", "Guaranteed loot drops", "ドロップ率 100%"),
                 new(1 << 4, "敌方一击必杀", "One-hit kills", "敵を一撃で倒す"),
             ],
-            []),
+            [
+                S4("全员回满 HP", "全員HP全回復", "Full Heal Party", new() { ["r03HealAllParty"] = true }),
+                S4("全员经验最大化", "全員経験値最大", "Max All EXP", new() { ["r03MaxAllExp"] = true }, highRisk: true),
+            ],
+            Resources: [F("r03Gold", "所持金", "所持金", "Gold", stateKey: "gold")],
+            SummaryFields: [F("gold", "金", "金", "Gold")],
+            CharGroups:
+            [
+                new(
+                    "r03Characters",
+                    "r03CharEdit",
+                    "target",
+                    "角色属性",
+                    "Characters",
+                    "キャラ属性",
+                    [FLv, FHp, FHpMax, FAtk, FDef, FMag, FRes, FSpd, FExp]),
+            ]),
 
         new(
             "rance08",
@@ -476,7 +669,28 @@ public static class ModifierGameCatalog
                 new(1 << 4, "锁定无限所持金", "Lock infinite gold", "所持金を無限に固定"),
                 new(1 << 5, "禁止随机遇敌", "Disable random encounters", "ランダムエンカウント無効"),
             ],
-            []),
+            [
+                S4("全员回满 HP", "全員HP全回復", "Full Heal Party", new() { ["r08HealAllParty"] = true }),
+                S4("魔剑蓄力拉满", "マグナム最大", "Max Magnum Charge", new() { ["r08MagnumMax"] = true }),
+            ],
+            Resources:
+            [
+                F("r08Gold", "所持金", "所持金", "Gold", stateKey: "gold"),
+                F("r08Fame", "名声", "名声", "Fame", stateKey: "fame"),
+                F("r08FameMax", "名声上限", "最大名声", "Max Fame", stateKey: "fameMax"),
+            ],
+            SummaryFields: [F("gold", "金", "金", "Gold"), F("fame", "名声", "名声", "Fame")],
+            CharGroups:
+            [
+                new(
+                    "r08Characters",
+                    "r08CharEdit",
+                    "target",
+                    "角色属性",
+                    "Characters",
+                    "キャラ属性",
+                    [FLv, FLvMax, FHp, FHpMax, FAtk, FDef, FMag, FRes, FSpd, FExp]),
+            ]),
 
         new(
             "rance09",
@@ -489,7 +703,28 @@ public static class ModifierGameCatalog
                 new(1 << 3, "金币必掉", "Guaranteed gold drops", "ゴールドのドロップ率 100%"),
                 new(1 << 4, "无限资源", "Infinite resources", "資源無限"),
             ],
-            []),
+            [
+                S4("全员回满 HP", "全員HP全回復", "Full Heal Party", new() { ["r09HealAllParty"] = true }),
+                S4("全员技能强化拉满", "全員スキル最大強化", "Max All Skill Upgrades", new() { ["r09MaxAllSkillUp"] = true }, highRisk: true),
+            ],
+            Resources:
+            [
+                F("r09Gold", "所持金", "所持金", "Gold", stateKey: "gold"),
+                F("r09SeimaPoint", "圣魔点数", "聖魔P", "Seima Points", stateKey: "seimaPoint"),
+                F("r09SeimaStone", "圣魔石", "聖魔石", "Seima Stones", stateKey: "seimaStone"),
+            ],
+            SummaryFields: [F("gold", "金", "金", "Gold"), F("seimaPoint", "圣魔", "聖魔", "Seima")],
+            CharGroups:
+            [
+                new(
+                    "r09Characters",
+                    "r09CharEdit",
+                    "target",
+                    "角色属性",
+                    "Characters",
+                    "キャラ属性",
+                    [FLv, FHp, FHpMax, FAtk, FDef, FMag, FRes, FHit, FEva, F("mov", "移动", "移動", "MOV"), FExp]),
+            ]),
 
         new("escalayer", "超昂天使 エスカレイヤー", GameEngine.System35, System35EscalayerLocks, []),
 

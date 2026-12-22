@@ -747,13 +747,15 @@ static const char *parts_text_append_display_char(struct parts_text *t, const ch
 
 	ch->off = text_style_offset(&eff_ts);
 	memset(ch->ch, 0, sizeof(ch->ch));
+	memset(ch->display_ch, 0, sizeof(ch->display_ch));
 	int len = extract_sjis_char(str, ch->ch);
 	if (*str == '\r' && parts_uses_mixed_display_text()) {
-		*ch = (struct parts_text_char){ .ch = {'\r'}, .cache_idx = -1 };
+		*ch = (struct parts_text_char){ .ch = {'\r'}, .display_ch = {'\r'}, .cache_idx = -1 };
 		return str + len;
 	}
 	char glyph_bytes[4] = {0};
 	memcpy(glyph_bytes, display, len);
+	memcpy(ch->display_ch, glyph_bytes, sizeof(ch->display_ch));
 
 	glyph_cache_init();
 	struct parts_glyph_key key;
@@ -995,12 +997,56 @@ const char *parts_text_append_char(struct parts_text *t, const char *str)
 	return parts_text_append_display_char(t, str, str);
 }
 
+const char *parts_text_append_display_char_raw(struct parts_text *t, const char *str, const char *display)
+{
+	return parts_text_append_display_char(t, str, display ? display : str);
+}
+
 static void parts_text_append_bytes(struct parts_text *t, const char *original, const char *display)
 {
 	const char *msgp = original;
 	while (*msgp) {
 		msgp = parts_text_append_display_char(t, msgp, display ? display + (msgp - original) : msgp);
 	}
+}
+
+bool parts_text_set_display_override(struct parts *parts, struct parts_text *t, const char *display)
+{
+	if (!t || !display || t->nr_lines != 1 || !t->lines || t->lines[0].nr_chars <= 0)
+		return false;
+
+	struct parts_text_line *line = &t->lines[0];
+	size_t total_len = 0;
+	bool changed = false;
+	for (int i = 0; i < line->nr_chars; i++) {
+		size_t clen = strlen(line->chars[i].ch);
+		if (!clen)
+			continue;
+		for (size_t k = 0; k < clen; k++) {
+			if (!display[total_len + k])
+				return false;
+		}
+		if (memcmp(line->chars[i].display_ch, display + total_len, clen) != 0)
+			changed = true;
+		total_len += clen;
+	}
+	if (display[total_len] != '\0' || !changed)
+		return false;
+
+	struct string *orig = parts_text_get(t);
+	if (!orig || (size_t)orig->size != total_len) {
+		if (orig)
+			free_string(orig);
+		return false;
+	}
+
+	parts_text_free(t);
+	t->lines = NULL;
+	t->nr_lines = 0;
+	parts_text_append_bytes(t, orig->text, display);
+	free_string(orig);
+	parts_text_update_dims(parts, t);
+	return true;
 }
 
 void parts_text_append(struct parts *parts, struct parts_text *t, struct string *text)

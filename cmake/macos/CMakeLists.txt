@@ -77,6 +77,7 @@ endif()
 
 foreach(engine xsystem4 xsystem35 system3)
   target_sources(${engine} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/game_modifier.m")
+  target_compile_definitions(${engine} PRIVATE ALICEHUB_DESKTOP_POSIX)
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/game_modifier.m"
     TARGET_DIRECTORY ${engine} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endforeach()

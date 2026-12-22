@@ -1252,6 +1252,84 @@ async function writeSaveZip(saveKey, zipBlobOrBytes, idb, {
 }
 
 /**
+ * Read all files belonging to a save slot as { relPath, bytes, timestampMs } array (for WebDAV sync).
+ */
+export async function readSaveSlotFiles(saveKey, idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  if (!cleanKey) throw new Error(`Invalid saveKey: ${saveKey}`);
+  const prefix = `/save/${cleanKey}/`;
+  const db = await openIdbfsDb(idb);
+  try {
+    const tx = db.transaction(IDBFS_STORE_NAME, 'readonly');
+    const store = tx.objectStore(IDBFS_STORE_NAME);
+    const out = [];
+    const prefixRange =
+      typeof globalThis.IDBKeyRange?.bound === 'function'
+        ? globalThis.IDBKeyRange.bound(prefix, `${prefix}\uffff`)
+        : undefined;
+    await new Promise((resolve, reject) => {
+      const req = prefixRange ? store.openCursor(prefixRange) : store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const key = String(cursor.key);
+        const val = cursor.value;
+        if (key.startsWith(prefix) && isRegularIdbfsEntry(val)) {
+          const relPath = key.slice(prefix.length);
+          const bytes =
+            val.contents instanceof Uint8Array
+              ? new Uint8Array(val.contents)
+              : val.contents
+                ? new Uint8Array(val.contents)
+                : new Uint8Array(0);
+          const ts = val.timestamp instanceof Date ? val.timestamp.getTime() : Number(val.timestamp) || 0;
+          out.push({ relPath, bytes, timestampMs: ts });
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Failed to read IDBFS save files'));
+    });
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Write a single file directly into `/save/<saveKey>/<relPath>` inside Emscripten IDBFS.
+ */
+export async function writeSaveSlotFile(saveKey, relPath, bytes, timestampMs = Date.now(), idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  const safeRel = sanitizeZipPath(relPath);
+  if (!cleanKey || !safeRel) throw new Error('Invalid save file path');
+  return withSaveWriter(cleanKey, async () => {
+    const db = await openIdbfsDb(idb);
+    try {
+      const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+      const txDone = idbTxDone(tx);
+      const store = tx.objectStore(IDBFS_STORE_NAME);
+      const ts = new Date(timestampMs || Date.now());
+      const fullPath = `/save/${cleanKey}/${safeRel}`;
+      const segs = fullPath.split('/').filter(Boolean);
+      segs.pop();
+      let cur = '';
+      for (const seg of segs) {
+        cur += `/${seg}`;
+        store.put({ timestamp: ts, mode: MODE_DIR }, cur);
+      }
+      const payload = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      store.put({ timestamp: ts, mode: MODE_FILE, contents: payload }, fullPath);
+      await txDone;
+    } finally {
+      db.close();
+    }
+  });
+}
+
+/**
  * Delete all IDBFS records belonging to `/save/<saveKey>`.
  * Returns count of removed records.
  */

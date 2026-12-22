@@ -125,6 +125,8 @@ struct ModifierView: View {
     @State private var quickSaveBusy = false
     @State private var quickSaveStatus: String?
     @State private var quickSaveIsError = false
+    @State private var menuSectionOrder: [String] = ModifierMenuOrderStore.load()
+    @State private var aiTranslateEnabled: Bool = AiTranslateConfig.load().enabled
 #if os(iOS)
     @State private var screenshotBusy = false
     @State private var screenshotStatus: String?
@@ -198,114 +200,9 @@ struct ModifierView: View {
                 Section {
                     HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
                 }.listRowBackground(HubTheme.surface)
-#if !os(macOS)
-                if engine == .system4 || engine == .system35 {
-                    speedAndSkipSection
+                ForEach(menuSectionOrder, id: \.self) { sectionID in
+                    menuSectionView(for: sectionID)
                 }
-#endif
-                if engine == .system4 && quickSaveList.supported { quickSaveSection }
-                Section {
-                    Button(role: .destructive) {
-                        pendingConfirmation = PendingModifierConfirmation(
-                            title: localized("快速重启游戏"),
-                            message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
-                            perform: {
-                                ModifierBridge.restartGame(engine: engine)
-                                dismiss()
-                            }
-                        )
-                    } label: {
-                        Label("快速重启游戏", systemImage: "arrow.counterclockwise")
-                    }
-                    .disabled(quickSaveBusy)
-                }
-                if audioMixer.supported { audioMixerSection }
-                Section {
-#if os(iOS)
-                    Button {
-                        performCleanScreenshot()
-                    } label: {
-                        HStack {
-                            Label("一键纯净截图", systemImage: "camera.fill")
-                            if screenshotBusy {
-                                Spacer()
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                    }
-                    .disabled(screenshotBusy)
-                    if let screenshotStatus {
-                        Text(screenshotStatus)
-                            .font(.footnote)
-                            .foregroundColor(screenshotIsError ? .red : .secondary)
-                    }
-                    if let screenshotURL = lastScreenshotURL, FileManager.default.fileExists(atPath: screenshotURL.path) {
-                        Button {
-                            shareScreenshotItem = SharedScreenshotItem(url: screenshotURL)
-                        } label: {
-                            Label("分享截图", systemImage: "square.and.arrow.up")
-                        }
-                        .sheet(item: $shareScreenshotItem) { item in
-                            ScreenshotShareSheet(url: item.url)
-                        }
-                    }
-                    Toggle(isOn: Binding(
-                        get: { screenshotOverlayEnabled },
-                        set: { enabled in
-                            screenshotOverlayEnabled = enabled
-                            ModifierBridge.setScreenshotOverlayEnabled(enabled)
-                        }
-                    )) {
-                        Label("纯净截图悬浮窗", systemImage: "camera.viewfinder")
-                    }
-                    Toggle(isOn: Binding(
-                        get: { keepScreenOn },
-                        set: { enabled in
-                            keepScreenOn = enabled
-                            HubScreenAwake.applyEnabled(enabled)
-                        }
-                    )) {
-                        Label("屏幕常亮", systemImage: "sun.max")
-                    }
-                    NavigationLink {
-                        TouchControlsGuideView(initialEngine: touchGuideEngine)
-                    } label: {
-                        Label("触屏操作说明", systemImage: "hand.tap")
-                    }
-#endif
-                    Button(role: .destructive) {
-                        pendingConfirmation = PendingModifierConfirmation(
-                            title: localized("快速关闭游戏"),
-                            message: localized("要关闭当前游戏吗？未保存的进度将会丢失。"),
-                            perform: {
-                                ModifierBridge.closeGame(engine: engine)
-                                dismissForClose()
-                            }
-                        )
-                    } label: {
-                        Label("快速关闭游戏", systemImage: "xmark.circle")
-                    }
-                } header: { Text("操作") }
-                if (engine == .system4 || engine == .system35), let gameID = ModifierBridge.displayScaleGame {
-                    Section {
-                        GameDisplayScaleRows(gameID: gameID, includeScrollbar: engine == .system4) { scale in editScale(gameID, scale) }
-                        upscalerPicker(for: gameID)
-                    } header: { Text("显示") }
-                }
-                if let game {
-                    if game.id == "rance10" { streamerSection }
-                    if game.supportsCheatCodes { cheatCodeSection }
-                    if game.id == "rance10" { rance10Panels }
-                    if game.id == "dohnadohna" { dohnaBattleSection }
-                    if let panel = ModifierGamePanel.all.first(where: { $0.game.id == game.id }) { gamePanels(panel) }
-                    if let s35 = system35Panel { system35Section(s35) }
-                    if let s3 = system3Panel { system3Section(s3) }
-                    if !game.locks.isEmpty { lockSection(game) }
-                    if !game.cheats.isEmpty { cheatSection(game) }
-                } else {
-                    Section { Text("当前游戏暂不支持修改器。").foregroundColor(.secondary) }
-                }
-                if ["dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden"].contains(game?.id ?? "") { liveSection }
             }
             .modifier(HubListStyle())
             .navigationTitle(game.map { localized($0.name) } ?? localized("修改器"))
@@ -361,6 +258,162 @@ struct ModifierView: View {
             if engine != .system4 || game != nil {
                 await ModifierBridge.observeLiveState(engine: engine) { live = $0 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func menuSectionView(for id: String) -> some View {
+        switch id {
+        case "speedAndSkip":
+#if !os(macOS)
+            if engine == .system4 || engine == .system35 {
+                speedAndSkipSection
+            }
+#endif
+        case "quickSave":
+            if engine == .system4 && quickSaveList.supported { quickSaveSection }
+        case "restart":
+            Section {
+                Button(role: .destructive) {
+                    pendingConfirmation = PendingModifierConfirmation(
+                        title: localized("快速重启游戏"),
+                        message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
+                        perform: {
+                            ModifierBridge.restartGame(engine: engine)
+                            dismiss()
+                        }
+                    )
+                } label: {
+                    Label("快速重启游戏", systemImage: "arrow.counterclockwise")
+                }
+                .disabled(quickSaveBusy)
+            }
+        case "audioMixer":
+            if audioMixer.supported { audioMixerSection }
+        case "actions":
+            Section {
+#if os(iOS)
+                Button {
+                    performCleanScreenshot()
+                } label: {
+                    HStack {
+                        Label("一键纯净截图", systemImage: "camera.fill")
+                        if screenshotBusy {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(screenshotBusy)
+                if let screenshotStatus {
+                    Text(screenshotStatus)
+                        .font(.footnote)
+                        .foregroundColor(screenshotIsError ? .red : .secondary)
+                }
+                if let screenshotURL = lastScreenshotURL, FileManager.default.fileExists(atPath: screenshotURL.path) {
+                    Button {
+                        shareScreenshotItem = SharedScreenshotItem(url: screenshotURL)
+                    } label: {
+                        Label("分享截图", systemImage: "square.and.arrow.up")
+                    }
+                    .sheet(item: $shareScreenshotItem) { item in
+                        ScreenshotShareSheet(url: item.url)
+                    }
+                }
+                Toggle(isOn: Binding(
+                    get: { screenshotOverlayEnabled },
+                    set: { enabled in
+                        screenshotOverlayEnabled = enabled
+                        ModifierBridge.setScreenshotOverlayEnabled(enabled)
+                    }
+                )) {
+                    Label("纯净截图悬浮窗", systemImage: "camera.viewfinder")
+                }
+                Toggle(isOn: Binding(
+                    get: { keepScreenOn },
+                    set: { enabled in
+                        keepScreenOn = enabled
+                        HubScreenAwake.applyEnabled(enabled)
+                    }
+                )) {
+                    Label("屏幕常亮", systemImage: "sun.max")
+                }
+                NavigationLink {
+                    TouchControlsGuideView(initialEngine: touchGuideEngine)
+                } label: {
+                    Label("触屏操作说明", systemImage: "hand.tap")
+                }
+#endif
+                Button(role: .destructive) {
+                    pendingConfirmation = PendingModifierConfirmation(
+                        title: localized("快速关闭游戏"),
+                        message: localized("要关闭当前游戏吗？未保存的进度将会丢失。"),
+                        perform: {
+                            ModifierBridge.closeGame(engine: engine)
+                            dismissForClose()
+                        }
+                    )
+                } label: {
+                    Label("快速关闭游戏", systemImage: "xmark.circle")
+                }
+                NavigationLink {
+                    ModifierMenuOrderView(order: $menuSectionOrder)
+                } label: {
+                    Label("调整菜单顺序", systemImage: "arrow.up.arrow.down")
+                }
+            } header: { Text("操作") }
+        case "display":
+            if (engine == .system4 || engine == .system35), let gameID = ModifierBridge.displayScaleGame {
+                Section {
+                    GameDisplayScaleRows(gameID: gameID, includeScrollbar: engine == .system4) { scale in editScale(gameID, scale) }
+                    NavigationLink {
+                        FontAdjustmentEditorView(gameID: gameID, fontID: ModifierBridge.activeFontID)
+                    } label: {
+                        Label("排版微调", systemImage: "textformat.size.larger")
+                    }
+                    upscalerPicker(for: gameID)
+                } header: { Text("显示") }
+            }
+        case "aiTranslate":
+            Section {
+                Toggle("启用 AI 实时翻译", isOn: Binding(
+                    get: { aiTranslateEnabled },
+                    set: { enabled in
+                        aiTranslateEnabled = enabled
+                        var cfg = AiTranslateConfig.load()
+                        cfg.enabled = enabled
+                        cfg.save()
+                        ModifierBridge.configureAiTranslation(for: engine, active: true)
+                    }
+                ))
+                NavigationLink {
+                    AiTranslateSettingsView {
+                        aiTranslateEnabled = AiTranslateConfig.load().enabled
+                        ModifierBridge.configureAiTranslation(for: engine, active: true)
+                    }
+                } label: {
+                    Label("翻译设置", systemImage: "globe")
+                }
+            } header: { Text("AI 实时翻译") }
+        case "modifier":
+            if let game {
+                if game.id == "rance10" { streamerSection }
+                if game.supportsCheatCodes { cheatCodeSection }
+                if game.id == "rance10" { rance10Panels }
+                if game.id == "dohnadohna" { dohnaBattleSection }
+                if ["evenicle", "eveniclerance", "eveniclegaiden"].contains(game.id) { eveniclePanels }
+                if let panel = ModifierGamePanel.all.first(where: { $0.game.id == game.id }) { gamePanels(panel) }
+                if let s35 = system35Panel { system35Section(s35) }
+                if let s3 = system3Panel { system3Section(s3) }
+                if !game.locks.isEmpty { lockSection(game) }
+                if !game.cheats.isEmpty { cheatSection(game) }
+            } else {
+                Section { Text("当前游戏暂不支持修改器。").foregroundColor(.secondary) }
+            }
+        case "live":
+            if ["dohnadohna", "evenicle", "eveniclerance", "eveniclegaiden"].contains(game?.id ?? "") { liveSection }
+        default:
+            EmptyView()
         }
     }
 
@@ -1063,6 +1116,29 @@ struct ModifierView: View {
                 .navigationTitle(hubText("战斗指令"))
 
             }.disabled(live["inGame"] as? Bool != true)
+            editorLink("资源修改", fields: ModifierGamePanel.dohnaResources)
+            NavigationLink(localized(ModifierGamePanel.dohnaPlayers.title)) {
+                characterPanel(ModifierGamePanel.dohnaPlayers)
+            }.disabled(live["inGame"] as? Bool != true)
+            NavigationLink(localized(ModifierGamePanel.dohnaWorkers.title)) {
+                characterPanel(ModifierGamePanel.dohnaWorkers)
+            }.disabled(live["inGame"] as? Bool != true)
+            NavigationLink("自选物品") {
+                UnifiedModItemPickerView(live: $live, isCardMode: false) { refreshID += 1 }
+            }.disabled(live["inGame"] as? Bool != true)
+        } header: { Text("实时修改") }
+    }
+
+    private var eveniclePanels: some View {
+        Section {
+            if live["inGame"] as? Bool != true { Text("请先进入游戏").foregroundColor(.secondary) }
+            editorLink("资源修改", fields: ModifierGamePanel.evenicleResources)
+            NavigationLink(localized(ModifierGamePanel.evenicleCharacters.title)) {
+                characterPanel(ModifierGamePanel.evenicleCharacters)
+            }.disabled(live["inGame"] as? Bool != true)
+            NavigationLink("自选物品") {
+                UnifiedModItemPickerView(live: $live, isCardMode: false) { refreshID += 1 }
+            }.disabled(live["inGame"] as? Bool != true)
         } header: { Text("实时修改") }
     }
 
@@ -1478,5 +1554,73 @@ private struct SengokuItemPickerView: View {
             Text(localized("即将执行「%@」。此操作会大幅修改当前游戏进度或批量角色/资源数值，生效后难以还原，建议先手动保存或备份存档。确定继续吗？",
                            batch.label(in: localized.language)))
         }
+    }
+}
+
+private struct ModifierMenuOrderView: View {
+    @Binding var order: [String]
+    @HubLocalizedText private var localized
+
+    private func title(for id: String) -> String {
+        switch id {
+        case "speedAndSkip": return localized("速度与快进")
+        case "quickSave": return localized("即时存档")
+        case "restart": return localized("快速重启游戏")
+        case "audioMixer": return localized("独立混音器")
+        case "actions": return localized("操作")
+        case "display": return localized("显示")
+        case "aiTranslate": return localized("AI 实时翻译")
+        case "modifier": return localized("实时修改")
+        case "live": return localized("实时数值")
+        default: return id
+        }
+    }
+
+    private func move(index: Int, delta: Int) {
+        let target = index + delta
+        guard index >= 0, index < order.count, target >= 0, target < order.count else { return }
+        var next = order
+        next.swapAt(index, target)
+        order = ModifierMenuOrderStore.save(next)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array(order.enumerated()), id: \.element) { idx, item in
+                    HStack {
+                        Text(title(for: item))
+                        Spacer()
+                        Button {
+                            move(index: idx, delta: -1)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(idx == 0)
+                        Button {
+                            move(index: idx, delta: 1)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(idx == order.count - 1)
+                    }
+                }
+            } footer: {
+                Text("自定义局内修改器菜单各分组的显示顺序。")
+            }
+            Section {
+                Button("恢复默认顺序") {
+                    order = ModifierMenuOrderStore.save(ModifierMenuOrderStore.defaultOrder)
+                }
+                .disabled(order == ModifierMenuOrderStore.defaultOrder)
+            }
+        }
+        .modifier(HubListStyle())
+        .navigationTitle(hubText("调整菜单顺序"))
+
     }
 }

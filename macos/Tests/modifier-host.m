@@ -25,7 +25,17 @@ void modifier_api_set_game_lock_mask(const char *game, int value) { mask = value
 void modifier_api_apply_live_action(const char *json) { actions++; }
 void modifier_api_restart_game(void) { actions++; }
 void modifier_api_quit_game(void) { actions++; }
-void modifier_api_set_ui_scale(int font, int scrollbar) {}
+static int fontScale = 100, scrollbarScale = 100, letterSpacing = 100, lineSpacing = 100;
+static bool overflowGuard = true;
+void modifier_api_set_ui_scale(int font, int scrollbar) { fontScale = font; scrollbarScale = scrollbar; }
+int modifier_api_get_font_scale(void) { return fontScale; }
+int modifier_api_get_scrollbar_scale(void) { return scrollbarScale; }
+void modifier_api_set_letter_spacing(int pct) { letterSpacing = pct; }
+int modifier_api_get_letter_spacing(void) { return letterSpacing; }
+void modifier_api_set_line_spacing(int pct) { lineSpacing = pct; }
+int modifier_api_get_line_spacing(void) { return lineSpacing; }
+void modifier_api_set_overflow_guard(bool enabled) { overflowGuard = enabled; }
+bool modifier_api_get_overflow_guard(void) { return overflowGuard; }
 void modifier_api_reload_upscaler(void) { upscalerReloads++; actions++; }
 bool modifier_api_set_upscaler_json(const char *json) {
     if (!json || !*json) {
@@ -67,6 +77,12 @@ char *xsystem35_get_audio_mixer_json(void) { return modifier_api_get_audio_mixer
 static int s35FontScale = 100;
 void xsystem35_set_font_scale(int font_pct) { s35FontScale = font_pct; }
 int xsystem35_get_font_scale(void) { return s35FontScale; }
+void xsystem35_set_letter_spacing(int pct) { modifier_api_set_letter_spacing(pct); }
+int xsystem35_get_letter_spacing(void) { return modifier_api_get_letter_spacing(); }
+void xsystem35_set_line_spacing(int pct) { modifier_api_set_line_spacing(pct); }
+int xsystem35_get_line_spacing(void) { return modifier_api_get_line_spacing(); }
+void xsystem35_set_overflow_guard(bool enabled) { modifier_api_set_overflow_guard(enabled); }
+bool xsystem35_get_overflow_guard(void) { return modifier_api_get_overflow_guard(); }
 void xsystem35_reload_upscaler(void) { upscalerReloads++; actions++; }
 void xsystem35_set_upscaler_config(const struct xsystem35_upscaler_config *cfg) {
     if (cfg && cfg->mode[0]) {

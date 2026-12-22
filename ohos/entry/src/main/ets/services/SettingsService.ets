@@ -2,6 +2,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AppLanguage,
@@ -12,11 +13,13 @@ import {
   clonePerGameSettings,
   ColorPaletteKey,
   createDefaultAudioMixer,
+  createDefaultFontAdjustment,
   createDefaultGamepadLayoutConfig,
   createDefaultGlobalSettings,
   createDefaultPerGameSettings,
   createDefaultUpscaler,
   DEFAULT_CUSTOM_PALETTE_COLOR,
+  FontAdjustmentEntry,
   FontFileEntry,
   GamepadButtonPos,
   GamepadLayoutConfig,
@@ -30,6 +33,7 @@ import {
 import { resolveActivePalette, sanitizeHexColor, ThemePalette } from '../model/Theme';
 import {
   baseName,
+  bytesToHexLower,
   calculateDirSizeAsync,
   calculateDirSizeSync,
   copyFileStreamAsync,
@@ -74,6 +78,19 @@ interface RawGlobalSettings {
   publicStorageDirUri?: string;
   publicStorageDirPath?: string;
   savesMigratedToPublicRoot?: string;
+  webDavEnabled?: boolean;
+  webDavAutoSync?: boolean;
+  webDavUrl?: string;
+  webDavUsername?: string;
+  webDavPassword?: string;
+  webDavRemotePath?: string;
+}
+
+interface RawFontAdjustmentEntry {
+  fontSizePercent?: number;
+  letterSpacingPercent?: number;
+  lineSpacingPercent?: number;
+  overflowGuard?: boolean;
 }
 
 interface RawUpscalerConfig {
@@ -99,6 +116,10 @@ interface RawPerGameSettings {
   fontPath?: string;
   fontName?: string;
   fontScale?: number;
+  letterSpacingPercent?: number;
+  lineSpacingPercent?: number;
+  overflowGuard?: boolean;
+  fontAdjustments?: Record<string, RawFontAdjustmentEntry>;
   scrollbarScale?: number;
   audioMixer?: RawAudioMixerConfig;
   gamepadOverlayEnabled?: boolean;
@@ -266,6 +287,7 @@ export class SettingsService {
   private prefStore: preferences.Preferences | null = null;
   private globalCache: GlobalSettings = createDefaultGlobalSettings();
   private gameCache: Map<string, PerGameSettings> = new Map<string, PerGameSettings>();
+  private fontMd5Cache: Map<string, string> = new Map<string, string>();
 
   public static getInstance(): SettingsService {
     if (SettingsService.instance === null) {
@@ -400,7 +422,15 @@ export class SettingsService {
           : '',
         savesMigratedToPublicRoot: typeof parsed.savesMigratedToPublicRoot === 'string'
           ? parsed.savesMigratedToPublicRoot.trim()
-          : ''
+          : '',
+        webDavEnabled: parsed.webDavEnabled === true,
+        webDavAutoSync: parsed.webDavAutoSync !== undefined ? parsed.webDavAutoSync === true : defaults.webDavAutoSync,
+        webDavUrl: typeof parsed.webDavUrl === 'string' ? parsed.webDavUrl.trim() : '',
+        webDavUsername: typeof parsed.webDavUsername === 'string' ? parsed.webDavUsername.trim() : '',
+        webDavPassword: typeof parsed.webDavPassword === 'string' ? parsed.webDavPassword : '',
+        webDavRemotePath: typeof parsed.webDavRemotePath === 'string' && parsed.webDavRemotePath.trim().length > 0
+          ? parsed.webDavRemotePath.trim()
+          : defaults.webDavRemotePath
       };
     } catch (_err) {
       this.globalCache = createDefaultGlobalSettings();
@@ -442,6 +472,9 @@ export class SettingsService {
     next.publicStorageDirUri = next.publicStorageDirUri.trim();
     next.publicStorageDirPath = next.publicStorageDirPath.trim();
     next.savesMigratedToPublicRoot = next.savesMigratedToPublicRoot.trim();
+    next.webDavUrl = next.webDavUrl.trim();
+    next.webDavUsername = next.webDavUsername.trim();
+    next.webDavRemotePath = next.webDavRemotePath.trim().length > 0 ? next.webDavRemotePath.trim() : '/AliceHub/Saves';
     if (next.aiProviderPreset.trim().length === 0) {
       next.aiProviderPreset = 'deepseek';
     }
@@ -541,6 +574,21 @@ export class SettingsService {
         muteMask: rawMix !== undefined && rawMix.muteMask !== undefined ? rawMix.muteMask : 0
       };
 
+      const loadedAdj: Record<string, FontAdjustmentEntry> = {};
+      if (parsed.fontAdjustments !== undefined) {
+        const adjKeys: string[] = Object.keys(parsed.fontAdjustments);
+        for (let i = 0; i < adjKeys.length; i++) {
+          const fk: string = adjKeys[i];
+          const rv: RawFontAdjustmentEntry = parsed.fontAdjustments[fk];
+          loadedAdj[fk] = {
+            fontSizePercent: clampNumber(rv.fontSizePercent, 75, 160, 100),
+            letterSpacingPercent: clampNumber(rv.letterSpacingPercent, 50, 200, 100),
+            lineSpacingPercent: clampNumber(rv.lineSpacingPercent, 50, 200, 100),
+            overflowGuard: rv.overflowGuard !== undefined ? rv.overflowGuard === true : true
+          };
+        }
+      }
+
       const loaded: PerGameSettings = {
         favorite: parsed.favorite === true,
         lastPlayedMs: parsed.lastPlayedMs !== undefined && parsed.lastPlayedMs > 0 ? parsed.lastPlayedMs : 0,
@@ -549,6 +597,10 @@ export class SettingsService {
         fontPath: parsed.fontPath !== undefined ? parsed.fontPath : '',
         fontName: parsed.fontName !== undefined ? parsed.fontName : '',
         fontScale: clampNumber(parsed.fontScale, 75, 160, 100),
+        letterSpacingPercent: clampNumber(parsed.letterSpacingPercent, 50, 200, 100),
+        lineSpacingPercent: clampNumber(parsed.lineSpacingPercent, 50, 200, 100),
+        overflowGuard: parsed.overflowGuard !== undefined ? parsed.overflowGuard === true : true,
+        fontAdjustments: loadedAdj,
         scrollbarScale: clampNumber(parsed.scrollbarScale, 75, 300, 100),
         audioMixer: audioMixer,
         gamepadOverlayEnabled: parsed.gamepadOverlayEnabled !== undefined ? parsed.gamepadOverlayEnabled : true,
@@ -574,6 +626,18 @@ export class SettingsService {
     copy.virtualGamepadOpacity = clampNumber(copy.virtualGamepadOpacity, 20, 100, 72);
     copy.virtualGamepadScale = clampNumber(copy.virtualGamepadScale, 70, 140, 100);
     copy.fontScale = clampNumber(copy.fontScale, 75, 160, 100);
+    copy.letterSpacingPercent = clampNumber(copy.letterSpacingPercent, 50, 200, 100);
+    copy.lineSpacingPercent = clampNumber(copy.lineSpacingPercent, 50, 200, 100);
+    copy.overflowGuard = copy.overflowGuard !== false;
+    const adjKeys: string[] = Object.keys(copy.fontAdjustments);
+    for (let i = 0; i < adjKeys.length; i++) {
+      const fk: string = adjKeys[i];
+      const e: FontAdjustmentEntry = copy.fontAdjustments[fk];
+      e.fontSizePercent = clampNumber(e.fontSizePercent, 75, 160, 100);
+      e.letterSpacingPercent = clampNumber(e.letterSpacingPercent, 50, 200, 100);
+      e.lineSpacingPercent = clampNumber(e.lineSpacingPercent, 50, 200, 100);
+      e.overflowGuard = e.overflowGuard !== false;
+    }
     copy.scrollbarScale = clampNumber(copy.scrollbarScale, 75, 300, 100);
     copy.gameSpeedPercent = clampNumber(copy.gameSpeedPercent, 50, 500, 100);
     copy.upscaler.strength = clampNumber(copy.upscaler.strength, 0, 200, 80);
@@ -596,6 +660,99 @@ export class SettingsService {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'savePerGameSettings failed: %{public}s', msg);
     }
+  }
+
+  public computeFontId(fontPath: string): string {
+    const trimmed: string = fontPath.trim();
+    if (trimmed.length === 0 || !isFilePath(trimmed)) {
+      return 'default';
+    }
+    try {
+      const st: fs.Stat = fs.statSync(trimmed);
+      const cacheKey: string = trimmed + '|' + st.size.toString() + '|' + st.mtime.toString();
+      const cached: string | undefined = this.fontMd5Cache.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const md: cryptoFramework.Md = cryptoFramework.createMd('MD5');
+      let file: fs.File | null = null;
+      try {
+        file = fs.openSync(trimmed, fs.OpenMode.READ_ONLY);
+        const chunkSize: number = 65536;
+        const buf: ArrayBuffer = new ArrayBuffer(chunkSize);
+        while (true) {
+          const n: number = fs.readSync(file.fd, buf);
+          if (n <= 0) {
+            break;
+          }
+          const view: Uint8Array = n === chunkSize ? new Uint8Array(buf) : new Uint8Array(buf.slice(0, n));
+          md.updateSync({ data: view });
+        }
+        const digest: cryptoFramework.DataBlob = md.digestSync();
+        const hex: string = bytesToHexLower(digest.data);
+        if (hex.length === 32) {
+          this.fontMd5Cache.set(cacheKey, hex);
+          return hex;
+        }
+      } finally {
+        if (file !== null) {
+          try {
+            fs.closeSync(file.fd);
+          } catch (_e) {
+            // Ignore
+          }
+        }
+      }
+    } catch (_err) {
+      // Fallback below
+    }
+    return 'default';
+  }
+
+  public getEffectiveFontAdjustments(gameKey: string, fontPathOverride?: string): FontAdjustmentEntry {
+    const s: PerGameSettings = this.getPerGameSettings(gameKey);
+    const activePath: string = fontPathOverride !== undefined ? fontPathOverride : s.fontPath;
+    const fontId: string = this.computeFontId(activePath);
+    const entry: FontAdjustmentEntry | undefined = s.fontAdjustments[fontId];
+    if (entry !== undefined) {
+      return {
+        fontSizePercent: clampNumber(entry.fontSizePercent, 75, 160, 100),
+        letterSpacingPercent: clampNumber(entry.letterSpacingPercent, 50, 200, 100),
+        lineSpacingPercent: clampNumber(entry.lineSpacingPercent, 50, 200, 100),
+        overflowGuard: entry.overflowGuard !== false
+      };
+    }
+    if (fontId === 'default') {
+      return {
+        fontSizePercent: clampNumber(s.fontScale, 75, 160, 100),
+        letterSpacingPercent: clampNumber(s.letterSpacingPercent, 50, 200, 100),
+        lineSpacingPercent: clampNumber(s.lineSpacingPercent, 50, 200, 100),
+        overflowGuard: s.overflowGuard !== false
+      };
+    }
+    return createDefaultFontAdjustment();
+  }
+
+  public updateFontAdjustments(
+    gameKey: string,
+    fontPath: string,
+    adj: FontAdjustmentEntry
+  ): PerGameSettings {
+    const next: PerGameSettings = this.getPerGameSettings(gameKey);
+    const fontId: string = this.computeFontId(fontPath);
+    const clamped: FontAdjustmentEntry = {
+      fontSizePercent: clampNumber(adj.fontSizePercent, 75, 160, 100),
+      letterSpacingPercent: clampNumber(adj.letterSpacingPercent, 50, 200, 100),
+      lineSpacingPercent: clampNumber(adj.lineSpacingPercent, 50, 200, 100),
+      overflowGuard: adj.overflowGuard !== false
+    };
+    next.fontAdjustments[fontId] = clamped;
+    next.fontScale = clamped.fontSizePercent;
+    next.letterSpacingPercent = clamped.letterSpacingPercent;
+    next.lineSpacingPercent = clamped.lineSpacingPercent;
+    next.overflowGuard = clamped.overflowGuard;
+    this.savePerGameSettings(gameKey, next);
+    return next;
   }
 
   public toggleFavorite(gameKey: string): boolean {

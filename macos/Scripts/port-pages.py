@@ -5,7 +5,7 @@ import re
 import runpy
 adapt_queue = runpy.run_path(str(Path(__file__).with_name("queue-pages.py")))["adapt_queue"]
 root=Path(__file__).resolve().parents[2]; dst=root/'macos/Shared';dst.mkdir(exist_ok=True)
-names='LauncherView GameDetailView HubSettingsView HubTheme GameArtwork GameExecutableIcon LibraryEntries OnlineGameCatalog OnlineGameDetailView OnlineGameInstaller BackgroundActivity ModCatalog ModInstaller ModManagerModel ModManagerView ModOverlay ModReleaseDetail ModArchiveExtractor UncensoredPatch UncensoredPatchView SaveManager SaveManagerView SaveSync SaveZip AllCgSaveCatalog GlobalSaveEditor GlobalSaveEditorView SaveEditorView ModifierBridge ModifierView ModifierEditor ModifierGamePanels GamepadEditor GameDisplayScaleView HubToolsView TouchControlsGuideView UpdateCheck'.split()
+names='LauncherView GameDetailView HubSettingsView AiTranslateSettingsView HubTheme GameArtwork GameExecutableIcon LibraryEntries OnlineGameCatalog OnlineGameDetailView OnlineGameInstaller BackgroundActivity ModCatalog ModInstaller ModManagerModel ModManagerView ModOverlay ModReleaseDetail ModArchiveExtractor UncensoredPatch UncensoredPatchView SaveManager SaveManagerView SaveSync SaveZip AllCgSaveCatalog GlobalSaveEditor GlobalSaveEditorView SaveEditorView ModifierBridge ModifierView ModifierEditor ModifierGamePanels GamepadEditor GameDisplayScaleView HubToolsView TouchControlsGuideView UpdateCheck'.split()
 def must_replace(s, old, new, count=-1, label=''):
  if old not in s:
   raise AssertionError(f'Expected pattern not found in {label}: {old!r}')

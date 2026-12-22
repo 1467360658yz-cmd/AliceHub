@@ -177,11 +177,12 @@ import Combine
                 if self.window != nil { self.close() }
                 MacModifierClient.current = client
                 let gameID = model.games.first { $0.id == entry.id }?.game.id ?? entry.id
-                ModifierBridge.beginSession(gameID: gameID, engine: client.engine)
+                let fontID = CustomFontStore(documents: model.root).activeFontID(for: gameID)
+                ModifierBridge.beginSession(gameID: gameID, engine: client.engine, fontID: fontID)
                 if client.engine == "system4" {
-                    ModifierBridge.prepareForLaunch(gameID: gameID)
+                    ModifierBridge.prepareForLaunch(gameID: gameID, fontID: fontID)
                 } else if client.engine == "system35" {
-                    ModifierBridge.setDisplayScaleGame(gameID, engine: .system35)
+                    ModifierBridge.setDisplayScaleGame(gameID, engine: .system35, fontID: fontID)
                 } else {
                     ModifierBridge.clearDisplayScaleGame()
                 }

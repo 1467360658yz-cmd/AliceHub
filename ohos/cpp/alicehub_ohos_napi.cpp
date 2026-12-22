@@ -225,11 +225,17 @@ struct EngineSession {
     save_screenshot_json_fn save_screenshot_json = nullptr;
     save_screenshot_bool_fn save_screenshot_bool = nullptr;
 
-    /* Font scale */
+    /* Font scale & typography adjustments */
     set_ui_scale_fn xsys4_set_ui_scale = nullptr;
     get_int_fn get_font_scale = nullptr;
     get_int_fn xsys4_get_scrollbar_scale = nullptr;
     set_int_fn xsys35_set_font_scale = nullptr;
+    set_int_fn set_letter_spacing = nullptr;
+    get_int_fn get_letter_spacing = nullptr;
+    set_int_fn set_line_spacing = nullptr;
+    get_int_fn get_line_spacing = nullptr;
+    set_bool_fn set_overflow_guard = nullptr;
+    get_bool_fn get_overflow_guard = nullptr;
 
     /* Upscaler */
     set_str_bool_fn xsys4_set_upscaler_json = nullptr;
@@ -300,6 +306,12 @@ struct CachedRuntimeOptions {
     int font_scale = 100;
     bool scrollbar_scale_set = false;
     int scrollbar_scale = 100;
+    bool letter_spacing_set = false;
+    int letter_spacing = 100;
+    bool line_spacing_set = false;
+    int line_spacing = 100;
+    bool overflow_guard_set = false;
+    bool overflow_guard = true;
 
     bool upscaler_set = false;
     std::string upscaler_mode = "default";
@@ -949,6 +961,12 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.xsys4_set_ui_scale      = resolve_sym<set_ui_scale_fn>(handle, "modifier_api_set_ui_scale");
         eng.get_font_scale          = resolve_sym<get_int_fn>(handle, "modifier_api_get_font_scale");
         eng.xsys4_get_scrollbar_scale = resolve_sym<get_int_fn>(handle, "modifier_api_get_scrollbar_scale");
+        eng.set_letter_spacing      = resolve_sym<set_int_fn>(handle, "modifier_api_set_letter_spacing");
+        eng.get_letter_spacing      = resolve_sym<get_int_fn>(handle, "modifier_api_get_letter_spacing");
+        eng.set_line_spacing        = resolve_sym<set_int_fn>(handle, "modifier_api_set_line_spacing");
+        eng.get_line_spacing        = resolve_sym<get_int_fn>(handle, "modifier_api_get_line_spacing");
+        eng.set_overflow_guard      = resolve_sym<set_bool_fn>(handle, "modifier_api_set_overflow_guard");
+        eng.get_overflow_guard      = resolve_sym<get_bool_fn>(handle, "modifier_api_get_overflow_guard");
         eng.xsys4_set_upscaler_json = resolve_sym<set_str_bool_fn>(handle, "modifier_api_set_upscaler_json");
         eng.reload_upscaler         = resolve_sym<void_fn>(handle, "modifier_api_reload_upscaler");
         eng.quicksave_save          = resolve_sym<quicksave_slot_fn>(handle, "modifier_api_quicksave_save");
@@ -982,6 +1000,12 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.save_screenshot_bool    = resolve_sym<save_screenshot_bool_fn>(handle, "xsystem35_save_screenshot");
         eng.xsys35_set_font_scale   = resolve_sym<set_int_fn>(handle, "xsystem35_set_font_scale");
         eng.get_font_scale          = resolve_sym<get_int_fn>(handle, "xsystem35_get_font_scale");
+        eng.set_letter_spacing      = resolve_sym<set_int_fn>(handle, "xsystem35_set_letter_spacing");
+        eng.get_letter_spacing      = resolve_sym<get_int_fn>(handle, "xsystem35_get_letter_spacing");
+        eng.set_line_spacing        = resolve_sym<set_int_fn>(handle, "xsystem35_set_line_spacing");
+        eng.get_line_spacing        = resolve_sym<get_int_fn>(handle, "xsystem35_get_line_spacing");
+        eng.set_overflow_guard      = resolve_sym<set_bool_fn>(handle, "xsystem35_set_overflow_guard");
+        eng.get_overflow_guard      = resolve_sym<get_bool_fn>(handle, "xsystem35_get_overflow_guard");
         eng.reload_upscaler         = resolve_sym<void_fn>(handle, "xsystem35_reload_upscaler");
         eng.xsys35_set_upscaler_config = resolve_sym<xsys35_set_upscaler_fn>(handle, "xsystem35_set_upscaler_config");
         eng.modifier_current_game   = resolve_sym<get_str_fn>(handle, "xsystem35_modifier_current_game");
@@ -994,6 +1018,9 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.set_virtual_dpad        = resolve_sym<set_vdpad_fn>(handle, "xsystem35_set_virtual_dpad");
         eng.set_virtual_button      = resolve_sym<set_vbtn_fn>(handle, "xsystem35_set_virtual_button");
         eng.clear_virtual_inputs    = resolve_sym<void_fn>(handle, "xsystem35_clear_virtual_inputs");
+        eng.set_ai_callback         = resolve_sym<set_ai_cb_fn>(handle, "xsystem35_set_ai_callback");
+        eng.submit_ai_translation   = resolve_sym<submit_ai_fn>(handle, "xsystem35_submit_ai_translation");
+        eng.set_ai_enabled          = resolve_sym<set_ai_enabled_fn>(handle, "xsystem35_set_ai_enabled");
     } else if (kind == EngineKind::System3) {
         eng.get_last_error          = resolve_sym<get_str_fn>(handle, "alicehub_s3_get_last_error");
         eng.notify_background       = resolve_sym<notify_bg_fn>(handle, "alicehub_s3_notify_background");
@@ -1005,6 +1032,9 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.modifier_set_game_locks = resolve_sym<set_game_lock_fn>(handle, "alicehub_s3_set_game_locks");
         eng.modifier_get_game_locks = resolve_sym<get_game_lock_fn>(handle, "alicehub_s3_get_game_locks");
         eng.modifier_apply_action   = resolve_sym<set_str_void_fn>(handle, "alicehub_s3_apply_action");
+        eng.set_ai_callback         = resolve_sym<set_ai_cb_fn>(handle, "alicehub_s3_set_ai_callback");
+        eng.submit_ai_translation   = resolve_sym<submit_ai_fn>(handle, "alicehub_s3_submit_ai_translation");
+        eng.set_ai_enabled          = resolve_sym<set_ai_enabled_fn>(handle, "alicehub_s3_set_ai_enabled");
     }
 }
 
@@ -1073,6 +1103,12 @@ void apply_cached_options_to_engine(const EngineSession &eng, const CachedRuntim
             eng.xsys35_set_font_scale(opt.font_scale);
         }
     }
+    if (opt.letter_spacing_set && eng.set_letter_spacing)
+        eng.set_letter_spacing(opt.letter_spacing);
+    if (opt.line_spacing_set && eng.set_line_spacing)
+        eng.set_line_spacing(opt.line_spacing);
+    if (opt.overflow_guard_set && eng.set_overflow_guard)
+        eng.set_overflow_guard(opt.overflow_guard);
     if (opt.upscaler_set) {
         apply_upscaler_to_engine(eng, opt.upscaler_mode, opt.upscaler_strength,
                                  opt.upscaler_vibrance, opt.upscaler_gamma, false);
@@ -1197,6 +1233,22 @@ void *game_thread_main(void *arg)
             set_env_tracked("ALICEHUB_UPSCALER_STRENGTH", std::to_string(pre_upscaler.upscaler_strength));
             set_env_tracked("ALICEHUB_UPSCALER_VIBRANCE", std::to_string(pre_upscaler.upscaler_vibrance));
             set_env_tracked("ALICEHUB_UPSCALER_GAMMA", std::to_string(pre_upscaler.upscaler_gamma));
+        }
+        if (pre_upscaler.font_scale_set) {
+            set_env_tracked("XSYS4_FONT_SCALE", std::to_string(pre_upscaler.font_scale));
+            set_env_tracked("XSYS35_FONT_SCALE", std::to_string(pre_upscaler.font_scale));
+        }
+        if (pre_upscaler.letter_spacing_set) {
+            set_env_tracked("XSYS4_LETTER_SPACING", std::to_string(pre_upscaler.letter_spacing));
+            set_env_tracked("XSYS35_LETTER_SPACING", std::to_string(pre_upscaler.letter_spacing));
+        }
+        if (pre_upscaler.line_spacing_set) {
+            set_env_tracked("XSYS4_LINE_SPACING", std::to_string(pre_upscaler.line_spacing));
+            set_env_tracked("XSYS35_LINE_SPACING", std::to_string(pre_upscaler.line_spacing));
+        }
+        if (pre_upscaler.overflow_guard_set) {
+            set_env_tracked("XSYS4_OVERFLOW_GUARD", pre_upscaler.overflow_guard ? "1" : "0");
+            set_env_tracked("XSYS35_OVERFLOW_GUARD", pre_upscaler.overflow_guard ? "1" : "0");
         }
     }
 
@@ -3208,6 +3260,196 @@ napi_value NapiProbeNativeDirAccess(napi_env env, napi_callback_info info)
     return make_bool(env, written == static_cast<ssize_t>(sizeof(kMarker) - 1) && read_ok);
 }
 
+napi_value NapiSetFontAdjustments(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = { nullptr, nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    int32_t letter_sp = 100;
+    int32_t line_sp = 100;
+    bool overflow_guard = true;
+    if (argc >= 1 && argv[0])
+        napi_get_value_int32(env, argv[0], &letter_sp);
+    if (argc >= 2 && argv[1])
+        napi_get_value_int32(env, argv[1], &line_sp);
+    if (argc >= 3 && argv[2])
+        napi_get_value_bool(env, argv[2], &overflow_guard);
+
+    if (letter_sp < 50) letter_sp = 50;
+    if (letter_sp > 200) letter_sp = 200;
+    if (line_sp < 50) line_sp = 50;
+    if (line_sp > 200) line_sp = 200;
+
+    std::shared_ptr<EngineSession> session;
+    {
+        std::lock_guard<std::mutex> lock(g_engine_mutex);
+        g_cached.letter_spacing_set = true;
+        g_cached.letter_spacing = letter_sp;
+        g_cached.line_spacing_set = true;
+        g_cached.line_spacing = line_sp;
+        g_cached.overflow_guard_set = true;
+        g_cached.overflow_guard = overflow_guard;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
+    }
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            if (session->set_letter_spacing)
+                session->set_letter_spacing(letter_sp);
+            if (session->set_line_spacing)
+                session->set_line_spacing(line_sp);
+            if (session->set_overflow_guard)
+                session->set_overflow_guard(overflow_guard);
+        }
+    }
+    return make_undefined(env);
+}
+
+napi_value NapiGetFontAdjustmentsJson(napi_env env, napi_callback_info /*info*/)
+{
+    int letter_sp = 100;
+    int line_sp = 100;
+    bool overflow_guard = true;
+    std::shared_ptr<EngineSession> session;
+    {
+        std::lock_guard<std::mutex> lock(g_engine_mutex);
+        if (g_cached.letter_spacing_set) letter_sp = g_cached.letter_spacing;
+        if (g_cached.line_spacing_set) line_sp = g_cached.line_spacing;
+        if (g_cached.overflow_guard_set) overflow_guard = g_cached.overflow_guard;
+        if (g_engine_session && g_engine_session->active.load(std::memory_order_acquire))
+            session = g_engine_session;
+    }
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire)) {
+            if (session->get_letter_spacing)
+                letter_sp = session->get_letter_spacing();
+            if (session->get_line_spacing)
+                line_sp = session->get_line_spacing();
+            if (session->get_overflow_guard)
+                overflow_guard = session->get_overflow_guard();
+        }
+    }
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"letterSpacing\":%d,\"lineSpacing\":%d,\"overflowGuard\":%s}",
+             letter_sp, line_sp, overflow_guard ? "true" : "false");
+    return make_string(env, buf);
+}
+
+using read_local_save_fn = char *(*)(const char *);
+using write_local_save_fn = bool (*)(const char *, const char *);
+using read_global_save_fn = char *(*)(const char *, const char *);
+using write_global_save_fn = bool (*)(const char *, const char *, const char *);
+using export_pc_save_fn = bool (*)(const char *, const char *);
+
+void *get_xsystem4_save_handle()
+{
+    return open_or_get_engine_library(EngineKind::XSystem4, "libxsystem4.so", nullptr);
+}
+
+napi_value NapiReadLocalSaveSummary(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string path;
+    if (argc < 1 || !get_napi_string(env, argv[0], &path) || path.empty())
+        return make_string(env, "");
+    void *h = get_xsystem4_save_handle();
+    if (!h)
+        return make_string(env, "");
+    auto fn = resolve_sym<read_local_save_fn>(h, "modifier_api_read_local_save_summary");
+    if (!fn)
+        return make_string(env, "");
+    char *raw = fn(path.c_str());
+    if (!raw)
+        return make_string(env, "");
+    napi_value res = make_string(env, raw);
+    std::free(raw);
+    return res;
+}
+
+napi_value NapiWriteLocalSaveMod(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string path, mod_json;
+    if (argc < 2 || !get_napi_string(env, argv[0], &path) || !get_napi_string(env, argv[1], &mod_json) || path.empty())
+        return make_bool(env, false);
+    void *h = get_xsystem4_save_handle();
+    if (!h)
+        return make_bool(env, false);
+    auto fn = resolve_sym<write_local_save_fn>(h, "modifier_api_write_local_save_mod");
+    if (!fn)
+        return make_bool(env, false);
+    return make_bool(env, fn(path.c_str(), mod_json.c_str()));
+}
+
+napi_value NapiReadGlobalSaveSummary(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string global_path, col_path;
+    if (argc < 1 || !get_napi_string(env, argv[0], &global_path) || global_path.empty())
+        return make_string(env, "");
+    if (argc >= 2 && argv[1])
+        get_napi_string(env, argv[1], &col_path);
+    void *h = get_xsystem4_save_handle();
+    if (!h)
+        return make_string(env, "");
+    auto fn = resolve_sym<read_global_save_fn>(h, "modifier_api_read_global_save_summary");
+    if (!fn)
+        return make_string(env, "");
+    char *raw = fn(global_path.c_str(), col_path.empty() ? nullptr : col_path.c_str());
+    if (!raw)
+        return make_string(env, "");
+    napi_value res = make_string(env, raw);
+    std::free(raw);
+    return res;
+}
+
+napi_value NapiWriteGlobalSaveMod(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = { nullptr, nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string global_path, col_path, mod_json;
+    if (argc < 3 || !get_napi_string(env, argv[0], &global_path) || !get_napi_string(env, argv[2], &mod_json) || global_path.empty())
+        return make_bool(env, false);
+    if (argv[1])
+        get_napi_string(env, argv[1], &col_path);
+    void *h = get_xsystem4_save_handle();
+    if (!h)
+        return make_bool(env, false);
+    auto fn = resolve_sym<write_global_save_fn>(h, "modifier_api_write_global_save_mod");
+    if (!fn)
+        return make_bool(env, false);
+    return make_bool(env, fn(global_path.c_str(), col_path.empty() ? nullptr : col_path.c_str(), mod_json.c_str()));
+}
+
+napi_value NapiExportPcSaveFile(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    std::string src_path, dst_path;
+    if (argc < 2 || !get_napi_string(env, argv[0], &src_path) || !get_napi_string(env, argv[1], &dst_path) ||
+        src_path.empty() || dst_path.empty())
+        return make_bool(env, false);
+    void *h = get_xsystem4_save_handle();
+    if (!h)
+        return make_bool(env, false);
+    auto fn = resolve_sym<export_pc_save_fn>(h, "modifier_api_export_pc_save_file");
+    if (!fn)
+        return make_bool(env, false);
+    return make_bool(env, fn(src_path.c_str(), dst_path.c_str()));
+}
+
 /* ------------------------------------------------------------------------- */
 /* Module Init                                                               */
 /* ------------------------------------------------------------------------- */
@@ -3237,6 +3479,8 @@ napi_value Init(napi_env env, napi_value exports)
         { "saveScreenshotAsync",     nullptr, NapiSaveScreenshotAsync,     nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setFontScale",            nullptr, NapiSetFontScale,            nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getFontScale",            nullptr, NapiGetFontScale,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setFontAdjustments",      nullptr, NapiSetFontAdjustments,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "getFontAdjustmentsJson",  nullptr, NapiGetFontAdjustmentsJson,  nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setUpscaler",             nullptr, NapiSetUpscaler,             nullptr, nullptr, nullptr, napi_default, nullptr },
         { "quickSaveSlot",           nullptr, NapiQuickSaveSlot,           nullptr, nullptr, nullptr, napi_default, nullptr },
         { "quickSaveSlotAsync",      nullptr, NapiQuickSaveSlotAsync,      nullptr, nullptr, nullptr, napi_default, nullptr },
@@ -3258,6 +3502,11 @@ napi_value Init(napi_env env, napi_value exports)
         { "setAiTranslateCallback",  nullptr, NapiSetAiTranslateCallback,  nullptr, nullptr, nullptr, napi_default, nullptr },
         { "submitAiTranslation",     nullptr, NapiSubmitAiTranslation,     nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setAiTranslateEnabled",   nullptr, NapiSetAiTranslateEnabled,   nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "readLocalSaveSummary",    nullptr, NapiReadLocalSaveSummary,    nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "writeLocalSaveMod",       nullptr, NapiWriteLocalSaveMod,       nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "readGlobalSaveSummary",   nullptr, NapiReadGlobalSaveSummary,   nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "writeGlobalSaveMod",      nullptr, NapiWriteGlobalSaveMod,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "exportPcSaveFile",        nullptr, NapiExportPcSaveFile,        nullptr, nullptr, nullptr, napi_default, nullptr },
     };
 
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

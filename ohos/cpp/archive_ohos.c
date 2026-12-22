@@ -1039,6 +1039,281 @@ static int skip_entry(
     }
 }
 
+#define OHOS_ISO_SECTOR_SIZE 2048u
+
+struct ohos_raw_disc_ctx {
+    int fd;
+    uint32_t stride;
+    uint32_t offset;
+    bool joliet;
+    const char *dest_dir;
+    ohos_archive_progress_cb progress_cb;
+    void *userdata;
+    const volatile int *cancel_flag;
+    int files_done;
+    int64_t bytes_done;
+};
+
+static uint32_t iso_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool raw_disc_read_sector(const struct ohos_raw_disc_ctx *ctx, uint64_t lba, uint8_t out[OHOS_ISO_SECTOR_SIZE])
+{
+    off_t pos = (off_t)(lba * (uint64_t)ctx->stride + (uint64_t)ctx->offset);
+    size_t got = 0;
+    while (got < OHOS_ISO_SECTOR_SIZE) {
+        ssize_t n = pread(ctx->fd, out + got, OHOS_ISO_SECTOR_SIZE - got, pos + (off_t)got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0)
+            return false;
+        got += (size_t)n;
+    }
+    return true;
+}
+
+static bool raw_disc_decode_name(const uint8_t *raw, size_t len, bool joliet, char *out, size_t cap)
+{
+    size_t pos = 0;
+    if (joliet && len >= 2) {
+        for (size_t i = 0; i + 1 < len; i += 2) {
+            uint32_t cp = ((uint32_t)raw[i] << 8) | (uint32_t)raw[i + 1];
+            if (cp == 0) break;
+            if (cp < 0x80) {
+                if (pos + 1 >= cap) break;
+                out[pos++] = (char)cp;
+            } else if (cp < 0x800) {
+                if (pos + 2 >= cap) break;
+                out[pos++] = (char)(0xC0 | (cp >> 6));
+                out[pos++] = (char)(0x80 | (cp & 0x3F));
+            } else {
+                if (pos + 3 >= cap) break;
+                out[pos++] = (char)(0xE0 | (cp >> 12));
+                out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                out[pos++] = (char)(0x80 | (cp & 0x3F));
+            }
+        }
+        out[pos] = '\0';
+    } else {
+        char tmp[512];
+        size_t copy_len = len < sizeof(tmp) - 1 ? len : sizeof(tmp) - 1;
+        memcpy(tmp, raw, copy_len);
+        tmp[copy_len] = '\0';
+        char *decoded = decode_entry_name_utf8(NULL, tmp);
+        if (!decoded)
+            return false;
+        snprintf(out, cap, "%s", decoded);
+        free(decoded);
+    }
+    char *semi = strchr(out, ';');
+    if (semi) *semi = '\0';
+    size_t slen = strlen(out);
+    while (slen > 0 && out[slen - 1] == '.') {
+        out[--slen] = '\0';
+    }
+    return out[0] != '\0';
+}
+
+static int raw_disc_extract_dir(struct ohos_raw_disc_ctx *ctx, uint32_t extent_lba, uint32_t data_len,
+                                const char *prefix, int depth)
+{
+    if (depth > 32 || data_len == 0 || data_len > 32u * 1024u * 1024u)
+        return -1;
+    uint8_t sector[OHOS_ISO_SECTOR_SIZE];
+    uint32_t pos = 0;
+    while (pos < data_len) {
+        if (is_cancelled(ctx->cancel_flag))
+            return -2;
+        uint32_t sec_idx = pos / OHOS_ISO_SECTOR_SIZE;
+        uint32_t sec_off = pos % OHOS_ISO_SECTOR_SIZE;
+        if (!raw_disc_read_sector(ctx, (uint64_t)extent_lba + sec_idx, sector))
+            return -1;
+        while (sec_off < OHOS_ISO_SECTOR_SIZE && pos < data_len) {
+            uint8_t rec_len = sector[sec_off];
+            if (rec_len == 0) {
+                pos = (sec_idx + 1) * OHOS_ISO_SECTOR_SIZE;
+                break;
+            }
+            if (rec_len < 34 || sec_off + rec_len > OHOS_ISO_SECTOR_SIZE)
+                return -1;
+            const uint8_t *rec = sector + sec_off;
+            uint32_t child_lba = iso_le32(rec + 2);
+            uint32_t child_len = iso_le32(rec + 10);
+            uint8_t flags = rec[25];
+            uint8_t name_len = rec[32];
+            if (33u + name_len <= rec_len &&
+                !(name_len == 1 && (rec[33] == 0x00 || rec[33] == 0x01))) {
+                char leaf[512];
+                if (raw_disc_decode_name(rec + 33, name_len, ctx->joliet, leaf, sizeof(leaf))) {
+                    char combined[2048];
+                    if (prefix && prefix[0])
+                        snprintf(combined, sizeof(combined), "%s/%s", prefix, leaf);
+                    else
+                        snprintf(combined, sizeof(combined), "%s", leaf);
+                    char *rel = sanitize_relative_path(combined);
+                    if (rel && rel[0]) {
+                        char *full = join_dest_path(ctx->dest_dir, rel);
+                        if (!full) {
+                            free(rel);
+                            return -1;
+                        }
+                        if ((flags & 0x02) != 0) {
+                            if (mkdir_p(full) < 0) {
+                                free(full);
+                                free(rel);
+                                return -1;
+                            }
+                            int sub = raw_disc_extract_dir(ctx, child_lba, child_len, rel, depth + 1);
+                            free(full);
+                            free(rel);
+                            if (sub < 0)
+                                return sub;
+                        } else {
+                            if (ensure_parent_dirs(full) < 0) {
+                                free(full);
+                                free(rel);
+                                return -1;
+                            }
+                            int out_fd = open(full, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+                            if (out_fd < 0) {
+                                free(full);
+                                free(rel);
+                                return -1;
+                            }
+                            uint32_t rem = child_len;
+                            uint64_t cur_lba = child_lba;
+                            uint8_t fbuf[OHOS_ISO_SECTOR_SIZE];
+                            bool write_ok = true;
+                            while (rem > 0) {
+                                if (is_cancelled(ctx->cancel_flag)) {
+                                    close(out_fd);
+                                    unlink(full);
+                                    free(full);
+                                    free(rel);
+                                    return -2;
+                                }
+                                if (!raw_disc_read_sector(ctx, cur_lba++, fbuf)) {
+                                    write_ok = false;
+                                    break;
+                                }
+                                uint32_t chunk = rem > OHOS_ISO_SECTOR_SIZE ? OHOS_ISO_SECTOR_SIZE : rem;
+                                if (write_all(out_fd, fbuf, chunk) < 0) {
+                                    write_ok = false;
+                                    break;
+                                }
+                                rem -= chunk;
+                                ctx->bytes_done += (int64_t)chunk;
+                            }
+                            close(out_fd);
+                            if (!write_ok) {
+                                unlink(full);
+                                free(full);
+                                free(rel);
+                                return -1;
+                            }
+                            ctx->files_done++;
+                            if (ctx->progress_cb && !ctx->progress_cb(ctx->files_done, ctx->bytes_done, rel, ctx->userdata)) {
+                                free(full);
+                                free(rel);
+                                return -2;
+                            }
+                            free(full);
+                            free(rel);
+                        }
+                    } else {
+                        free(rel);
+                    }
+                }
+            }
+            sec_off += rec_len;
+            pos += rec_len;
+        }
+    }
+    return 0;
+}
+
+static int try_extract_raw_disc_image_fd(
+    int in_fd,
+    const char *dest_dir,
+    ohos_archive_progress_cb progress_cb,
+    void *userdata,
+    const volatile int *cancel_flag)
+{
+    static const uint32_t kFormats[][2] = {
+        { 2048u, 0u },
+        { 2352u, 16u },
+        { 2352u, 24u },
+        { 2448u, 16u },
+        { 2448u, 24u }
+    };
+    struct ohos_raw_disc_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.fd = in_fd;
+    ctx.dest_dir = dest_dir;
+    ctx.progress_cb = progress_cb;
+    ctx.userdata = userdata;
+    ctx.cancel_flag = cancel_flag;
+
+    uint8_t sec[OHOS_ISO_SECTOR_SIZE];
+    bool found = false;
+    uint32_t root_lba = 0;
+    uint32_t root_len = 0;
+    for (size_t fi = 0; fi < sizeof(kFormats) / sizeof(kFormats[0]); fi++) {
+        ctx.stride = kFormats[fi][0];
+        ctx.offset = kFormats[fi][1];
+        bool has_pvd = false;
+        uint32_t pvd_lba = 0, pvd_len = 0;
+        bool has_joliet = false;
+        uint32_t joliet_lba = 0, joliet_len = 0;
+        for (uint64_t lba = 16; lba < 48; lba++) {
+            if (!raw_disc_read_sector(&ctx, lba, sec))
+                break;
+            if (memcmp(sec + 1, "CD001", 5) != 0)
+                break;
+            if (sec[0] == 255)
+                break;
+            if (sec[0] == 1 && !has_pvd) {
+                has_pvd = true;
+                pvd_lba = iso_le32(sec + 156 + 2);
+                pvd_len = iso_le32(sec + 156 + 10);
+            } else if (sec[0] == 2 && !has_joliet) {
+                if (sec[88] == '%' && sec[89] == '/' &&
+                    (sec[90] == '@' || sec[90] == 'C' || sec[90] == 'E')) {
+                    has_joliet = true;
+                    joliet_lba = iso_le32(sec + 156 + 2);
+                    joliet_len = iso_le32(sec + 156 + 10);
+                }
+            }
+        }
+        if (has_joliet) {
+            ctx.joliet = true;
+            root_lba = joliet_lba;
+            root_len = joliet_len;
+            found = true;
+            break;
+        }
+        if (has_pvd) {
+            ctx.joliet = false;
+            root_lba = pvd_lba;
+            root_len = pvd_len;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return -1;
+    int rc = raw_disc_extract_dir(&ctx, root_lba, root_len, "", 0);
+    if (rc == -2)
+        return -2;
+    if (rc < 0)
+        return -1;
+    return ctx.files_done;
+}
+
 static int extract_archive_from_owned_fd(
     int in_fd,
     const char *dest_dir,
@@ -1361,6 +1636,17 @@ system_error:
     goto done;
 
 archive_error:
+    if (files_done == 0 && !is_cancelled(cancel_flag)) {
+        int raw_res = try_extract_raw_disc_image_fd(in_fd, dest_dir, progress_cb, userdata, cancel_flag);
+        if (raw_res >= 0) {
+            result_count = raw_res;
+            goto done;
+        }
+        if (raw_res == -2) {
+            failure = "Extraction cancelled";
+            goto done;
+        }
+    }
     failure = archive_error_string(a);
     if (!failure || !failure[0])
         failure = "Archive is corrupted or unsupported";

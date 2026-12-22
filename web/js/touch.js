@@ -423,3 +423,161 @@ export function attachDpadController({
 
   return { releaseAll, invalidateRect, dispose };
 }
+
+/* ==========================================================================
+   Free Virtual Touch Gamepad Layout Editor (Per-Game, Buttons + Analog Sticks)
+   ========================================================================== */
+
+export const VPAD_LAYOUT_STORAGE_PREFIX = 'alicehub.web.vpad_layout.v1.';
+
+export const VPAD_PRESET_CONTROLS = Object.freeze([
+  { id: 'dpad', kind: 'dpad', label: 'D-Pad', x: 0.14, y: 0.72, scale: 1.0 },
+  { id: 'lstick', kind: 'stick', label: 'L-Stick', x: 0.16, y: 0.42, scale: 1.0, keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] },
+  { id: 'rstick', kind: 'stick', label: 'R-Stick', x: 0.84, y: 0.42, scale: 1.0, keys: ['KeyW', 'KeyS', 'KeyA', 'KeyD'] },
+  { id: 'confirm', kind: 'button', label: 'A / 确认', x: 0.88, y: 0.74, scale: 1.0, code: 'Enter', key: 'Enter', keyCode: 13 },
+  { id: 'cancel', kind: 'button', label: 'B / 取消', x: 0.76, y: 0.78, scale: 1.0, code: 'Escape', key: 'Escape', keyCode: 27, rightClick: true },
+  { id: 'skip', kind: 'toggle_skip', label: 'Ctrl 快进', x: 0.76, y: 0.58, scale: 1.0, code: 'ControlLeft', key: 'Control', keyCode: 17 },
+  { id: 'space', kind: 'button', label: 'Space', x: 0.64, y: 0.78, scale: 1.0, code: 'Space', key: ' ', keyCode: 32 },
+  { id: 'shift', kind: 'button', label: 'Shift', x: 0.64, y: 0.62, scale: 1.0, code: 'ShiftLeft', key: 'Shift', keyCode: 16 },
+  { id: 'pageup', kind: 'button', label: 'PgUp', x: 0.34, y: 0.82, scale: 0.9, code: 'PageUp', key: 'PageUp', keyCode: 33 },
+  { id: 'pagedown', kind: 'button', label: 'PgDn', x: 0.46, y: 0.82, scale: 0.9, code: 'PageDown', key: 'PageDown', keyCode: 34 },
+  { id: 'hide_hud', kind: 'hide_hud', label: 'HUD', x: 0.88, y: 0.58, scale: 0.95 },
+]);
+
+export const DEFAULT_VPAD_LAYOUT = Object.freeze({
+  opacity: 0.8,
+  abxySwap: false,
+  customMode: false,
+  controls: Object.freeze([
+    { id: 'dpad', kind: 'dpad', label: 'D-Pad', x: 0.14, y: 0.72, scale: 1.0 },
+    { id: 'confirm', kind: 'button', label: 'A / 确认', x: 0.88, y: 0.74, scale: 1.0, code: 'Enter', key: 'Enter', keyCode: 13 },
+    { id: 'cancel', kind: 'button', label: 'B / 取消', x: 0.76, y: 0.78, scale: 1.0, code: 'Escape', key: 'Escape', keyCode: 27, rightClick: true },
+    { id: 'skip', kind: 'toggle_skip', label: 'Ctrl 快进', x: 0.76, y: 0.58, scale: 1.0, code: 'ControlLeft', key: 'Control', keyCode: 17 },
+    { id: 'hide_hud', kind: 'hide_hud', label: 'HUD', x: 0.88, y: 0.58, scale: 0.95 },
+  ]),
+});
+
+function clampRange(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function normalizeVpadControl(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const kind = ['dpad', 'stick', 'button', 'toggle_skip', 'hide_hud'].includes(raw.kind) ? raw.kind : 'button';
+  if (!id) return null;
+  return {
+    id,
+    kind,
+    label: String(raw.label || id).slice(0, 24),
+    x: Math.round(clampRange(raw.x, 0.06, 0.94, 0.5) * 1000) / 1000,
+    y: Math.round(clampRange(raw.y, 0.14, 0.90, 0.7) * 1000) / 1000,
+    scale: Math.round(clampRange(raw.scale, 0.6, 1.6, 1.0) * 100) / 100,
+    code: raw.code ? String(raw.code) : undefined,
+    key: raw.key ? String(raw.key) : undefined,
+    keyCode: Number.isFinite(Number(raw.keyCode)) ? Number(raw.keyCode) : undefined,
+    rightClick: Boolean(raw.rightClick),
+    keys: Array.isArray(raw.keys) && raw.keys.length === 4 ? raw.keys.map(String) : undefined,
+  };
+}
+
+export function normalizeVpadLayout(raw = {}) {
+  const controls = [];
+  const seen = new Set();
+  if (Array.isArray(raw?.controls) && raw.controls.length > 0) {
+    for (const c of raw.controls) {
+      const norm = normalizeVpadControl(c);
+      if (norm && !seen.has(norm.id)) {
+        seen.add(norm.id);
+        controls.push(norm);
+      }
+    }
+  }
+  if (controls.length === 0) {
+    for (const c of DEFAULT_VPAD_LAYOUT.controls) controls.push({ ...c });
+  }
+  return {
+    opacity: Math.round(clampRange(raw?.opacity, 0.2, 1.0, DEFAULT_VPAD_LAYOUT.opacity) * 100) / 100,
+    abxySwap: Boolean(raw?.abxySwap),
+    customMode: Boolean(raw?.customMode),
+    controls,
+  };
+}
+
+export function loadVpadLayout(gameKey, storage = globalThis.localStorage) {
+  const k = `${VPAD_LAYOUT_STORAGE_PREFIX}${String(gameKey || 'default').trim().toLowerCase() || 'default'}`;
+  try {
+    const raw = storage?.getItem?.(k);
+    if (!raw) return normalizeVpadLayout();
+    return normalizeVpadLayout(JSON.parse(raw));
+  } catch {
+    return normalizeVpadLayout();
+  }
+}
+
+export function saveVpadLayout(gameKey, layout, storage = globalThis.localStorage) {
+  const k = `${VPAD_LAYOUT_STORAGE_PREFIX}${String(gameKey || 'default').trim().toLowerCase() || 'default'}`;
+  const norm = normalizeVpadLayout(layout);
+  try {
+    storage?.setItem?.(k, JSON.stringify(norm));
+  } catch {
+    // ignore
+  }
+  return norm;
+}
+
+export function addVpadControl(layout, presetOrControl) {
+  const base = normalizeVpadLayout(layout);
+  const cand = normalizeVpadControl(presetOrControl);
+  if (!cand) return base;
+  let uniqueId = cand.id;
+  let suffix = 2;
+  const ids = new Set(base.controls.map((c) => c.id));
+  while (ids.has(uniqueId)) {
+    uniqueId = `${cand.id}_${suffix++}`;
+  }
+  return normalizeVpadLayout({
+    ...base,
+    customMode: true,
+    controls: [...base.controls, { ...cand, id: uniqueId }],
+  });
+}
+
+export function removeVpadControl(layout, controlId) {
+  const base = normalizeVpadLayout(layout);
+  const next = base.controls.filter((c) => c.id !== controlId);
+  return normalizeVpadLayout({
+    ...base,
+    customMode: true,
+    controls: next.length > 0 ? next : base.controls,
+  });
+}
+
+export function updateVpadControl(layout, controlId, patch) {
+  const base = normalizeVpadLayout(layout);
+  return normalizeVpadLayout({
+    ...base,
+    customMode: true,
+    controls: base.controls.map((c) => (c.id === controlId ? { ...c, ...patch, id: c.id } : c)),
+  });
+}
+
+/**
+ * Compute normalized analog stick axes [-1..1] with deadzone and directional booleans.
+ */
+export function computeStickAxes(dx, dy, radius, deadzoneRatio = 0.22) {
+  const r = Number(radius) > 0 ? Number(radius) : 1;
+  const dist = Math.hypot(dx, dy);
+  const clampedDist = Math.min(dist, r);
+  const normMag = clampedDist / r;
+  if (normMag < deadzoneRatio) {
+    return { x: 0, y: 0, up: false, down: false, left: false, right: false };
+  }
+  const angle = Math.atan2(dy, dx);
+  const x = Math.cos(angle) * normMag;
+  const y = Math.sin(angle) * normMag;
+  const dirs = computeDpadDirections(dx, dy, r, deadzoneRatio);
+  return { x, y, ...dirs };
+}

@@ -17,18 +17,35 @@
 namespace Runtime {
 QString ipcRoot();                                  // $XDG_RUNTIME_DIR/alicehub (0700)
 QString createIpcDir();                             // fresh per-launch 0700 directory
+struct FontAdjustment {
+    int fontSizePercent = 100;
+    int letterSpacingPercent = 100;
+    int lineSpacingPercent = 100;
+    bool overflowGuard = true;
+};
+
 struct Prefs {
     int speed = 100;
     int system35Locks = 0;
     int system3Locks = 0;
     int fontScale = 100;
+    int letterSpacing = 100;
+    int lineSpacing = 100;
+    bool overflowGuard = true;
     int scrollbarScale = 100;
     int mixerMaster = 100;
     int mixerBgm = 100;
     int mixerSe = 100;
     int mixerVoice = 100;
     int mixerMuteMask = 0;
+    QVariantMap fontAdjustments;
+    QStringList sectionOrder;
 };
+QString computeFontId(const QString &fontPath);
+FontAdjustment effectiveFontAdjustment(const Prefs &prefs, const QString &fontId);
+QStringList defaultMenuSectionOrder();
+QStringList normalizeMenuSectionOrder(const QStringList &raw);
+int clampSpacingPercent(int percent);               // 50..200
 QString prefsPath(const QString &root, const QString &instanceId);
 Prefs loadPrefs(const QString &root, const QString &instanceId);
 bool savePrefs(const QString &root, const QString &instanceId, const Prefs &p);
@@ -106,14 +123,19 @@ class RuntimeSession : public QObject
     Q_PROPERTY(bool movieActive READ movieActive NOTIFY changed)
     Q_PROPERTY(int locks READ locks NOTIFY changed)
     Q_PROPERTY(QVariantMap liveState READ liveState NOTIFY liveStateChanged) // parsed engine state JSON
-    Q_PROPERTY(QVariantList characters READ characters NOTIFY charactersChanged) // [{index,label,values}]
+    Q_PROPERTY(QVariantList characters READ characters NOTIFY charactersChanged) // [{index,scope,label,values}]
+    Q_PROPERTY(int charGroupIndex READ charGroupIndex WRITE setCharGroupIndex NOTIFY charGroupIndexChanged)
     Q_PROPERTY(QString summary READ summary NOTIFY liveStateChanged)
     Q_PROPERTY(bool hidden READ hidden NOTIFY changed)
     Q_PROPERTY(QVariantMap perf READ perf NOTIFY perfChanged)            // fps, avgFrameMs, lowFps, renderer
     Q_PROPERTY(QString feedback READ feedback NOTIFY feedbackChanged)
     Q_PROPERTY(bool feedbackOk READ feedbackOk NOTIFY feedbackChanged)
     Q_PROPERTY(int fontScale READ fontScale NOTIFY uiScaleChanged)
+    Q_PROPERTY(int letterSpacing READ letterSpacing NOTIFY uiScaleChanged)
+    Q_PROPERTY(int lineSpacing READ lineSpacing NOTIFY uiScaleChanged)
+    Q_PROPERTY(bool overflowGuard READ overflowGuard NOTIFY uiScaleChanged)
     Q_PROPERTY(int scrollbarScale READ scrollbarScale NOTIFY uiScaleChanged)
+    Q_PROPERTY(QStringList menuSectionOrder READ menuSectionOrder NOTIFY menuSectionOrderChanged)
     Q_PROPERTY(QVariantMap upscaler READ upscaler NOTIFY upscalerChanged)
     Q_PROPERTY(int upscalerMode READ upscalerMode NOTIFY upscalerChanged)
     Q_PROPERTY(QVariantMap audioMixer READ audioMixer NOTIFY audioMixerChanged) // supported, initialized, hasVoice, master, bgm, se, voice, muteMask
@@ -145,13 +167,19 @@ public:
     int locks() const { return m_locks; }
     QVariantMap liveState() const { return m_state; }
     QVariantList characters() const { return m_chars; }
+    int charGroupIndex() const { return m_charGroupIndex; }
+    Q_INVOKABLE void setCharGroupIndex(int index);
     QString summary() const;
     bool hidden() const { return m_hidden; }
     QVariantMap perf() const { return m_perf; }
     QString feedback() const { return m_feedback; }
     bool feedbackOk() const { return m_feedbackOk; }
     int fontScale() const { return m_fontScale; }
+    int letterSpacing() const { return m_letterSpacing; }
+    int lineSpacing() const { return m_lineSpacing; }
+    bool overflowGuard() const { return m_overflowGuard; }
     int scrollbarScale() const { return m_scrollbarScale; }
+    QStringList menuSectionOrder() const { return m_sectionOrder; }
     QVariantMap upscaler() const { return m_upscaler; }
     int upscalerMode() const { return m_upscaler.value(QStringLiteral("mode")).toInt(0); }
     QVariantMap audioMixer() const { return m_audioMixer; }
@@ -171,12 +199,15 @@ public:
     Q_INVOKABLE void applyQuickAction(int index);          // definition.actions[index]
     Q_INVOKABLE void applyCheatCode(const QString &code);  // System 4 games with cheatCodes
     Q_INVOKABLE void applyResources(const QVariantMap &values);
-    Q_INVOKABLE void applyCharacter(int target, const QVariantMap &values);   // target -1 = all
+    Q_INVOKABLE void applyCharacter(int target, const QVariantMap &values, int scope = -1);   // target -1 = all
     Q_INVOKABLE void boostCharacter(int target);
     Q_INVOKABLE void applySrItemEdit(int itemId, int count);
     Q_INVOKABLE void applyModItemEdit(const QString &id, int count, int maxCount);
     Q_INVOKABLE void applySrItemBatch(bool allConsumables, bool allEquips);
     Q_INVOKABLE void setUiScale(int fontPercent, int scrollbarPercent);
+    Q_INVOKABLE void setFontAdjustments(int fontPercent, int letterSpacingPercent, int lineSpacingPercent, bool overflowGuard, int scrollbarPercent);
+    Q_INVOKABLE void moveMenuSection(const QString &sectionId, int delta);
+    Q_INVOKABLE void resetMenuSectionOrder();
     Q_INVOKABLE void setUpscaler(const QVariantMap &cfg);
     Q_INVOKABLE void setUpscalerMode(const QString &mode);
     Q_INVOKABLE void restartGame();
@@ -204,6 +235,8 @@ signals:
     void changed();
     void definitionChanged();
     void charactersChanged();
+    void charGroupIndexChanged();
+    void menuSectionOrderChanged();
     void quickSaveChanged();
     void quickSaveBusyChanged();
     void audioMixerChanged();
@@ -223,14 +256,19 @@ private:
     void applyAudioMixerJson(const QString &raw);
     void applyQuickSaveJson(const QString &raw);
     void action(const QJsonObject &action, const QString &okZh, const QString &okEn, const QString &okJa);
+    QVariantMap activeCharGroup() const;
+    void rebuildCharactersFromState(const QJsonObject &st);
+    QString activeFontId() const;
     QString lang() const;
     QString m_title, m_gameDir, m_instance, m_root, m_perfFile, m_liveGame, m_feedback, m_screenshotStatus, m_lastScreenshotPath;
     int m_engine;
     qint64 m_pid = 0;
     RuntimeClient m_client;
     QTimer m_poll, m_perfTimer;
-    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false, m_screenshotBusy = false;
-    int m_speed = 100, m_locks = 0, m_failures = 0, m_fontScale = 100, m_scrollbarScale = 100;
+    bool m_connected = false, m_active = false, m_skip = false, m_movie = false, m_hidden = false, m_feedbackOk = true, m_quickSaveBusy = false, m_screenshotBusy = false, m_overflowGuard = true;
+    int m_speed = 100, m_locks = 0, m_failures = 0, m_fontScale = 100, m_letterSpacing = 100, m_lineSpacing = 100, m_scrollbarScale = 100, m_charGroupIndex = 0;
     QVariantMap m_state, m_perf, m_audioMixer, m_quickSave, m_upscaler;
     QVariantList m_chars;
+    QStringList m_sectionOrder;
+    QJsonObject m_lastStateObj;
 };

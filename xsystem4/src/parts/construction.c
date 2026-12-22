@@ -16,6 +16,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "system4.h"
 #include "system4/ain.h"
@@ -80,8 +81,24 @@ void parts_cp_op_free(struct parts_cp_op *op)
 	free(op);
 }
 
+void parts_cproc_free_single_char_snap(struct parts_construction_process *cproc)
+{
+	if (!cproc)
+		return;
+	if (cproc->single_char_snap) {
+		if (cproc->single_char_snap->text.text)
+			free_string(cproc->single_char_snap->text.text);
+		free(cproc->single_char_snap);
+		cproc->single_char_snap = NULL;
+	}
+	cproc->single_char_valid = false;
+	memset(cproc->single_char_raw, 0, sizeof(cproc->single_char_raw));
+	memset(cproc->single_char_display, 0, sizeof(cproc->single_char_display));
+}
+
 void parts_add_cp_op(struct parts_construction_process *cproc, struct parts_cp_op *op)
 {
+	parts_cproc_free_single_char_snap(cproc);
 	TAILQ_INSERT_TAIL(&cproc->ops, op, entry);
 }
 
@@ -1102,12 +1119,13 @@ struct cproc_text_box {
 };
 
 static bool build_text_ex(struct parts_construction_process *cproc, struct parts_cp_text *op,
-		enum text_render_mode mode, const struct cproc_text_box *boxes, int nr_boxes)
+		enum text_render_mode mode, const struct cproc_text_box *boxes, int nr_boxes,
+		const char *display_override)
 {
 	if (!cproc->common.texture.handle)
 		return false;
 	const char *source = op->text->text;
-	char *display = parts_prepare_display_text(source);
+	char *display = display_override ? xstrdup(display_override) : parts_prepare_display_text(source);
 	if (parts_uses_mixed_display_text() && strchr(source, '\r')) {
 		if (!display)
 			display = xstrdup(source);
@@ -1272,7 +1290,421 @@ static bool build_text_ex(struct parts_construction_process *cproc, struct parts
 static bool build_text(struct parts_construction_process *cproc, struct parts_cp_text *op,
 		enum text_render_mode mode)
 {
-	return build_text_ex(cproc, op, mode, NULL, 0);
+	return build_text_ex(cproc, op, mode, NULL, 0, NULL);
+}
+
+struct cproc_mixed_text_item {
+	struct parts_cp_text *op;
+	int op_index;
+	float x0, y0, x1, y1, h;
+	bool in_run;
+};
+
+struct cproc_mixed_text_run {
+	int start;
+	int count;
+	float x0, y0, x1, y1, h;
+};
+
+static int cproc_mixed_cmp_y(const void *va, const void *vb)
+{
+	const struct cproc_mixed_text_item *a = va;
+	const struct cproc_mixed_text_item *b = vb;
+	if (a->y0 != b->y0)
+		return a->y0 < b->y0 ? -1 : 1;
+	if (a->x0 != b->x0)
+		return a->x0 < b->x0 ? -1 : 1;
+	return a->op_index - b->op_index;
+}
+
+static int cproc_mixed_cmp_x(const void *va, const void *vb)
+{
+	const struct cproc_mixed_text_item *a = va;
+	const struct cproc_mixed_text_item *b = vb;
+	if (a->x0 != b->x0)
+		return a->x0 < b->x0 ? -1 : 1;
+	if (a->y0 != b->y0)
+		return a->y0 < b->y0 ? -1 : 1;
+	return a->op_index - b->op_index;
+}
+
+static int cproc_mixed_cmp_run(const void *va, const void *vb)
+{
+	const struct cproc_mixed_text_run *a = va;
+	const struct cproc_mixed_text_run *b = vb;
+	if (a->y0 != b->y0)
+		return a->y0 < b->y0 ? -1 : 1;
+	if (a->x0 != b->x0)
+		return a->x0 < b->x0 ? -1 : 1;
+	return a->start - b->start;
+}
+
+// Resolve full-line/paragraph mixed GBK/CP932 display strings across sibling
+// text ops within the same construction process (e.g. char-by-char DrawText ops).
+static char **cproc_build_mixed_text_overrides(struct parts_construction_process *cproc,
+		int *nr_ops_out)
+{
+	*nr_ops_out = 0;
+	if (!parts_uses_mixed_display_text())
+		return NULL;
+	int count = 0;
+	struct parts_cp_op *scan;
+	TAILQ_FOREACH(scan, &cproc->ops, entry) {
+		if (cproc_op_is_text(scan->type))
+			count++;
+	}
+	if (count < 2)
+		return NULL;
+
+	struct cproc_mixed_text_item *items = xcalloc((size_t)count, sizeof(*items));
+	int nr_items = 0;
+	int op_idx = 0;
+	TAILQ_FOREACH(scan, &cproc->ops, entry) {
+		if (!cproc_op_is_text(scan->type))
+			continue;
+		int cur_idx = op_idx++;
+		struct parts_cp_text *t = &scan->text;
+		if (!t->text || !t->text->size || strchr(t->text->text, '\n'))
+			continue;
+		float h = t->style.size > 0.0f ? text_style_height(&t->style) : 16.0f;
+		if (h < 1.0f)
+			h = 16.0f;
+		float w = t->style.size > 0.0f ? cproc_measure_line_width(&t->style, t->text->text) : 0.0f;
+		if (w < 1.0f)
+			w = h * (float)max(1, sjis_count_char(t->text->text));
+		struct cproc_mixed_text_item *it = &items[nr_items++];
+		it->op = t;
+		it->op_index = cur_idx;
+		it->x0 = (float)t->x;
+		it->y0 = (float)t->y;
+		it->x1 = it->x0 + w;
+		it->y1 = it->y0 + h;
+		it->h = h;
+	}
+	if (nr_items < 2) {
+		free(items);
+		return NULL;
+	}
+
+	char **overrides = xcalloc((size_t)count, sizeof(char *));
+	struct cproc_mixed_text_run *runs = xcalloc((size_t)nr_items, sizeof(*runs));
+	int nr_runs = 0;
+
+	qsort(items, (size_t)nr_items, sizeof(*items), cproc_mixed_cmp_y);
+	int row_start = 0;
+	while (row_start < nr_items) {
+		float row_y0 = items[row_start].y0;
+		float row_y1 = items[row_start].y1;
+		int row_end = row_start + 1;
+		while (row_end < nr_items) {
+			float y_ov = fminf(row_y1, items[row_end].y1) - fmaxf(row_y0, items[row_end].y0);
+			float min_h = fminf(row_y1 - row_y0, items[row_end].h);
+			if (min_h <= 0.0f || y_ov < min_h * 0.5f)
+				break;
+			if (items[row_end].y0 < row_y0) row_y0 = items[row_end].y0;
+			if (items[row_end].y1 > row_y1) row_y1 = items[row_end].y1;
+			row_end++;
+		}
+		if (row_end - row_start > 1)
+			qsort(&items[row_start], (size_t)(row_end - row_start), sizeof(*items), cproc_mixed_cmp_x);
+
+		int i = row_start;
+		while (i < row_end) {
+			int j = i + 1;
+			while (j < row_end) {
+				float gap = items[j].x0 - items[j - 1].x1;
+				float ref_h = fmaxf(items[j - 1].h, items[j].h);
+				float min_h = fminf(items[j - 1].h, items[j].h);
+				if (gap < -ref_h * 0.5f || gap > ref_h * 2.5f + 8.0f || ref_h > min_h * 2.0f)
+					break;
+				j++;
+			}
+			if (j - i >= 2) {
+				struct cproc_mixed_text_run *r = &runs[nr_runs++];
+				r->start = i;
+				r->count = j - i;
+				r->x0 = items[i].x0;
+				r->x1 = items[j - 1].x1;
+				r->y0 = items[i].y0;
+				r->y1 = items[i].y1;
+				r->h = items[i].h;
+				for (int k = i; k < j; k++) {
+					items[k].in_run = true;
+					if (items[k].y0 < r->y0) r->y0 = items[k].y0;
+					if (items[k].y1 > r->y1) r->y1 = items[k].y1;
+					if (items[k].h > r->h) r->h = items[k].h;
+				}
+			}
+			i = j;
+		}
+		row_start = row_end;
+	}
+
+	int base_runs = nr_runs;
+	for (int i = 0; i < nr_items && base_runs > 0; i++) {
+		if (items[i].in_run)
+			continue;
+		for (int r = 0; r < base_runs; r++) {
+			float ref_h = fmaxf(runs[r].h, items[i].h);
+			float min_h = fminf(runs[r].h, items[i].h);
+			if (ref_h > min_h * 1.4f)
+				continue;
+			float vgap_below = items[i].y0 - runs[r].y1;
+			float vgap_above = runs[r].y0 - items[i].y1;
+			bool vert_adj = (vgap_below >= -ref_h * 0.5f && vgap_below <= ref_h * 1.15f + 8.0f) ||
+				(vgap_above >= -ref_h * 0.5f && vgap_above <= ref_h * 1.15f + 8.0f);
+			bool x_aligned = items[i].x0 >= runs[r].x0 - ref_h &&
+				items[i].x0 <= runs[r].x0 + ref_h * 2.5f;
+			if (vert_adj && x_aligned) {
+				items[i].in_run = true;
+				struct cproc_mixed_text_run *nr = &runs[nr_runs++];
+				nr->start = i;
+				nr->count = 1;
+				nr->x0 = items[i].x0;
+				nr->x1 = items[i].x1;
+				nr->y0 = items[i].y0;
+				nr->y1 = items[i].y1;
+				nr->h = items[i].h;
+				break;
+			}
+		}
+	}
+
+	if (nr_runs > 0) {
+		if (nr_runs > 1)
+			qsort(runs, (size_t)nr_runs, sizeof(*runs), cproc_mixed_cmp_run);
+		size_t *offs = xmalloc((size_t)nr_items * sizeof(*offs));
+		size_t *lens = xmalloc((size_t)nr_items * sizeof(*lens));
+		int p0 = 0;
+		while (p0 < nr_runs) {
+			int p1 = p0 + 1;
+			while (p1 < nr_runs) {
+				const struct cproc_mixed_text_run *prev = &runs[p1 - 1];
+				const struct cproc_mixed_text_run *cur = &runs[p1];
+				float vgap = cur->y0 - prev->y1;
+				float ref_h = fmaxf(prev->h, cur->h);
+				float min_h = fminf(prev->h, cur->h);
+				bool horiz = (fminf(cur->x1, prev->x1) > fmaxf(cur->x0, prev->x0)) ||
+					fabsf(cur->x0 - prev->x0) <= ref_h * 2.5f;
+				if (ref_h > min_h * 1.4f || vgap < -ref_h * 0.5f || vgap > ref_h * 1.15f + 8.0f || !horiz)
+					break;
+				p1++;
+			}
+			size_t total_cap = 1;
+			int total_items = 0;
+			for (int r = p0; r < p1; r++) {
+				for (int k = 0; k < runs[r].count; k++) {
+					total_cap += (size_t)items[runs[r].start + k].op->text->size + 2u;
+					total_items++;
+				}
+			}
+			if (total_items >= 2) {
+				char *joined = xmalloc(total_cap);
+				size_t pos = 0;
+				int seq = 0;
+				for (int r = p0; r < p1; r++) {
+					if (r > p0)
+						joined[pos++] = '\n';
+					for (int k = 0; k < runs[r].count; k++) {
+						const struct cproc_mixed_text_item *it = &items[runs[r].start + k];
+						if (k > 0) {
+							const struct cproc_mixed_text_item *prev = &items[runs[r].start + k - 1];
+							float gap = it->x0 - prev->x1;
+							float ref_h = fmaxf(prev->h, it->h);
+							if (gap > ref_h * 0.65f)
+								joined[pos++] = ' ';
+						}
+						size_t len = (size_t)it->op->text->size;
+						offs[seq] = pos;
+						lens[seq] = len;
+						memcpy(joined + pos, it->op->text->text, len);
+						pos += len;
+						seq++;
+					}
+				}
+				joined[pos] = '\0';
+				char *display = parts_prepare_display_text(joined);
+				const char *src = display ? display : joined;
+				if (strlen(src) == pos) {
+					seq = 0;
+					for (int r = p0; r < p1; r++) {
+						for (int k = 0; k < runs[r].count; k++) {
+							const struct cproc_mixed_text_item *it = &items[runs[r].start + k];
+							size_t len = lens[seq];
+							char *slice = xmalloc(len + 1);
+							memcpy(slice, src + offs[seq], len);
+							slice[len] = '\0';
+							overrides[it->op_index] = slice;
+							seq++;
+						}
+					}
+				}
+				free(display);
+				free(joined);
+			}
+			p0 = p1;
+		}
+		free(offs);
+		free(lens);
+	}
+
+	free(runs);
+	free(items);
+	*nr_ops_out = count;
+	return overrides;
+}
+
+static bool cproc_extract_single_char(const char *s, char out[4])
+{
+	if (!s || !s[0] || s[0] == '\n' || s[0] == '\r')
+		return false;
+	memset(out, 0, 4);
+	if (SJIS_2BYTE(s[0]) && s[1] != '\0') {
+		if (s[2] != '\0')
+			return false;
+		out[0] = s[0];
+		out[1] = s[1];
+		return true;
+	}
+	if (s[1] != '\0')
+		return false;
+	out[0] = s[0];
+	return true;
+}
+
+static void cproc_capture_single_char_snap(struct parts_construction_process *cproc)
+{
+	parts_cproc_free_single_char_snap(cproc);
+	if (!parts_uses_mixed_display_text())
+		return;
+
+	struct parts_cp_op *create_op = NULL;
+	struct parts_cp_op *fill_op = NULL;
+	struct parts_cp_op *text_op = NULL;
+	struct parts_cp_op *op;
+	TAILQ_FOREACH(op, &cproc->ops, entry) {
+		if (op->type == PARTS_CP_CREATE || op->type == PARTS_CP_CREATE_PIXEL_ONLY) {
+			if (create_op || fill_op || text_op)
+				return;
+			create_op = op;
+		} else if (op->type == PARTS_CP_FILL_WITH_ALPHA || op->type == PARTS_CP_FILL_ALPHA_COLOR) {
+			if (!create_op || fill_op || text_op)
+				return;
+			fill_op = op;
+		} else if (cproc_op_is_text(op->type)) {
+			if (!create_op || text_op)
+				return;
+			text_op = op;
+		} else {
+			return;
+		}
+	}
+	if (!create_op || !text_op || !text_op->text.text)
+		return;
+	char raw[4];
+	if (!cproc_extract_single_char(text_op->text.text->text, raw))
+		return;
+
+	char *disp = parts_prepare_display_text(raw);
+	struct parts_cp_single_char *snap = xcalloc(1, sizeof(*snap));
+	snap->create_type = create_op->type;
+	snap->create_w = create_op->create.w;
+	snap->create_h = create_op->create.h;
+	if (fill_op) {
+		snap->has_clear_fill = true;
+		snap->clear_fill_type = fill_op->type;
+		snap->clear_fill = fill_op->fill;
+	}
+	snap->text_op_type = text_op->type;
+	snap->text = text_op->text;
+	snap->text.text = string_dup(text_op->text.text);
+	snap->text.style.font_size = NULL;
+
+	cproc->single_char_snap = snap;
+	cproc->single_char_valid = true;
+	memcpy(cproc->single_char_raw, raw, sizeof(raw));
+	if (disp && strlen(disp) == strlen(raw)) {
+		memcpy(cproc->single_char_display, disp, strlen(raw) + 1);
+	} else {
+		memcpy(cproc->single_char_display, raw, sizeof(raw));
+	}
+	free(disp);
+}
+
+bool parts_cproc_set_single_char_display(struct parts *parts,
+		struct parts_construction_process *cproc, const char *display)
+{
+	if (!cproc || !cproc->single_char_valid || !cproc->single_char_snap || !display)
+		return false;
+	size_t raw_len = strlen(cproc->single_char_raw);
+	if (!raw_len || raw_len >= sizeof(cproc->single_char_display) || strlen(display) != raw_len)
+		return false;
+	if (memcmp(cproc->single_char_display, display, raw_len) == 0)
+		return false;
+
+	struct parts_cp_single_char *snap = cproc->single_char_snap;
+	bool resume_pass = parts_render_pass_suspend();
+	glEnable(GL_BLEND);
+	glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+
+	bool ok = false;
+	bool is_rgb_tex = false;
+	bool fresh_create_rgba = false;
+	struct parts_cp_create create_op = { .w = snap->create_w, .h = snap->create_h };
+	if (snap->create_type == PARTS_CP_CREATE) {
+		if (!build_create(parts, cproc, &create_op))
+			goto done;
+		fresh_create_rgba = true;
+	} else {
+		if (!build_create_pixel_only(parts, cproc, &create_op))
+			goto done;
+		is_rgb_tex = true;
+	}
+	gfx_begin_draw_target(&cproc->common.texture);
+	if (snap->has_clear_fill) {
+		fresh_create_rgba = false;
+		if (snap->clear_fill_type == PARTS_CP_FILL_WITH_ALPHA) {
+			if (!build_fill_with_alpha(cproc, &snap->clear_fill))
+				goto done;
+		} else {
+			if (!build_fill_alpha_color(cproc, &snap->clear_fill))
+				goto done;
+		}
+	}
+
+	enum text_render_mode mode = RENDER_BLENDED;
+	switch (snap->text_op_type) {
+	case PARTS_CP_DRAW_TEXT:
+		mode = RENDER_BLENDED;
+		break;
+	case PARTS_CP_COPY_TEXT:
+		mode = RENDER_COPY;
+		break;
+	case PARTS_CP_ALPHA_BLEND_TEXT:
+		mode = RENDER_BLEND_ALPHA;
+		break;
+	case PARTS_CP_ONLY_ALPHA_TEXT:
+		mode = RENDER_ALPHA_ONLY;
+		break;
+	default:
+		goto done;
+	}
+	if (mode != RENDER_BLENDED && fresh_create_rgba && cproc->common.texture.handle) {
+		gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
+				cproc->common.texture.w, cproc->common.texture.h,
+				0, 0, 0, 0);
+	}
+	if (!build_text_ex(cproc, &snap->text, mode, NULL, 0, display))
+		goto done;
+	memcpy(cproc->single_char_display, display, raw_len + 1);
+	ok = true;
+done:
+	gfx_end_draw_target();
+	if (ok && is_rgb_tex)
+		cproc->common.texture.opaque = true;
+	parts_render_pass_resume(resume_pass);
+	return ok;
 }
 
 static bool build_gray_filter(struct parts_construction_process *cproc, struct parts_cp_filter *op)
@@ -1809,6 +2241,9 @@ bool parts_build_construction_process(struct parts *parts,
 			}
 		}
 	}
+	int nr_text_overrides = 0;
+	char **text_overrides = cproc_build_mixed_text_overrides(cproc, &nr_text_overrides);
+	int text_op_cursor = 0;
 	struct parts_cp_op *op;
 	TAILQ_FOREACH(op, &cproc->ops, entry) {
 		switch (op->type) {
@@ -1910,12 +2345,19 @@ bool parts_build_construction_process(struct parts *parts,
 			if (!build_blend_cg(cproc, &op->cg) && !cproc->common.texture.handle)
 				goto done;
 			break;
-		case PARTS_CP_DRAW_TEXT:
+		case PARTS_CP_DRAW_TEXT: {
+			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
+				? text_overrides[text_op_cursor] : NULL;
+			text_op_cursor++;
 			fresh_create_rgba = false;
-			if (!build_text_ex(cproc, &op->text, RENDER_BLENDED, text_boxes, nr_text_boxes))
+			if (!build_text_ex(cproc, &op->text, RENDER_BLENDED, text_boxes, nr_text_boxes, disp_ov))
 				goto done;
 			break;
-		case PARTS_CP_COPY_TEXT:
+		}
+		case PARTS_CP_COPY_TEXT: {
+			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
+				? text_overrides[text_op_cursor] : NULL;
+			text_op_cursor++;
 			// Clear an unpainted Create() canvas to transparent so margins past the
 			// rendered text width (e.g. fractional .fnl widths in Rance 01 EN) do not
 			// remain opaque black from build_create().
@@ -1925,29 +2367,38 @@ bool parts_build_construction_process(struct parts *parts,
 						0, 0, 0, 0);
 			}
 			fresh_create_rgba = false;
-			if (!build_text_ex(cproc, &op->text, RENDER_COPY, text_boxes, nr_text_boxes))
+			if (!build_text_ex(cproc, &op->text, RENDER_COPY, text_boxes, nr_text_boxes, disp_ov))
 				goto done;
 			break;
-		case PARTS_CP_ALPHA_BLEND_TEXT:
+		}
+		case PARTS_CP_ALPHA_BLEND_TEXT: {
+			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
+				? text_overrides[text_op_cursor] : NULL;
+			text_op_cursor++;
 			if (fresh_create_rgba && cproc->common.texture.handle) {
 				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
 						cproc->common.texture.w, cproc->common.texture.h,
 						0, 0, 0, 0);
 			}
 			fresh_create_rgba = false;
-			if (!build_text_ex(cproc, &op->text, RENDER_BLEND_ALPHA, text_boxes, nr_text_boxes))
+			if (!build_text_ex(cproc, &op->text, RENDER_BLEND_ALPHA, text_boxes, nr_text_boxes, disp_ov))
 				goto done;
 			break;
-		case PARTS_CP_ONLY_ALPHA_TEXT:
+		}
+		case PARTS_CP_ONLY_ALPHA_TEXT: {
+			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
+				? text_overrides[text_op_cursor] : NULL;
+			text_op_cursor++;
 			if (fresh_create_rgba && cproc->common.texture.handle) {
 				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
 						cproc->common.texture.w, cproc->common.texture.h,
 						0, 0, 0, 0);
 			}
 			fresh_create_rgba = false;
-			if (!build_text_ex(cproc, &op->text, RENDER_ALPHA_ONLY, text_boxes, nr_text_boxes))
+			if (!build_text_ex(cproc, &op->text, RENDER_ALPHA_ONLY, text_boxes, nr_text_boxes, disp_ov))
 				goto done;
 			break;
+		}
 		case PARTS_CP_GRAY_FILTER:
 			fresh_create_rgba = false;
 			if (!build_gray_filter(cproc, &op->filter))
@@ -1993,9 +2444,15 @@ bool parts_build_construction_process(struct parts *parts,
 			break;
 		}
 	}
+	cproc_capture_single_char_snap(cproc);
 	parts_dirty(parts);
 	ok = true;
 done:
+	if (text_overrides) {
+		for (int i = 0; i < nr_text_overrides; i++)
+			free(text_overrides[i]);
+		free(text_overrides);
+	}
 	if (text_boxes && text_boxes != stack_text_boxes)
 		free(text_boxes);
 	gfx_end_draw_target();
@@ -2126,6 +2583,7 @@ bool parts_clear_construction_process(struct parts_construction_process *cproc)
 {
 	cproc->needs_build = false;
 	cproc->needs_pixel_snapshot = false;
+	parts_cproc_free_single_char_snap(cproc);
 	while (!TAILQ_EMPTY(&cproc->ops)) {
 		struct parts_cp_op *op = TAILQ_FIRST(&cproc->ops);
 		TAILQ_REMOVE(&cproc->ops, op, entry);
@@ -2144,8 +2602,26 @@ bool PE_ClearPartsConstructionProcess(int parts_no, int state)
 		parts_build_construction_process(parts, cproc);
 	bool keep_snapshot = (cproc->common.texture.handle != 0 || parts->textures_suspended) &&
 		(cproc->needs_pixel_snapshot || !TAILQ_EMPTY(&cproc->ops));
+	struct parts_cp_single_char *saved_snap = NULL;
+	bool saved_valid = false;
+	char saved_raw[4] = {0};
+	char saved_disp[4] = {0};
+	if (keep_snapshot && cproc->single_char_valid && cproc->single_char_snap) {
+		saved_snap = cproc->single_char_snap;
+		saved_valid = true;
+		memcpy(saved_raw, cproc->single_char_raw, sizeof(saved_raw));
+		memcpy(saved_disp, cproc->single_char_display, sizeof(saved_disp));
+		cproc->single_char_snap = NULL;
+		cproc->single_char_valid = false;
+	}
 	parts_clear_construction_process(cproc);
 	cproc->needs_pixel_snapshot = keep_snapshot;
+	if (saved_valid) {
+		cproc->single_char_snap = saved_snap;
+		cproc->single_char_valid = true;
+		memcpy(cproc->single_char_raw, saved_raw, sizeof(saved_raw));
+		memcpy(cproc->single_char_display, saved_disp, sizeof(saved_disp));
+	}
 	return true;
 }
 

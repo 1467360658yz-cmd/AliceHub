@@ -3,8 +3,22 @@ from checked_replace import replace_required
 def adapt_modifier(s, block):
  replacements = {
  '    static var configURL:': '    static var configURL: URL { MacPaths.root.appendingPathComponent("modifier_config.json") }',
- '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }',
+ '    static func prepareForLaunch(': '    static func prepareForLaunch(gameID: String, fontID: String = "default") { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4; activeFontID = fontID.isEmpty ? "default" : fontID }',
  '    static func applyDisplayScale(': '    static func applyDisplayScale(for gameID: String, preview: (GameDisplayScale, Int)? = nil) {\n        guard displayScaleGame == gameID else { return }\n        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4\n        guard targetEngine == .system4 || targetEngine == .system35 else { return }\n        func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }\n        MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])\n    }',
+ '    static func applyFontAdjustments(': '''    static func applyFontAdjustments(for gameID: String, fontID: String? = nil, config: FontAdjustmentConfig? = nil) {
+        guard displayScaleGame == gameID else { return }
+        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4
+        guard targetEngine == .system4 || targetEngine == .system35 else { return }
+        let fid = (fontID?.isEmpty == false) ? fontID! : activeFontID
+        let resolved = (config ?? FontAdjustmentStore.load(for: gameID, fontID: fid)).normalized()
+        MacModifierClient.sendCoalesced(key: "fontAdjustments", op: "fontAdjustments", [
+            "font": resolved.fontSizePercent,
+            "letterSpacing": resolved.letterSpacingPercent,
+            "lineSpacing": resolved.lineSpacingPercent,
+            "overflowGuard": resolved.overflowGuard,
+        ])
+    }''',
+ '    static func configureAiTranslation(': '    static func configureAiTranslation(for engine: ModifierEngine, active: Bool) { AiTranslateSessionBridge.shared.setActiveEngine(active ? engine.rawValue : nil) }',
  '    static func reloadSystem35Upscaler()': '    static func reloadSystem35Upscaler() { MacModifierClient.sendAsync("reloadUpscaler") }',
  '    static func reloadSystem35Upscaler(for ': '    static func reloadSystem35Upscaler(for gameID: String, defaults: UserDefaults = .standard) { reloadUpscaler(for: gameID, engine: .system35, defaults: defaults) }',
  '    static func reloadUpscaler(for ': '''    static func reloadUpscaler(for gameID: String, engine: ModifierEngine, defaults: UserDefaults = .standard) {

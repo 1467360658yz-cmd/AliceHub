@@ -2066,6 +2066,8 @@ final class GameLibrary: ObservableObject {
             let workingDirectory = info.engine == .system4 ? resources.path : game.url.path
             let selectedEncoding: GameTextEncoding = info.engine == .legacySystem3 ? .auto : textEncoding(for: game)
             let selectedFontPath: String? = info.engine == .legacySystem3 ? nil : customFontPath(for: game)
+            let activeFontID = CustomFontStore.computeFontID(for: selectedFontPath)
+            let activeFontAdj = FontAdjustmentStore.load(for: game.id, fontID: activeFontID)
             let arguments = Self.launchArguments(
                 game.url, saves: saves, info: info,
                 textEncoding: selectedEncoding, customFontPath: selectedFontPath
@@ -2142,17 +2144,25 @@ final class GameLibrary: ObservableObject {
                         RuntimeGamepad.prepare(for: game.id, engine: info.engine)
                     }
                     if info.engine == .system4 {
-                        ModifierBridge.beginSession(gameID: game.id, engine: "system4")
-                        ModifierBridge.prepareForLaunch(gameID: game.id)
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system4", fontID: activeFontID)
+                        ModifierBridge.prepareForLaunch(gameID: game.id, fontID: activeFontID)
+                        ModifierBridge.configureAiTranslation(for: .system4, active: true)
                         input_set_long_press_ctrl(UserDefaults.standard.bool(forKey: "hub.longPressCtrl"))
                     } else if info.engine == .system3 {
-                        ModifierBridge.beginSession(gameID: game.id, engine: "system35")
-                        ModifierBridge.setDisplayScaleGame(game.id, engine: .system35)
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system35", fontID: activeFontID)
+                        ModifierBridge.setDisplayScaleGame(game.id, engine: .system35, fontID: activeFontID)
+                        ModifierBridge.configureAiTranslation(for: .system35, active: true)
                     } else {
                         ModifierBridge.clearDisplayScaleGame()
-                        ModifierBridge.beginSession(gameID: game.id, engine: "system3")
+                        ModifierBridge.beginSession(gameID: game.id, engine: "system3", fontID: "default")
+                        ModifierBridge.configureAiTranslation(for: .system3, active: true)
                     }
-                    defer { ModifierBridge.endSession() }
+                    defer {
+                        if let active = ModifierBridge.activeEngine {
+                            ModifierBridge.configureAiTranslation(for: active, active: false)
+                        }
+                        ModifierBridge.endSession()
+                    }
                     var argv = arguments.map { strdup($0) }
                     argv.append(nil)
                     argv.withUnsafeMutableBufferPointer { buffer in
@@ -2166,22 +2176,25 @@ final class GameLibrary: ObservableObject {
                         case .system3:
                             let modifierGameID = Self.resolvedCatalogID(for: game) ?? game.artworkKey ?? game.id
                             let savedS35Locks = UserDefaults.standard.integer(forKey: "modifier.s35.locks.\(modifierGameID)")
-                            let fontScalePct = GameDisplayScale.font.percent(for: game.id)
+                            let fontScalePct = activeFontAdj.fontSizePercent
                             setenv("XSYSTEM35_MODIFIER_GAME", modifierGameID, 1)
                             setenv("XSYSTEM35_MODIFIER_LOCKS", String(savedS35Locks), 1)
                             setenv("ALICEHUB_GAME_SPEED", String(savedSpeed), 1)
-                            if fontScalePct != GameDisplayScale.defaultPercent {
-                                setenv("XSYS35_FONT_SCALE", String(fontScalePct), 1)
-                            } else {
-                                unsetenv("XSYS35_FONT_SCALE")
-                            }
+                            for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS35") { unsetenv(k) }
+                            for (k, v) in activeFontAdj.environmentVariables(prefix: "XSYS35") { setenv(k, v, 1) }
                             xsystem35_set_font_scale(Int32(fontScalePct))
+                            xsystem35_set_letter_spacing(Int32(activeFontAdj.letterSpacingPercent))
+                            xsystem35_set_line_spacing(Int32(activeFontAdj.lineSpacingPercent))
+                            xsystem35_set_overflow_guard(activeFontAdj.overflowGuard)
                             ModifierBridge.setGameSpeed(savedSpeed, system35: true)
                             ModifierBridge.setCtrlSkip(false, system35: true)
                             defer {
                                 ModifierBridge.setCtrlSkip(false, system35: true)
                                 xsystem35_set_font_scale(Int32(GameDisplayScale.defaultPercent))
-                                unsetenv("XSYS35_FONT_SCALE")
+                                xsystem35_set_letter_spacing(Int32(FontAdjustmentConfig.defaultSpacingPercent))
+                                xsystem35_set_line_spacing(Int32(FontAdjustmentConfig.defaultSpacingPercent))
+                                xsystem35_set_overflow_guard(true)
+                                for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS35") { unsetenv(k) }
                                 unsetenv("ALICEHUB_GAME_SPEED")
                                 unsetenv("XSYSTEM35_MODIFIER_GAME")
                                 unsetenv("XSYSTEM35_MODIFIER_LOCKS")
@@ -2189,10 +2202,13 @@ final class GameLibrary: ObservableObject {
                             _ = xsystem35_main(Int32(arguments.count), buffer.baseAddress)
                         case .system4:
                             setenv("ALICEHUB_GAME_SPEED", String(savedSpeed), 1)
+                            for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS4") { unsetenv(k) }
+                            for (k, v) in activeFontAdj.environmentVariables(prefix: "XSYS4") { setenv(k, v, 1) }
                             ModifierBridge.setGameSpeed(savedSpeed, system35: false)
                             ModifierBridge.setCtrlSkip(false, system35: false)
                             defer {
                                 ModifierBridge.setCtrlSkip(false, system35: false)
+                                for k in FontAdjustmentConfig.allEnvironmentKeys(prefix: "XSYS4") { unsetenv(k) }
                                 unsetenv("ALICEHUB_GAME_SPEED")
                             }
                             _ = xsystem4_main(Int32(arguments.count), buffer.baseAddress)

@@ -280,6 +280,9 @@ struct HubSettingsView: View {
                     Text("在“文件”中进入或新建一个子文件夹后再点“打开”（不可直接选根目录）。启动游戏前双向同步；手动同步、切到后台和退出游戏时只上传。两边都有不同修改时保留两份，覆盖本机存档前会自动备份。若因 LiveContainer 或签名限制无法选文件夹，请开启 Fix File Picker、改用个人账号直接自签，或使用上方 ZIP 导出/导入与“文件 → 我的 iPhone → AliceHub → Saves”。")
                 }.listRowBackground(HubTheme.surface)
                 Section("工具") {
+                    NavigationLink { AiTranslateSettingsView() } label: {
+                        HubActionLabel(title: "AI 实时翻译", symbol: "globe", navigates: false)
+                    }
                     NavigationLink { HubCacheView(games: games, busy: $clearingCache) } label: {
                         HubActionLabel(title: "清理缓存", symbol: "trash", navigates: false)
                     }

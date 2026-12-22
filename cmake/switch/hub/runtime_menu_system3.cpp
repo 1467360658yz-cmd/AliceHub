@@ -21,6 +21,8 @@ enum {
     CLOSE_GAME = 2,
     ACT_BASE = 10,
     LOCK_BASE = 30,
+    AI_TRANS_ENABLE = 90,
+    AI_TRANS_MODE = 91,
     SYS3_MAX_ACTIONS = 8,
     SYS3_MAX_LOCKS = 4
 };
@@ -180,6 +182,168 @@ size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
     return n;
 }
 
+bool g_ai3_loaded = false;
+bool g_ai3_enabled = false;
+bool g_ai3_inject_mode = false;
+
+bool ai3_config_path(char *out, size_t cap)
+{
+    char root_buf[512];
+    const char *root = switch_menu_resolve_hub_root(root_buf, sizeof(root_buf));
+    if (!root || !*root)
+        return false;
+    int n = std::snprintf(out, cap, "%s/ai_translate.json", root);
+    return n > 0 && static_cast<size_t>(n) < cap;
+}
+
+void ai3_ensure_loaded()
+{
+    if (g_ai3_loaded)
+        return;
+    g_ai3_loaded = true;
+    g_ai3_enabled = false;
+    g_ai3_inject_mode = false;
+    char path[600];
+    if (!ai3_config_path(path, sizeof(path)))
+        return;
+    FILE *fp = std::fopen(path, "rb");
+    if (!fp)
+        return;
+    char buf[4096];
+    size_t len = std::fread(buf, 1, sizeof(buf) - 1, fp);
+    std::fclose(fp);
+    buf[len] = '\0';
+    if (const char *en = std::strstr(buf, "\"enabled\"")) {
+        if (const char *c = std::strchr(en, ':')) {
+            ++c;
+            while (*c && std::isspace(static_cast<unsigned char>(*c))) ++c;
+            g_ai3_enabled = std::strncmp(c, "true", 4) == 0;
+        }
+    }
+    if (const char *md = std::strstr(buf, "\"mode\"")) {
+        if (const char *c = std::strchr(md, ':')) {
+            if (const char *q = std::strchr(c, '"'))
+                g_ai3_inject_mode = std::strncmp(q + 1, "inject\"", 7) == 0;
+        }
+    }
+}
+
+void ai3_apply_and_persist()
+{
+    char path[600];
+    if (ai3_config_path(path, sizeof(path))) {
+        char buf[4096];
+        size_t len = 0;
+        if (FILE *fp = std::fopen(path, "rb")) {
+            len = std::fread(buf, 1, sizeof(buf) - 1, fp);
+            std::fclose(fp);
+        }
+        buf[len] = '\0';
+        char out[4608];
+        const char *mode_str = g_ai3_inject_mode ? "inject" : "subtitles";
+        if (len == 0 || !std::strchr(buf, '{')) {
+            std::snprintf(out, sizeof(out), "{\"enabled\":%s,\"mode\":\"%s\"}\n",
+                          g_ai3_enabled ? "true" : "false", mode_str);
+        } else {
+            size_t opos = 0;
+            bool wrote_en = false, wrote_md = false;
+            const char *p = buf;
+            while (*p && opos + 64 < sizeof(out)) {
+                if (!wrote_en && std::strncmp(p, "\"enabled\"", 9) == 0) {
+                    if (const char *c = std::strchr(p + 9, ':')) {
+                        ++c;
+                        while (*c && std::isspace(static_cast<unsigned char>(*c))) ++c;
+                        if (std::strncmp(c, "true", 4) == 0) c += 4;
+                        else if (std::strncmp(c, "false", 5) == 0) c += 5;
+                        opos += static_cast<size_t>(std::snprintf(
+                            out + opos, sizeof(out) - opos, "\"enabled\": %s",
+                            g_ai3_enabled ? "true" : "false"));
+                        wrote_en = true;
+                        p = c;
+                        continue;
+                    }
+                }
+                if (!wrote_md && std::strncmp(p, "\"mode\"", 6) == 0) {
+                    if (const char *c = std::strchr(p + 6, ':')) {
+                        const char *q1 = std::strchr(c, '"');
+                        const char *q2 = q1 ? std::strchr(q1 + 1, '"') : nullptr;
+                        if (q1 && q2) {
+                            opos += static_cast<size_t>(std::snprintf(
+                                out + opos, sizeof(out) - opos, "\"mode\": \"%s\"", mode_str));
+                            wrote_md = true;
+                            p = q2 + 1;
+                            continue;
+                        }
+                    }
+                }
+                if (*p == '}' && (!wrote_en || !wrote_md) && std::strchr(p + 1, '}') == nullptr) {
+                    if (!wrote_en) {
+                        opos += static_cast<size_t>(std::snprintf(
+                            out + opos, sizeof(out) - opos, ",\"enabled\":%s",
+                            g_ai3_enabled ? "true" : "false"));
+                        wrote_en = true;
+                    }
+                    if (!wrote_md) {
+                        opos += static_cast<size_t>(std::snprintf(
+                            out + opos, sizeof(out) - opos, ",\"mode\":\"%s\"", mode_str));
+                        wrote_md = true;
+                    }
+                }
+                out[opos++] = *p++;
+            }
+            out[opos] = '\0';
+        }
+        char tmp[620];
+        int tn = std::snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        if (tn > 0 && static_cast<size_t>(tn) < sizeof(tmp)) {
+            if (FILE *wf = std::fopen(tmp, "wb")) {
+                size_t olen = std::strlen(out);
+                bool ok = std::fwrite(out, 1, olen, wf) == olen && std::fclose(wf) == 0;
+                if (ok) {
+                    if (std::rename(tmp, path) != 0) {
+                        std::remove(path);
+                        if (std::rename(tmp, path) != 0)
+                            std::remove(tmp);
+                    }
+                } else {
+                    std::remove(tmp);
+                }
+            }
+        }
+    }
+    system3_modifier_apply_action(g_ai3_enabled ? "sys3_ai_enabled=1" : "sys3_ai_enabled=0");
+    system3_modifier_apply_action(g_ai3_enabled ? "sys3_text_capture=1" : "sys3_text_capture=0");
+}
+
+size_t page_options(void *, SwitchMenuPage page, SwitchMenuRow *rows)
+{
+    if (page != SWITCH_MENU_PAGE_AI_TRANSLATE)
+        return 0;
+    ai3_ensure_loaded();
+    SwitchMenuLang lang = switch_menu_current_lang();
+    const char *on_str = switch_menu_tr_lang(lang, "开", "オン", "On");
+    const char *off_str = switch_menu_tr_lang(lang, "关", "オフ", "Off");
+    size_t n = 0;
+    rows[n] = SwitchMenuRow{};
+    rows[n].label = switch_menu_tr_lang(lang, "启用 AI 实时翻译", "AI リアルタイム翻訳", "Enable AI translation");
+    rows[n].action = AI_TRANS_ENABLE;
+    rows[n].adjustable = true;
+    SDL_strlcpy(rows[n].value, g_ai3_enabled ? on_str : off_str, sizeof(rows[n].value));
+    ++n;
+
+    rows[n] = SwitchMenuRow{};
+    rows[n].label = switch_menu_tr_lang(lang, "译文显示模式", "表示モード", "Display mode");
+    rows[n].action = AI_TRANS_MODE;
+    rows[n].adjustable = true;
+    SDL_strlcpy(rows[n].value,
+                g_ai3_inject_mode
+                    ? switch_menu_tr_lang(lang, "画面注入", "画面置換", "Inject")
+                    : switch_menu_tr_lang(lang, "浮窗字幕", "字幕表示", "Subtitles"),
+                sizeof(rows[n].value));
+    ++n;
+    return n;
+}
+
 void activate(void *context, int action, int direction, char *status)
 {
     (void)direction;
@@ -197,6 +361,19 @@ void activate(void *context, int action, int direction, char *status)
     if (action == CLOSE_GAME) {
         static_cast<Game *>(context)->skip->activate(false);
         system3_modifier_apply_action("sys3_quit_game");
+        return;
+    }
+    if (action == AI_TRANS_ENABLE || action == AI_TRANS_MODE) {
+        ai3_ensure_loaded();
+        if (action == AI_TRANS_ENABLE)
+            g_ai3_enabled = !g_ai3_enabled;
+        else
+            g_ai3_inject_mode = !g_ai3_inject_mode;
+        ai3_apply_and_persist();
+        std::snprintf(status, SWITCH_MENU_STATUS, "%s",
+                      switch_menu_tr_lang(lang, "AI 翻译设置已保存。",
+                                          "AI 翻訳設定を保存しました。",
+                                          "AI translation setting saved."));
         return;
     }
     const Sys3GameSpec *spec = current_spec();
@@ -220,9 +397,9 @@ void activate(void *context, int action, int direction, char *status)
 }
 
 #ifdef ALICEHUB_LINUX
-constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr, nullptr};
+constexpr SwitchMenu menu{"fonts/MTLc3m.ttf", "png", present, capture, options, activate, page_options, nullptr, nullptr, nullptr};
 #else
-constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, nullptr, nullptr, nullptr, nullptr};
+constexpr SwitchMenu menu{"romfs:/fonts/MTLc3m.ttf", "png", present, capture, options, activate, page_options, nullptr, nullptr, nullptr};
 #endif
 }
 
@@ -230,6 +407,7 @@ bool switch_menu_system3_poll(AGS *ags, MsgSkip *skip)
 {
     if (!ags || !skip || !g_renderer)
         return false;
+    g_ai3_loaded = false;
     Game game{ags, skip};
     if (!switch_menu_poll(&menu, &game))
         return false;

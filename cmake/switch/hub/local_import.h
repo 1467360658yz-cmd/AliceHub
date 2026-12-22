@@ -47,6 +47,7 @@ uint16_t import_le16(const unsigned char *);
 uint32_t import_le32(const unsigned char *);
 
 bool import_zip(const char *source, const char *dest, const ImportCallbacks *);
+bool import_archive(const char *source, const char *dest, const ImportCallbacks *);
 bool import_decode_archive_name(const char *raw, size_t len, bool utf8_flag, char out[HUB_PATH_SIZE]);
 bool import_iso(const char *source, const char *dest, const ImportCallbacks *);
 bool import_fdi(const char *source, const char *dest, const ImportCallbacks *);

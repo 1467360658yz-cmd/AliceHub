@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check reproducibility, required adapter markers and package dependency validation."""
 from pathlib import Path
-import importlib.util,subprocess,sys,unittest,re,plistlib
+import importlib.util,json,subprocess,sys,unittest,re,plistlib
 from unittest.mock import patch
 root=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(root/'macos/Scripts'))
@@ -9,6 +9,21 @@ from checked_replace import replace_required
 spec=importlib.util.spec_from_file_location('dependencies',root/'macos/Scripts/check-system-libraries.py')
 deps=importlib.util.module_from_spec(spec);spec.loader.exec_module(deps)
 class AdapterChecks(unittest.TestCase):
+    def test_xcode_target_includes_swift_sources(self):
+        mac = root / 'macos'
+        sources = json.loads((mac / 'project.yml').read_text())['targets']['AliceHub']['sources']
+        expected = set()
+        for item in sources:
+            path = mac / (item if isinstance(item, str) else item['path'])
+            if path.suffix == '.swift':
+                expected.add(path.name)
+            elif path.is_dir():
+                expected.update(p.name for p in path.glob('*.swift'))
+        project = (mac / 'AliceHub.xcodeproj/project.pbxproj').read_text()
+        phase = project.split('/* Begin PBXSourcesBuildPhase section */')[1].split('/* End PBXSourcesBuildPhase section */')[0]
+        actual = set(re.findall(r'/\* (\S+\.swift) in Sources \*/', phase))
+        self.assertFalse(expected - actual, sorted(expected - actual))
+
     def test_native_language_tables_cover_call_sites(self):
         keys=set()
         for directory in ['App','Shared']:

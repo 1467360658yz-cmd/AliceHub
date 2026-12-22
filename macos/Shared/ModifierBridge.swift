@@ -349,10 +349,16 @@ enum ModifierBridge {
     private(set) static var displayScaleEngine: ModifierEngine?
     private(set) static var activeGameID: String?
     private(set) static var activeEngine: ModifierEngine?
+    private(set) static var activeFontID: String = "default"
 
-    static func beginSession(gameID: String, engine: String) {
+    static func beginSession(gameID: String, engine: String, fontID: String = "default") {
         activeGameID = gameID
         activeEngine = ModifierEngine(rawValue: engine)
+        activeFontID = fontID.isEmpty ? "default" : fontID
+    }
+
+    static func setActiveFontID(_ fontID: String) {
+        activeFontID = fontID.isEmpty ? "default" : fontID
     }
 
     static func endSession() {
@@ -360,14 +366,18 @@ enum ModifierBridge {
         activeEngine = nil
         displayScaleGame = nil
         displayScaleEngine = nil
+        activeFontID = "default"
         NotificationCenter.default.post(name: .aliceHubSessionEnded, object: nil)
     }
 
-    static func prepareForLaunch(gameID: String) { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4 }
+    static func prepareForLaunch(gameID: String, fontID: String = "default") { displayScaleGame = gameID; displayScaleEngine = .system4; activeGameID = gameID; activeEngine = .system4; activeFontID = fontID.isEmpty ? "default" : fontID }
 
-    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4) {
+    static func setDisplayScaleGame(_ gameID: String, engine: ModifierEngine = .system4, fontID: String? = nil) {
         displayScaleGame = gameID
         displayScaleEngine = engine
+        if let fontID, !fontID.isEmpty {
+            activeFontID = fontID
+        }
     }
 
     static func clearDisplayScaleGame() {
@@ -382,6 +392,22 @@ enum ModifierBridge {
         func percent(_ scale: GameDisplayScale) -> Int { preview?.0 == scale ? scale.clamped(preview!.1) : scale.percent(for: gameID) }
         MacModifierClient.sendCoalesced(key: "scale", op: "scale", ["font": percent(.font), "scrollbar": percent(.scrollbar)])
     }
+
+    static func applyFontAdjustments(for gameID: String, fontID: String? = nil, config: FontAdjustmentConfig? = nil) {
+        guard displayScaleGame == gameID else { return }
+        let targetEngine = displayScaleEngine ?? activeEngine ?? .system4
+        guard targetEngine == .system4 || targetEngine == .system35 else { return }
+        let fid = (fontID?.isEmpty == false) ? fontID! : activeFontID
+        let resolved = (config ?? FontAdjustmentStore.load(for: gameID, fontID: fid)).normalized()
+        MacModifierClient.sendCoalesced(key: "fontAdjustments", op: "fontAdjustments", [
+            "font": resolved.fontSizePercent,
+            "letterSpacing": resolved.letterSpacingPercent,
+            "lineSpacing": resolved.lineSpacingPercent,
+            "overflowGuard": resolved.overflowGuard,
+        ])
+    }
+
+    static func configureAiTranslation(for engine: ModifierEngine, active: Bool) { AiTranslateSessionBridge.shared.setActiveEngine(active ? engine.rawValue : nil) }
 
     static func applyUpscalerEnvironment(_ config: GameUpscaling.Config) {
         for key in GameUpscaling.Mode.allEnvironmentKeys {
@@ -788,3 +814,41 @@ enum ModifierBridge {
         return object
     }
 }
+
+#if !os(macOS)
+private func alicehubSwiftAiCallbackS4(_ raw: UnsafePointer<CChar>?) {
+    guard let raw else { return }
+    let src = String(cString: raw)
+    AiTranslateSessionBridge.shared.handleCapturedSource(src) { source, translated in
+        source.withCString { s in
+            translated.withCString { t in
+                alicehub_xsystem4_submit_ai_translation(s, t)
+            }
+        }
+    }
+}
+
+private func alicehubSwiftAiCallbackS35(_ raw: UnsafePointer<CChar>?) {
+    guard let raw else { return }
+    let src = String(cString: raw)
+    AiTranslateSessionBridge.shared.handleCapturedSource(src) { source, translated in
+        source.withCString { s in
+            translated.withCString { t in
+                xsystem35_submit_ai_translation(s, t)
+            }
+        }
+    }
+}
+
+private func alicehubSwiftAiCallbackS3(_ raw: UnsafePointer<CChar>?) {
+    guard let raw else { return }
+    let src = String(cString: raw)
+    AiTranslateSessionBridge.shared.handleCapturedSource(src) { source, translated in
+        source.withCString { s in
+            translated.withCString { t in
+                alicehub_s3_submit_ai_translation(s, t)
+            }
+        }
+    }
+}
+#endif

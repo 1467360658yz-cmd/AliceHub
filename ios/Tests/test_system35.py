@@ -120,10 +120,11 @@ static int gfx_renderer, step;
 static void SDL_RenderFlush(int renderer) { (void)renderer; assert(step++ == 0); }
 static void msgskip_syncFile(void) { assert(step++ == 1); }
 static void mixer_pause_all(int paused) { assert(step++ == (paused ? 2 : 0)); }
+static void mixer_retry_audio_device(void) { assert(step++ == 1); }
 ''' + function('xsystem35/src/gfx_video.c', 'static void ios_background_changed(') + r'''
 int main(void) {
     ios_background_changed(1); assert(step == 3);
-    step = 0; ios_background_changed(0); assert(step == 1);
+    step = 0; ios_background_changed(0); assert(step == 2);
 }
 ''')
 

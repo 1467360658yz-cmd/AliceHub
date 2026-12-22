@@ -228,17 +228,37 @@ LaunchPlan Launch::plan(const LaunchRequest &req, bool dryRun)
     env.insert("XSYSTEM4_HOME", xs4Home);
     env.insert("XSYS4_MOD_CONFIG_FILE", xs4Home + QStringLiteral("/modifier_config.json"));
     env.remove("XSYS35_FONT_SCALE");
+    env.remove("XSYS35_LETTER_SPACING");
+    env.remove("XSYS35_LINE_SPACING");
+    env.remove("XSYS35_OVERFLOW_GUARD");
+    env.remove("XSYS4_LETTER_SPACING");
+    env.remove("XSYS4_LINE_SPACING");
+    env.remove("XSYS4_OVERFLOW_GUARD");
+    const int clampedLetter = std::clamp(req.letterSpacing, 50, 200);
+    const int clampedLine = std::clamp(req.lineSpacing, 50, 200);
     if (req.engine == 2) {
         const QString modGameKey = !req.instanceId.isEmpty() ? req.instanceId : req.name;
         setIf(env, "XSYS4_MOD_GAME_KEY", modGameKey);
         env.insert("XSYS4_FONT_SCALE", QString::number(std::clamp(req.fontScale, 75, 160)));
         env.insert("XSYS4_SCROLLBAR_SCALE", QString::number(std::clamp(req.scrollbarScale, 75, 300)));
         env.insert("XSYS4_LAUNCHER_UI_SCALE", QStringLiteral("1"));
+        if (clampedLetter != 100)
+            env.insert("XSYS4_LETTER_SPACING", QString::number(clampedLetter));
+        if (clampedLine != 100)
+            env.insert("XSYS4_LINE_SPACING", QString::number(clampedLine));
+        if (!req.overflowGuard)
+            env.insert("XSYS4_OVERFLOW_GUARD", QStringLiteral("0"));
     } else if (req.engine == 1) {
         env.remove("XSYS4_FONT_SCALE");
         const int clampedFont = std::clamp(req.fontScale, 75, 160);
         if (clampedFont != 100)
             env.insert("XSYS35_FONT_SCALE", QString::number(clampedFont));
+        if (clampedLetter != 100)
+            env.insert("XSYS35_LETTER_SPACING", QString::number(clampedLetter));
+        if (clampedLine != 100)
+            env.insert("XSYS35_LINE_SPACING", QString::number(clampedLine));
+        if (!req.overflowGuard)
+            env.insert("XSYS35_OVERFLOW_GUARD", QStringLiteral("0"));
     }
     setIf(env, "XSYS4_DATA_DIR", req.assetDir);
     setIf(env, "XSYSTEM4_FONT_GOTHIC", asset(req.assetDir, "fonts/VL-Gothic-Regular.ttf"));

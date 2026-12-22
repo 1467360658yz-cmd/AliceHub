@@ -73,6 +73,9 @@
 		F3EE11E80DD626073623B26B /* MacPrivacyMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */; };
 		F5F16D1C9563DA59DC117432 /* SaveManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4602E6B730696F5A3C50A998 /* SaveManagerView.swift */; };
 		FE0E339CEC3E62D48D452AA1 /* GamepadProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F2189FA4CB3DD8EC5246ABB /* GamepadProfile.swift */; };
+		A17EAD0200000000AAAA0001 /* AiTranslateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17EAD0100000000AAAA0001 /* AiTranslateService.swift */; };
+		A17EAD0200000000AAAA0002 /* AiTranslateSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17EAD0100000000AAAA0002 /* AiTranslateSettingsView.swift */; };
+		A17EAD0200000000AAAA0003 /* MacTranslationServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A17EAD0100000000AAAA0003 /* MacTranslationServer.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -144,6 +147,9 @@
 		F73C91A88AD98EFA5AF28571 /* AliceHub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AliceHub.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FC3A66B67B02F5B3DC2E1BE4 /* ModManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModManagerView.swift; sourceTree = "<group>"; };
 		FF4B5628B41E4A88E7DCD6F0 /* HubLocalizedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubLocalizedText.swift; sourceTree = "<group>"; };
+		A17EAD0100000000AAAA0001 /* AiTranslateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AiTranslateService.swift; sourceTree = "<group>"; };
+		A17EAD0100000000AAAA0002 /* AiTranslateSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AiTranslateSettingsView.swift; sourceTree = "<group>"; };
+		A17EAD0100000000AAAA0003 /* MacTranslationServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTranslationServer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -167,6 +173,7 @@
 				E10F8A06C3665C7CCDB65FC2 /* MacPaths.swift */,
 				7C9342DC7412685CB9A29B4F /* MacPreferences.swift */,
 				A8BA2E9436853513D3A2A508 /* MacPrivacyMode.swift */,
+				A17EAD0100000000AAAA0003 /* MacTranslationServer.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -182,6 +189,7 @@
 		90EBD957BDA920D38C0D51AA /* App */ = {
 			isa = PBXGroup;
 			children = (
+				A17EAD0100000000AAAA0001 /* AiTranslateService.swift */,
 				EBA2174E6B78FC460749BEF1 /* ArchiveBridge.c */,
 				1D20338F82797B575375EF12 /* ArchiveExtract.c */,
 				655FDEEDFB0EF960EF3766F7 /* ArchiveExtractor.swift */,
@@ -223,6 +231,7 @@
 		9387C55FB53E92BA84C6E586 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				A17EAD0100000000AAAA0002 /* AiTranslateSettingsView.swift */,
 				A11C0002F000000200000002 /* AllCgSaveCatalog.swift */,
 				E45617EDA869EDF5FFF72C5E /* GameArtwork.swift */,
 				AF8B23196B2C82ECBDA721C5 /* GameDetailView.swift */,
@@ -335,6 +344,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A17EAD0200000000AAAA0001 /* AiTranslateService.swift in Sources */,
+				A17EAD0200000000AAAA0002 /* AiTranslateSettingsView.swift in Sources */,
 				9E4A62A50FA8C5AFD25BEE7D /* AliceHubApp.swift in Sources */,
 				A11C0001F000000100000001 /* AllCgSaveCatalog.swift in Sources */,
 				17EDA9B8543B9BD2185938ED /* ArchiveBridge.c in Sources */,
@@ -377,6 +388,7 @@
 				511139FE53C8B63E2AABE3D2 /* MacPaths.swift in Sources */,
 				71013B95AE41AE14C4793203 /* MacPreferences.swift in Sources */,
 				F3EE11E80DD626073623B26B /* MacPrivacyMode.swift in Sources */,
+				A17EAD0200000000AAAA0003 /* MacTranslationServer.swift in Sources */,
 				5319CCFA0A34C7D48788B4B0 /* ModArchiveExtractor.swift in Sources */,
 				E7BD8A9A79EEADD6E98136AC /* ModCatalog.swift in Sources */,
 				1C5E4B79806FE2A2B1329F58 /* ModInstaller.swift in Sources */,

@@ -75,6 +75,12 @@ class ModifierIPC(unittest.TestCase):
                     send(engine,'speed',speed=200);send(engine,'skip',enabled=True)
                     self.assertEqual(send(engine,'getControls')['speed'],200)
                     self.assertTrue(send(engine,'getControls')['skip'])
+                    send(engine, 'fontAdjustments', font=115, letterSpacing=105, lineSpacing=125, overflowGuard=False)
+                    send(engine, 'fontAdjustments', letterSpacing=110)
+                    settings = send(engine, 'getFontAdjustments')
+                    self.assertEqual((settings['font'], settings['letterSpacing'], settings['lineSpacing'], settings['overflowGuard']),
+                                     (115, 110, 125, False))
+                    self.assertIn('error', send(engine, 'fontAdjustments', lineSpacing='bad'))
                     mix=json.loads(send(engine,'getAudioMixer')['json'])
                     self.assertTrue(mix['supported'])
                     set_reply=send(engine,'setAudioMixer',master=85,bgm=60,se=130,voice=140,muteMask=6)

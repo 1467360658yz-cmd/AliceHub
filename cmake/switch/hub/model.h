@@ -31,10 +31,14 @@ const char *hub_root(void);
 #define HUB_ENCODING_SETTING ".alicehub-text-encoding"
 #define HUB_UPSCALER_SETTING ".alicehub-upscaler"
 #define HUB_FONT_SCALE_SETTING ".alicehub_font_scale"
+#define HUB_FONT_ADJ_SETTING ".alicehub_font_adj"
 #define HUB_AUDIO_MIXER_SETTING ".alicehub_audio_mixer"
 #define HUB_FONT_SCALE_MIN 75
 #define HUB_FONT_SCALE_MAX 160
 #define HUB_FONT_SCALE_DEFAULT 100
+#define HUB_FONT_SPACING_MIN 50
+#define HUB_FONT_SPACING_MAX 200
+#define HUB_FONT_SPACING_DEFAULT 100
 #define HUB_ENTRY_SAVES ".launch-entries"
 #define HUB_DSR_SUFFIX "__SaveDataDSR"
 
@@ -128,6 +132,13 @@ typedef struct {
 } HubAudioMixerConfig;
 
 typedef struct {
+    int font_scale_pct;
+    int letter_spacing_pct;
+    int line_spacing_pct;
+    bool overflow_guard;
+} HubFontAdjustmentConfig;
+
+typedef struct {
     HubGame game;
     char error[512];
 } HubHandoff;
@@ -159,6 +170,12 @@ HubUpscalingConfig hub_game_upscaler_config_get(const char *dir);
 bool hub_game_upscaler_config_set(const char *dir, const HubUpscalingConfig *cfg);
 int hub_game_font_scale_get(const char *dir);
 bool hub_game_font_scale_set(const char *dir, int pct);
+HubFontAdjustmentConfig hub_font_adj_defaults(void);
+void hub_font_adj_normalize(HubFontAdjustmentConfig *cfg);
+bool hub_font_adj_is_default(const HubFontAdjustmentConfig *cfg);
+bool hub_compute_file_md5_hex(const char *path, char out[33]);
+HubFontAdjustmentConfig hub_game_font_adj_get(const char *dir, const char *font_id);
+bool hub_game_font_adj_set(const char *dir, const char *font_id, const HubFontAdjustmentConfig *cfg);
 HubAudioMixerConfig hub_audio_mixer_defaults(void);
 void hub_audio_mixer_normalize(HubAudioMixerConfig *cfg);
 bool hub_audio_mixer_is_default(const HubAudioMixerConfig *cfg);

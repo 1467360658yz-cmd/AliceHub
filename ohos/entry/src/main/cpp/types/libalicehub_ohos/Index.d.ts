@@ -62,9 +62,11 @@ export const getAudioMixerJson: () => string;
 export const saveScreenshot: (outputPath: string) => boolean;
 export const saveScreenshotAsync: (outputPath: string) => Promise<boolean>;
 
-// Font scale, scrollbar scale & upscaler hot-switch
+// Font scale, scrollbar scale, typography adjustments & upscaler hot-switch
 export const setFontScale: (percent: number, scrollbarPercent?: number) => void;
 export const getFontScale: () => number;
+export const setFontAdjustments: (letterSpacingPercent: number, lineSpacingPercent: number, overflowGuard: boolean) => void;
+export const getFontAdjustmentsJson: () => string;
 export const setUpscaler: (mode: string, strength: number, vibrance: number, gamma: number) => boolean;
 
 // Quick-save 10 slots (System 4)
@@ -90,9 +92,16 @@ export const clearVirtualInputs: () => void;
 export const sendKeyEvent: (sdlScancode: number, pressed: boolean) => void;
 export const sendMouseButton: (button: number, pressed: boolean) => void;
 
-// AI Translation hook (System 4)
+// AI Translation hook (System 4 / System 3.5 / System 3)
 export const setAiTranslateCallback: (
   callback: ((sourceText: string) => void) | null
 ) => void;
 export const submitAiTranslation: (sourceText: string, translatedText: string) => void;
 export const setAiTranslateEnabled: (enabled: boolean, prefetch: boolean) => void;
+
+// Offline Rance 10 save editor & PC save export (via libxsystem4.so)
+export const readLocalSaveSummary: (path: string) => string;
+export const writeLocalSaveMod: (path: string, modJson: string) => boolean;
+export const readGlobalSaveSummary: (globalPath: string, collectionPath: string) => string;
+export const writeGlobalSaveMod: (globalPath: string, collectionPath: string, modJson: string) => boolean;
+export const exportPcSaveFile: (srcPath: string, dstPath: string) => boolean;

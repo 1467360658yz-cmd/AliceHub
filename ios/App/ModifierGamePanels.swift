@@ -53,31 +53,47 @@ struct ModifierCharacter: Identifiable {
     let name: String
     let state: [String: Any]
     var id: [String: Int] { target }
-    var isAllTargets: Bool { target["target"] == -1 || target["charIdx"] == -1 }
+    var isAllTargets: Bool { target["target"] == -1 || target["charIdx"] == -1 || target["index"] == -1 }
 }
 
 struct ModifierCharacters {
     let prefix: String
     let fields: [ModifierField]
     let boost: [String: Any]
+    var listKey: String? = nil
+    var editKey: String? = nil
+    var indexKey: String? = nil
+    var scopeKey: String? = nil
+    var customTitle: String? = nil
+    var includeAllRow: Bool = true
 
-    var title: String { prefix == "sr" ? "武将属性" : "角色属性" }
+    var title: String { customTitle ?? (prefix == "sr" ? "武将属性" : "角色属性") }
 
     func rows(in state: [String: Any], localize: (String) -> String = { $0 }) -> [ModifierCharacter] {
         let isSengoku = prefix == "sr"
-        let characters = (state["\(prefix)Characters"] as? [[String: Any]] ?? []).compactMap { row -> ModifierCharacter? in
-            guard let index = ModifierBridge.integer(row[isSengoku ? "charIdx" : "index"]), index >= 0 else { return nil }
-            var target = [isSengoku ? "charIdx" : "target": index]
+        let resolvedListKey = listKey ?? "\(prefix)Characters"
+        let resolvedIndexKey = indexKey ?? (isSengoku ? "charIdx" : "target")
+        let rowIndexKey = isSengoku ? "charIdx" : "index"
+        let characters = (state[resolvedListKey] as? [[String: Any]] ?? []).compactMap { row -> ModifierCharacter? in
+            guard let index = ModifierBridge.integer(row[rowIndexKey]), index >= 0 else { return nil }
+            var target = [resolvedIndexKey: index]
             if isSengoku {
                 guard let faction = ModifierBridge.integer(row["factionIdx"]) else { return nil }
                 target["factionIdx"] = faction
+            } else if let scopeKey, let scopeVal = ModifierBridge.integer(row[scopeKey]) {
+                target[scopeKey] = scopeVal
             }
             let name = row["name"] as? String ?? ""
             return ModifierCharacter(target: target, name: name.isEmpty ? "#\(index)" : name, state: row)
         }
         guard let first = characters.first else { return [] }
-        var target = [isSengoku ? "charIdx" : "target": -1]
-        target["factionIdx"] = first.target["factionIdx"]
+        guard includeAllRow else { return characters }
+        var target = [resolvedIndexKey: -1]
+        if isSengoku {
+            target["factionIdx"] = first.target["factionIdx"]
+        } else if let scopeKey, let scopeVal = first.target[scopeKey] {
+            target[scopeKey] = scopeVal
+        }
         return [ModifierCharacter(target: target, name: localize(isSengoku ? "全体武将" : "全体角色"), state: [:])] + characters
     }
 
@@ -87,7 +103,7 @@ struct ModifierCharacters {
             payload["resetAction"] = resetAction != 0
         }
         for (key, value) in character.target { payload[key] = value }
-        return ["\(prefix)CharEdit": payload]
+        return [editKey ?? "\(prefix)CharEdit": payload]
     }
 }
 
@@ -696,6 +712,65 @@ struct ModifierGamePanel {
         cheat("在籍战斗成员全员 HP·MP·怒气回满", ["ddBattleHealAllies": true]),
         cheat("我方全员战斗强化", ["ddBattleBoostAllies": true]),
     ]
+
+    static let dohnaResources: [ModifierField] = [
+        .init("ddMoney", "资金", stateKey: "money"),
+        .init("ddTp", "当前调教点 TP", stateKey: "tp"),
+        .init("ddTpMax", "调教点上限", stateKey: "tpMax"),
+    ]
+
+    static let dohnaPlayers = ModifierCharacters(
+        prefix: "dd",
+        fields: [
+            .init("lv", "等级"), .init("hp", "当前 HP"), .init("hpMax", "最大 HP"),
+            .init("mp", "当前 MP"), .init("mpMax", "最大 MP"),
+            .init("vp", "当前怒气 VP"), .init("vpMax", "最大怒气 VP"),
+            .init("atk", "攻击"), .init("def", "防御"), .init("spd", "速度"),
+            .init("hit", "命中"), .init("eva", "回避"), .init("exp", "经验"), .init("love", "好感度"),
+        ],
+        boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "mp": 999, "mpMax": 999, "atk": 999, "def": 999, "spd": 999, "love": 999],
+        listKey: "ddPlayers",
+        editKey: "ddPlayerEdit",
+        indexKey: "target",
+        customTitle: "战斗成员属性"
+    )
+
+    static let dohnaWorkers = ModifierCharacters(
+        prefix: "dd",
+        fields: [
+            .init("looks", "容貌"), .init("tech", "技巧"),
+            .init("mental", "精神"), .init("mentalMax", "精神上限"),
+            .init("contraceptive", "避孕药"), .init("rank", "评级"),
+            .init("rarity", "稀有度"), .init("stamina", "体力"),
+        ],
+        boost: ["looks": 99, "tech": 99, "mental": 999, "mentalMax": 999, "contraceptive": 99, "rank": 6, "rarity": 5],
+        listKey: "ddWorkers",
+        editKey: "ddWorkerEdit",
+        indexKey: "index",
+        scopeKey: "scope",
+        customTitle: "人材属性",
+        includeAllRow: false
+    )
+
+    static let evenicleResources: [ModifierField] = [
+        .init("evMoney", "所持金", stateKey: "money"),
+    ]
+
+    static let evenicleCharacters = ModifierCharacters(
+        prefix: "ev",
+        fields: [
+            .init("lv", "等级"), .init("exp", "经验"),
+            .init("hp", "当前 HP"), .init("hpMax", "最大 HP"),
+            .init("atk", "攻击"), .init("def", "防御"), .init("mag", "魔力"),
+            .init("mdef", "魔防"), .init("spd", "速度"),
+            .init("skillP", "技能点"), .init("bp", "BP"),
+        ],
+        boost: ["lv": 99, "hp": 9999, "hpMax": 9999, "atk": 999, "def": 999, "mag": 999, "mdef": 999, "spd": 999, "skillP": 999, "bp": 5, "fullHeal": true],
+        listKey: "evCharacters",
+        editKey: "evCharEdit",
+        indexKey: "target",
+        customTitle: "角色属性"
+    )
 
     static let escalayer = ModifierGame(id: "escalayer", name: "超昂天使", lockGame: nil,
         locks: locks(["锁定满 HP", "锁定满 Libido", "敌方 1 HP", "锁定高爱情度"]),

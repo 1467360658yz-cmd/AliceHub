@@ -20,4 +20,15 @@ int alicehub_s3_get_game_locks(const char *game_id);
 void alicehub_s3_apply_action(const char *action_spec);
 void alicehub_s3_request_restart(void);
 bool alicehub_s3_save_screenshot(const char *path);
+typedef void (*alicehub_ai_translate_cb_t)(const char *source_utf8);
+void alicehub_xsystem4_set_ai_callback(alicehub_ai_translate_cb_t cb);
+void alicehub_xsystem4_submit_ai_translation(const char *source_utf8, const char *translated_utf8);
+void alicehub_xsystem4_set_ai_enabled(bool enabled, bool prefetch);
+void alicehub_xsystem4_set_text_capture_enabled(bool enabled);
+char *alicehub_xsystem4_poll_captured_text(int64_t after_seq);
+void alicehub_s3_set_ai_callback(void (*cb)(const char *));
+void alicehub_s3_submit_ai_translation(const char *source_utf8, const char *translated_utf8);
+void alicehub_s3_set_ai_enabled(bool enabled, bool prefetch);
+void alicehub_s3_set_text_capture_enabled(bool enabled);
+char *alicehub_s3_poll_captured_text(int64_t after_seq);
 #include "modifier_api.h"

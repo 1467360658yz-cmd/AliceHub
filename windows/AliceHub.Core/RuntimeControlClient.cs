@@ -449,6 +449,32 @@ public sealed class RuntimeControlClient : IDisposable
         return doc is not null && GetBool(doc.RootElement, "value");
     }
 
+    public async Task<bool> SetFontAdjustmentsAsync(
+        int fontPercent,
+        int letterSpacingPercent,
+        int lineSpacingPercent,
+        bool overflowGuard,
+        int scrollbarPercent = DefaultUiScalePercent,
+        CancellationToken ct = default)
+    {
+        int clampedFont = ClampFontScale(fontPercent);
+        int clampedLetter = Math.Clamp(letterSpacingPercent, 50, 200);
+        int clampedLine = Math.Clamp(lineSpacingPercent, 50, 200);
+        int clampedScrollbar = ClampScrollbarScale(scrollbarPercent);
+        using var doc = await SendRequestAsync(
+            "fontAdjustments",
+            new Dictionary<string, object?>
+            {
+                ["font"] = clampedFont,
+                ["letterSpacing"] = clampedLetter,
+                ["lineSpacing"] = clampedLine,
+                ["overflowGuard"] = overflowGuard,
+                ["scrollbar"] = clampedScrollbar,
+            },
+            ct).ConfigureAwait(false);
+        return doc is not null && GetBool(doc.RootElement, "value");
+    }
+
     public async Task<bool> SetUpscalerAsync(GameUpscalingConfig config, CancellationToken ct = default)
     {
         GameUpscalingConfig n = config.Normalized();

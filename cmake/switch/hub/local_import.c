@@ -574,6 +574,10 @@ static bool copy_tree(const char *from, const char *to, unsigned depth, const Im
 static bool unpack(const char *source, const char *dest, const ImportCallbacks *cb)
 {
     if (import_suffix(source, ".zip")) return import_zip(source, dest, cb);
+#ifdef ALICEHUB_HAS_LIBARCHIVE
+    if (import_suffix(source, ".rar") || import_suffix(source, ".7z"))
+        return import_archive(source, dest, cb);
+#endif
     if (import_suffix(source, ".iso") || import_suffix(source, ".mdf")) return import_iso(source, dest, cb);
     if (import_is_pc98_image(source)) return import_fdi(source, dest, cb);
     return false;
@@ -1034,7 +1038,8 @@ bool hub_local_import(const char *root, const char *source, const ImportCallback
     if (!direct_set && !scan_roots(search, 0, &primary, cb))
         goto done;
     char images_dir[HUB_PATH_SIZE];
-    if (!*primary.path && (folder || direct_set || import_suffix(source, ".zip"))) {
+    if (!*primary.path && (folder || direct_set || import_suffix(source, ".zip") ||
+                           import_suffix(source, ".rar") || import_suffix(source, ".7z"))) {
         bool found;
         why = "Could not read the disc set. Choose one game folder or one numbered set of ISO images.";
         if (!import_path(images_dir, work, "discs") ||

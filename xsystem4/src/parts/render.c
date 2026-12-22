@@ -786,6 +786,19 @@ static int font_scale_layout_pct = 100;
 static int font_scale_layout_letter_spacing = 100;
 static int font_scale_layout_line_spacing = 100;
 static int font_scale_layout_overflow_guard = 1;
+static struct parts_mixed_display_ops s_mixed_display_ops = {0};
+static uint64_t mixed_display_layout_gen = 0;
+static struct parts_context *mixed_display_layout_ctx = NULL;
+
+void parts_register_mixed_display_ops(const struct parts_mixed_display_ops *ops)
+{
+	if (ops)
+		s_mixed_display_ops = *ops;
+	else
+		memset(&s_mixed_display_ops, 0, sizeof(s_mixed_display_ops));
+	mixed_display_layout_gen = 0;
+	mixed_display_layout_ctx = NULL;
+}
 
 struct fs_text_item {
 	struct parts *p;
@@ -1522,6 +1535,448 @@ static void parts_ensure_font_scale_layout(void)
 	}
 }
 
+struct mixed_char_item {
+	struct parts *p;
+	struct parts_text *t;
+	struct parts_construction_process *cproc;
+	float sx, sy;
+	float orig_x0, orig_y0, orig_x1, orig_y1;
+	float orig_h;
+	char raw[16];
+	char cur_disp[16];
+	uint8_t raw_len;
+	bool in_run;
+};
+
+struct mixed_char_run {
+	int start;
+	int count;
+	float orig_x0, orig_y0, orig_x1, orig_y1;
+	float orig_h;
+};
+
+static struct mixed_char_item *mixed_scratch_items = NULL;
+static int mixed_scratch_items_cap = 0;
+static struct mixed_char_run *mixed_scratch_runs = NULL;
+static int mixed_scratch_runs_cap = 0;
+
+static bool mixed_extract_text_part(const struct parts_text *t, char raw[16],
+		char disp[16], uint8_t *len_out)
+{
+	if (!t || t->nr_lines != 1 || !t->lines || t->lines[0].nr_chars <= 0)
+		return false;
+	const struct parts_text_line *line = &t->lines[0];
+	if (line->nr_chars > 1) {
+		for (int i = 0; i < line->nr_chars; i++) {
+			if (!fs_is_dash_glyph(line->chars[i].ch))
+				return false;
+		}
+	}
+	size_t off = 0;
+	for (int i = 0; i < line->nr_chars; i++) {
+		size_t clen = strlen(line->chars[i].ch);
+		if (!clen || line->chars[i].ch[0] == '\r' || line->chars[i].ch[0] == '\n')
+			return false;
+		if (off + clen >= 16)
+			return false;
+		memcpy(raw + off, line->chars[i].ch, clen);
+		const char *d = line->chars[i].display_ch[0] ? line->chars[i].display_ch : line->chars[i].ch;
+		memcpy(disp + off, d, clen);
+		off += clen;
+	}
+	if (!off)
+		return false;
+	raw[off] = '\0';
+	disp[off] = '\0';
+	*len_out = (uint8_t)off;
+	return true;
+}
+
+static int mixed_cmp_layer_key(const struct mixed_char_item *a, const struct mixed_char_item *b)
+{
+	if (a->p->sp.z != b->p->sp.z)
+		return a->p->sp.z < b->p->sp.z ? -1 : 1;
+	if (a->p->controller_no != b->p->controller_no)
+		return a->p->controller_no < b->p->controller_no ? -1 : 1;
+	if (a->p->message_window != b->p->message_window)
+		return a->p->message_window < b->p->message_window ? -1 : 1;
+	if (a->p->clickable != b->p->clickable)
+		return a->p->clickable < b->p->clickable ? -1 : 1;
+	if (a->p->alpha_clipper_parts_no != b->p->alpha_clipper_parts_no)
+		return a->p->alpha_clipper_parts_no < b->p->alpha_clipper_parts_no ? -1 : 1;
+	if (a->p->enable_clip_area != b->p->enable_clip_area)
+		return a->p->enable_clip_area < b->p->enable_clip_area ? -1 : 1;
+	if (a->p->enable_clip_area) {
+		if (a->p->clip_area.x != b->p->clip_area.x)
+			return a->p->clip_area.x < b->p->clip_area.x ? -1 : 1;
+		if (a->p->clip_area.y != b->p->clip_area.y)
+			return a->p->clip_area.y < b->p->clip_area.y ? -1 : 1;
+		if (a->p->clip_area.w != b->p->clip_area.w)
+			return a->p->clip_area.w < b->p->clip_area.w ? -1 : 1;
+		if (a->p->clip_area.h != b->p->clip_area.h)
+			return a->p->clip_area.h < b->p->clip_area.h ? -1 : 1;
+	}
+	int qsx_a = (int)lroundf(a->sx * 100.0f);
+	int qsx_b = (int)lroundf(b->sx * 100.0f);
+	if (qsx_a != qsx_b)
+		return qsx_a < qsx_b ? -1 : 1;
+	int qsy_a = (int)lroundf(a->sy * 100.0f);
+	int qsy_b = (int)lroundf(b->sy * 100.0f);
+	if (qsy_a != qsy_b)
+		return qsy_a < qsy_b ? -1 : 1;
+	return 0;
+}
+
+static int mixed_cmp_item_group(const void *va, const void *vb)
+{
+	const struct mixed_char_item *a = va;
+	const struct mixed_char_item *b = vb;
+	int c = mixed_cmp_layer_key(a, b);
+	if (c)
+		return c;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	return a->p->no < b->p->no ? -1 : (a->p->no > b->p->no ? 1 : 0);
+}
+
+static int mixed_cmp_item_x(const void *va, const void *vb)
+{
+	const struct mixed_char_item *a = va;
+	const struct mixed_char_item *b = vb;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	return a->p->no < b->p->no ? -1 : (a->p->no > b->p->no ? 1 : 0);
+}
+
+static int mixed_cmp_run_pos(const void *va, const void *vb)
+{
+	const struct mixed_char_run *a = va;
+	const struct mixed_char_run *b = vb;
+	if (a->orig_y0 != b->orig_y0)
+		return a->orig_y0 < b->orig_y0 ? -1 : 1;
+	if (a->orig_x0 != b->orig_x0)
+		return a->orig_x0 < b->orig_x0 ? -1 : 1;
+	return a->start < b->start ? -1 : (a->start > b->start ? 1 : 0);
+}
+
+static bool mixed_apply_item_display(struct mixed_char_item *it, const char *want,
+		bool *pass_suspended, bool *resume_pass)
+{
+	if (memcmp(it->cur_disp, want, it->raw_len) == 0)
+		return false;
+	char buf[16];
+	memcpy(buf, want, it->raw_len);
+	buf[it->raw_len] = '\0';
+	if (!*pass_suspended) {
+		*resume_pass = parts_render_pass_suspend();
+		*pass_suspended = true;
+	}
+	bool changed = false;
+	if (it->t && s_mixed_display_ops.set_text_display) {
+		changed = s_mixed_display_ops.set_text_display(it->p, it->t, buf);
+	} else if (it->cproc && s_mixed_display_ops.set_cproc_display) {
+		changed = s_mixed_display_ops.set_cproc_display(it->p, it->cproc, buf);
+	}
+	if (changed)
+		memcpy(it->cur_disp, buf, (size_t)it->raw_len + 1u);
+	return changed;
+}
+
+static void mixed_resolve_layer_group(struct mixed_char_item *items, int count,
+		bool *pass_suspended, bool *resume_pass, bool *any_changed)
+{
+	if (count > mixed_scratch_runs_cap) {
+		int new_cap = mixed_scratch_runs_cap ? mixed_scratch_runs_cap * 2 : 64;
+		while (new_cap < count)
+			new_cap *= 2;
+		mixed_scratch_runs = xrealloc_array(mixed_scratch_runs,
+			(size_t)mixed_scratch_runs_cap, (size_t)new_cap,
+			sizeof(*mixed_scratch_runs));
+		mixed_scratch_runs_cap = new_cap;
+	}
+	struct mixed_char_run *runs = mixed_scratch_runs;
+	memset(runs, 0, (size_t)count * sizeof(*runs));
+	int nr_runs = 0;
+
+	int row_start = 0;
+	while (row_start < count) {
+		float row_y0 = items[row_start].orig_y0;
+		float row_y1 = items[row_start].orig_y1;
+		int row_end = row_start + 1;
+		while (row_end < count) {
+			float y_ov = fminf(row_y1, items[row_end].orig_y1)
+				- fmaxf(row_y0, items[row_end].orig_y0);
+			float min_h = fminf(row_y1 - row_y0, items[row_end].orig_h);
+			if (min_h <= 0.0f || y_ov < min_h * 0.5f)
+				break;
+			if (items[row_end].orig_y0 < row_y0) row_y0 = items[row_end].orig_y0;
+			if (items[row_end].orig_y1 > row_y1) row_y1 = items[row_end].orig_y1;
+			row_end++;
+		}
+		if (row_end - row_start > 1)
+			qsort(&items[row_start], (size_t)(row_end - row_start), sizeof(*items), mixed_cmp_item_x);
+
+		int i = row_start;
+		while (i < row_end) {
+			int j = i + 1;
+			while (j < row_end) {
+				float orig_gap = items[j].orig_x0 - items[j - 1].orig_x1;
+				float ref_h = fmaxf(items[j - 1].orig_h, items[j].orig_h);
+				float min_h = fminf(items[j - 1].orig_h, items[j].orig_h);
+				if (orig_gap < -ref_h * 0.5f || orig_gap > ref_h * 2.5f + 8.0f || ref_h > min_h * 2.0f)
+					break;
+				j++;
+			}
+			if (j - i >= 2) {
+				struct mixed_char_run *r = &runs[nr_runs++];
+				r->start = i;
+				r->count = j - i;
+				r->orig_x0 = items[i].orig_x0;
+				r->orig_x1 = items[j - 1].orig_x1;
+				r->orig_y0 = items[i].orig_y0;
+				r->orig_y1 = items[i].orig_y1;
+				r->orig_h = items[i].orig_h;
+				for (int k = i; k < j; k++) {
+					items[k].in_run = true;
+					if (items[k].orig_y0 < r->orig_y0) r->orig_y0 = items[k].orig_y0;
+					if (items[k].orig_y1 > r->orig_y1) r->orig_y1 = items[k].orig_y1;
+					if (items[k].orig_h > r->orig_h) r->orig_h = items[k].orig_h;
+				}
+			}
+			i = j;
+		}
+		row_start = row_end;
+	}
+
+	// Promote single-char continuation lines directly aligned with a multi-char run.
+	int base_runs = nr_runs;
+	for (int i = 0; i < count && base_runs > 0; i++) {
+		if (items[i].in_run)
+			continue;
+		for (int r = 0; r < base_runs; r++) {
+			float ref_h = fmaxf(runs[r].orig_h, items[i].orig_h);
+			float min_h = fminf(runs[r].orig_h, items[i].orig_h);
+			if (ref_h > min_h * 1.4f)
+				continue;
+			float vgap_below = items[i].orig_y0 - runs[r].orig_y1;
+			float vgap_above = runs[r].orig_y0 - items[i].orig_y1;
+			bool vert_adj = (vgap_below >= -ref_h * 0.5f && vgap_below <= ref_h * 1.15f + 8.0f) ||
+				(vgap_above >= -ref_h * 0.5f && vgap_above <= ref_h * 1.15f + 8.0f);
+			bool x_aligned = items[i].orig_x0 >= runs[r].orig_x0 - ref_h &&
+				items[i].orig_x0 <= runs[r].orig_x0 + ref_h * 2.5f;
+			if (vert_adj && x_aligned) {
+				items[i].in_run = true;
+				struct mixed_char_run *nr = &runs[nr_runs++];
+				nr->start = i;
+				nr->count = 1;
+				nr->orig_x0 = items[i].orig_x0;
+				nr->orig_x1 = items[i].orig_x1;
+				nr->orig_y0 = items[i].orig_y0;
+				nr->orig_y1 = items[i].orig_y1;
+				nr->orig_h = items[i].orig_h;
+				break;
+			}
+		}
+	}
+
+	if (nr_runs > 0) {
+		if (nr_runs > 1)
+			qsort(runs, (size_t)nr_runs, sizeof(*runs), mixed_cmp_run_pos);
+
+		size_t *offs = xmalloc((size_t)count * sizeof(*offs));
+		int p0 = 0;
+		while (p0 < nr_runs) {
+			int p1 = p0 + 1;
+			while (p1 < nr_runs) {
+				const struct mixed_char_run *prev = &runs[p1 - 1];
+				const struct mixed_char_run *cur = &runs[p1];
+				float vgap = cur->orig_y0 - prev->orig_y1;
+				float ref_h = fmaxf(prev->orig_h, cur->orig_h);
+				float min_h = fminf(prev->orig_h, cur->orig_h);
+				bool horiz = (fminf(cur->orig_x1, prev->orig_x1) > fmaxf(cur->orig_x0, prev->orig_x0)) ||
+					fabsf(cur->orig_x0 - prev->orig_x0) <= ref_h * 2.5f;
+				if (ref_h > min_h * 1.4f || vgap < -ref_h * 0.5f || vgap > ref_h * 1.15f + 8.0f || !horiz)
+					break;
+				p1++;
+			}
+			size_t total_cap = 1;
+			int total_items = 0;
+			for (int r = p0; r < p1; r++) {
+				for (int k = 0; k < runs[r].count; k++) {
+					total_cap += (size_t)items[runs[r].start + k].raw_len + 2u;
+					total_items++;
+				}
+			}
+			if (total_items >= 2) {
+				char *joined = xmalloc(total_cap);
+				size_t pos = 0;
+				int seq = 0;
+				for (int r = p0; r < p1; r++) {
+					if (r > p0)
+						joined[pos++] = '\n';
+					for (int k = 0; k < runs[r].count; k++) {
+						const struct mixed_char_item *it = &items[runs[r].start + k];
+						if (k > 0) {
+							const struct mixed_char_item *prev = &items[runs[r].start + k - 1];
+							float gap = it->orig_x0 - prev->orig_x1;
+							float ref_h = fmaxf(prev->orig_h, it->orig_h);
+							if (gap > ref_h * 0.65f)
+								joined[pos++] = ' ';
+						}
+						offs[seq++] = pos;
+						memcpy(joined + pos, it->raw, it->raw_len);
+						pos += it->raw_len;
+					}
+				}
+				joined[pos] = '\0';
+				char *display = s_mixed_display_ops.prepare_display(joined);
+				const char *target = (display && strlen(display) == pos) ? display : joined;
+				seq = 0;
+				for (int r = p0; r < p1; r++) {
+					for (int k = 0; k < runs[r].count; k++) {
+						struct mixed_char_item *it = &items[runs[r].start + k];
+						if (mixed_apply_item_display(it, target + offs[seq], pass_suspended, resume_pass))
+							*any_changed = true;
+						seq++;
+					}
+				}
+				free(display);
+				free(joined);
+			}
+			p0 = p1;
+		}
+		free(offs);
+	}
+
+	// Standalone char parts that are not in any multi-char run must reflect their standalone display.
+	for (int i = 0; i < count; i++) {
+		if (items[i].in_run)
+			continue;
+		char *standalone = s_mixed_display_ops.prepare_display(items[i].raw);
+		const char *target = (standalone && strlen(standalone) == items[i].raw_len)
+			? standalone : items[i].raw;
+		if (mixed_apply_item_display(&items[i], target, pass_suspended, resume_pass))
+			*any_changed = true;
+		free(standalone);
+	}
+}
+
+// Resolve full-line/paragraph mixed GBK/CP932 display text for per-character Parts
+// (e.g. Rance 08 / Rance 01 / Rance 03 / Evenicle CMessageTextView char-by-char dialogue)
+// without mutating canonical raw bytes stored in each part.
+static void parts_ensure_mixed_char_run_display(void)
+{
+	if (!parts_current || !s_mixed_display_ops.uses_mixed || !s_mixed_display_ops.prepare_display)
+		return;
+	if (!s_mixed_display_ops.uses_mixed())
+		return;
+	uint64_t text_gen = parts_get_text_layout_gen();
+	if (mixed_display_layout_gen == text_gen && mixed_display_layout_ctx == parts_current)
+		return;
+	mixed_display_layout_gen = text_gen;
+	mixed_display_layout_ctx = parts_current;
+
+	int count = 0;
+	parts_list_ensure_sorted(parts_current);
+	struct parts *p;
+	PARTS_LIST_FOREACH(p) {
+		if (p->textures_suspended || !parts_is_visible(p))
+			continue;
+		if (p->message_box || p->scrollbar || p->widget || p->panel || p->component_type == 4)
+			continue;
+		int st_idx = (p->state >= 0 && p->state < PARTS_NR_STATES) ? p->state : 0;
+		struct parts_state *st = &p->states[st_idx];
+		struct parts_text *t = NULL;
+		struct parts_construction_process *cproc = NULL;
+		char raw[16], cur_disp[16];
+		uint8_t raw_len = 0;
+		int orig_w = 0, orig_h = 0;
+		if (st->type == PARTS_TEXT) {
+			t = &st->text;
+			if (!t->nr_lines || t->orig_w <= 0 || t->orig_h <= 0)
+				continue;
+			if (!mixed_extract_text_part(t, raw, cur_disp, &raw_len))
+				continue;
+			orig_w = t->orig_w;
+			orig_h = t->orig_h;
+		} else if (st->type == PARTS_CONSTRUCTION_PROCESS && st->cproc.single_char_valid) {
+			cproc = &st->cproc;
+			size_t rlen = strlen(cproc->single_char_raw);
+			if (!rlen || rlen >= sizeof(raw) || cproc->common.w <= 0 || cproc->common.h <= 0)
+				continue;
+			memcpy(raw, cproc->single_char_raw, rlen + 1);
+			const char *d = cproc->single_char_display[0] ? cproc->single_char_display : cproc->single_char_raw;
+			memcpy(cur_disp, d, rlen + 1);
+			raw_len = (uint8_t)rlen;
+			orig_w = cproc->common.w;
+			orig_h = cproc->common.h;
+		} else {
+			continue;
+		}
+		if (p->reverse_lr || p->reverse_tb)
+			continue;
+		mat4 wm;
+		parts_world_matrix(p, wm);
+		if (fabsf(wm[0][1]) > 0.01f || fabsf(wm[1][0]) > 0.01f)
+			continue;
+		float sx = wm[0][0];
+		float sy = wm[1][1];
+		if (sx <= 0.01f || sy <= 0.01f)
+			continue;
+
+		if (count >= mixed_scratch_items_cap) {
+			int new_cap = mixed_scratch_items_cap ? mixed_scratch_items_cap * 2 : 64;
+			mixed_scratch_items = xrealloc_array(mixed_scratch_items,
+				(size_t)mixed_scratch_items_cap, (size_t)new_cap,
+				sizeof(*mixed_scratch_items));
+			mixed_scratch_items_cap = new_cap;
+		}
+		Point orig_off = fs_origin_offset(p->origin_mode, orig_w, orig_h);
+		struct mixed_char_item *it = &mixed_scratch_items[count++];
+		memset(it, 0, sizeof(*it));
+		it->p = p;
+		it->t = t;
+		it->cproc = cproc;
+		it->sx = sx;
+		it->sy = sy;
+		it->orig_h = (float)orig_h * sy;
+		it->orig_x0 = wm[3][0] + (float)orig_off.x * sx;
+		it->orig_y0 = wm[3][1] + (float)orig_off.y * sy;
+		it->orig_x1 = it->orig_x0 + (float)orig_w * sx;
+		it->orig_y1 = it->orig_y0 + it->orig_h;
+		memcpy(it->raw, raw, (size_t)raw_len + 1u);
+		memcpy(it->cur_disp, cur_disp, (size_t)raw_len + 1u);
+		it->raw_len = raw_len;
+	}
+
+	if (count <= 0)
+		return;
+
+	struct mixed_char_item *items = mixed_scratch_items;
+	if (count > 1)
+		qsort(items, (size_t)count, sizeof(*items), mixed_cmp_item_group);
+
+	bool pass_suspended = false;
+	bool resume_pass = false;
+	bool any_changed = false;
+	int g0 = 0;
+	while (g0 < count) {
+		int g1 = g0 + 1;
+		while (g1 < count && mixed_cmp_layer_key(&items[g0], &items[g1]) == 0)
+			g1++;
+		mixed_resolve_layer_group(&items[g0], g1 - g0, &pass_suspended, &resume_pass, &any_changed);
+		g0 = g1;
+	}
+	if (pass_suspended)
+		parts_render_pass_resume(resume_pass);
+	if (any_changed)
+		font_scale_layout_gen = 0;
+}
+
 static void quad_batch_push_affine(struct texture *texture, mat4 base,
 		float lx0, float ly0, float lx1, float ly1,
 		float u0, float v0, float u1, float v1,
@@ -1631,6 +2086,8 @@ static void parts_render_text(struct parts *parts, struct parts_text *t,
 
 	mat4 base;
 	parts_world_matrix(parts, base);
+	if (!message && !parts->widget && parts->component_type != 4)
+		parts_ensure_mixed_char_run_display();
 	if (!message && !parts->widget && parts->component_type != 4 &&
 			(parts_get_modifier_font_scale() != 100 || gfx_get_letter_spacing_pct() != 100
 				|| gfx_get_line_spacing_pct() != 100)) {
@@ -2549,6 +3006,8 @@ static void parts_render_state(struct parts *parts, struct parts_state *state, b
 				break;
 			parts_build_construction_process(parts, &state->cproc);
 		}
+		if (state->cproc.single_char_valid)
+			parts_ensure_mixed_char_run_display();
 		if (state->common.texture.handle)
 			parts_render_cg(parts, &state->common);
 		break;
@@ -2824,6 +3283,14 @@ void parts_render_end_session(void)
 	free(fs_scratch_out_y);
 	fs_scratch_out_y = NULL;
 	fs_scratch_out_cap = 0;
+	free(mixed_scratch_items);
+	mixed_scratch_items = NULL;
+	mixed_scratch_items_cap = 0;
+	free(mixed_scratch_runs);
+	mixed_scratch_runs = NULL;
+	mixed_scratch_runs_cap = 0;
+	mixed_display_layout_gen = 0;
+	mixed_display_layout_ctx = NULL;
 }
 
 bool parts_is_dirty(void)
@@ -2975,6 +3442,8 @@ static void parts_render_on_gl_reset(possibly_unused void *user)
 	font_scale_layout_letter_spacing = 100;
 	font_scale_layout_line_spacing = 100;
 	font_scale_layout_overflow_guard = 1;
+	mixed_display_layout_gen = 0;
+	mixed_display_layout_ctx = NULL;
 	parts_render_load_shader();
 	parts_render_load_quad_shader();
 	parts_dirty(NULL);

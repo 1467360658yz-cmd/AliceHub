@@ -136,7 +136,7 @@ static int optInt(NSDictionary *q, NSString *key, int fallback) {
 static NSDictionary *handle(NSDictionary *q) {
     NSString *op = q[@"op"];
     // Reject malformed envelopes before calling typed C entry points.
-    for (NSString *key in @[@"mask", @"game", @"font", @"scrollbar", @"speed", @"enabled",
+    for (NSString *key in @[@"mask", @"game", @"font", @"scrollbar", @"letterSpacing", @"lineSpacing", @"overflowGuard", @"speed", @"enabled",
                             @"master", @"bgm", @"se", @"voice", @"muteMask", @"slot"]) {
         if (q[key] && ![q[key] isKindOfClass:NSNumber.class]) return @{@"error":@"Invalid number"};
     }
@@ -164,7 +164,25 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(modifier_api_get_game_speed()), @"skip":@(modifier_api_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) modifier_api_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) modifier_api_set_ctrl_skip([q[@"enabled"] boolValue]);
-    else if ([op isEqual:@"scale"]) modifier_api_set_ui_scale([q[@"font"] intValue], [q[@"scrollbar"] intValue]);
+    else if ([op isEqual:@"scale"] || [op isEqual:@"fontAdjustments"]) {
+        if (q[@"font"] || q[@"scrollbar"]) {
+            int font = q[@"font"] ? [q[@"font"] intValue] : modifier_api_get_font_scale();
+            int sb = q[@"scrollbar"] ? [q[@"scrollbar"] intValue] : modifier_api_get_scrollbar_scale();
+            modifier_api_set_ui_scale(font, sb);
+        }
+        if (q[@"letterSpacing"]) modifier_api_set_letter_spacing([q[@"letterSpacing"] intValue]);
+        if (q[@"lineSpacing"]) modifier_api_set_line_spacing([q[@"lineSpacing"] intValue]);
+        if (q[@"overflowGuard"]) modifier_api_set_overflow_guard([q[@"overflowGuard"] boolValue]);
+    }
+    else if ([op isEqual:@"getFontAdjustments"]) {
+        return @{
+            @"font": @(modifier_api_get_font_scale()),
+            @"scrollbar": @(modifier_api_get_scrollbar_scale()),
+            @"letterSpacing": @(modifier_api_get_letter_spacing()),
+            @"lineSpacing": @(modifier_api_get_line_spacing()),
+            @"overflowGuard": @(modifier_api_get_overflow_guard()),
+        };
+    }
     else if ([op isEqual:@"reloadUpscaler"] || [op isEqual:@"setUpscaler"]) {
         id payloadObj = [q[@"config"] isKindOfClass:NSDictionary.class] ? q[@"config"]
             : ([q[@"mode"] isKindOfClass:NSString.class] ? q : nil);
@@ -240,7 +258,20 @@ static NSDictionary *handle(NSDictionary *q) {
     else if ([op isEqual:@"getControls"]) return @{@"speed":@(xsystem35_get_game_speed()), @"skip":@(xsystem35_get_ctrl_skip())};
     else if ([op isEqual:@"speed"]) xsystem35_set_game_speed([q[@"speed"] intValue]);
     else if ([op isEqual:@"skip"]) xsystem35_set_ctrl_skip([q[@"enabled"] boolValue]);
-    else if ([op isEqual:@"scale"]) xsystem35_set_font_scale(optInt(q, @"font", 100));
+    else if ([op isEqual:@"scale"] || [op isEqual:@"fontAdjustments"]) {
+        if (q[@"font"]) xsystem35_set_font_scale([q[@"font"] intValue]);
+        if (q[@"letterSpacing"]) xsystem35_set_letter_spacing([q[@"letterSpacing"] intValue]);
+        if (q[@"lineSpacing"]) xsystem35_set_line_spacing([q[@"lineSpacing"] intValue]);
+        if (q[@"overflowGuard"]) xsystem35_set_overflow_guard([q[@"overflowGuard"] boolValue]);
+    }
+    else if ([op isEqual:@"getFontAdjustments"]) {
+        return @{
+            @"font": @(xsystem35_get_font_scale()),
+            @"letterSpacing": @(xsystem35_get_letter_spacing()),
+            @"lineSpacing": @(xsystem35_get_line_spacing()),
+            @"overflowGuard": @(xsystem35_get_overflow_guard()),
+        };
+    }
     else if ([op isEqual:@"reloadUpscaler"] || [op isEqual:@"setUpscaler"]) {
         NSDictionary *cfgDict = [q[@"config"] isKindOfClass:NSDictionary.class] ? q[@"config"]
             : ([q[@"mode"] isKindOfClass:NSString.class] ? q : nil);

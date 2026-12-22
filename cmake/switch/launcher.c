@@ -585,6 +585,32 @@ static int launch_game(const char *game, char *target, char *save)
         setenv("ALICEHUB_SHADER_CACHE_DIR", shader_cache_dir, 1);
     else
         unsetenv("ALICEHUB_SHADER_CACHE_DIR");
+    {
+        HubFontAdjustmentConfig fadj = hub_game_font_adj_get(game, "default");
+        char fval[16];
+        if (fadj.font_scale_pct != HUB_FONT_SCALE_DEFAULT) {
+            snprintf(fval, sizeof(fval), "%d", fadj.font_scale_pct);
+            setenv("XSYS4_FONT_SCALE", fval, 1);
+        } else {
+            unsetenv("XSYS4_FONT_SCALE");
+        }
+        if (fadj.letter_spacing_pct != HUB_FONT_SPACING_DEFAULT) {
+            snprintf(fval, sizeof(fval), "%d", fadj.letter_spacing_pct);
+            setenv("XSYS4_LETTER_SPACING", fval, 1);
+        } else {
+            unsetenv("XSYS4_LETTER_SPACING");
+        }
+        if (fadj.line_spacing_pct != HUB_FONT_SPACING_DEFAULT) {
+            snprintf(fval, sizeof(fval), "%d", fadj.line_spacing_pct);
+            setenv("XSYS4_LINE_SPACING", fval, 1);
+        } else {
+            unsetenv("XSYS4_LINE_SPACING");
+        }
+        if (!fadj.overflow_guard)
+            setenv("XSYS4_OVERFLOW_GUARD", "0", 1);
+        else
+            unsetenv("XSYS4_OVERFLOW_GUARD");
+    }
     const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
     char *args[10];
     int argc = 0;
@@ -607,13 +633,33 @@ static int launch_game(const char *game, char *target, char *save)
         setenv("XSYSTEM35_MODIFIER_GAME", mod_game, 1);
     else
         unsetenv("XSYSTEM35_MODIFIER_GAME");
-    int font_scale = hub_game_font_scale_get(game);
-    if (font_scale != HUB_FONT_SCALE_DEFAULT) {
+    {
+        HubFontAdjustmentConfig fadj = hub_game_font_adj_get(game, "default");
+        int font_scale = fadj.font_scale_pct != HUB_FONT_SCALE_DEFAULT
+            ? fadj.font_scale_pct : hub_game_font_scale_get(game);
         char fs_val[16];
-        snprintf(fs_val, sizeof(fs_val), "%d", font_scale);
-        setenv("XSYS35_FONT_SCALE", fs_val, 1);
-    } else {
-        unsetenv("XSYS35_FONT_SCALE");
+        if (font_scale != HUB_FONT_SCALE_DEFAULT) {
+            snprintf(fs_val, sizeof(fs_val), "%d", font_scale);
+            setenv("XSYS35_FONT_SCALE", fs_val, 1);
+        } else {
+            unsetenv("XSYS35_FONT_SCALE");
+        }
+        if (fadj.letter_spacing_pct != HUB_FONT_SPACING_DEFAULT) {
+            snprintf(fs_val, sizeof(fs_val), "%d", fadj.letter_spacing_pct);
+            setenv("XSYS35_LETTER_SPACING", fs_val, 1);
+        } else {
+            unsetenv("XSYS35_LETTER_SPACING");
+        }
+        if (fadj.line_spacing_pct != HUB_FONT_SPACING_DEFAULT) {
+            snprintf(fs_val, sizeof(fs_val), "%d", fadj.line_spacing_pct);
+            setenv("XSYS35_LINE_SPACING", fs_val, 1);
+        } else {
+            unsetenv("XSYS35_LINE_SPACING");
+        }
+        if (!fadj.overflow_guard)
+            setenv("XSYS35_OVERFLOW_GUARD", "0", 1);
+        else
+            unsetenv("XSYS35_OVERFLOW_GUARD");
     }
     const char *enc = hub_text_encoding_cli(hub_game_encoding_get(game));
     char *args[10];

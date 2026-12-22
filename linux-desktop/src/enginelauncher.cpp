@@ -139,10 +139,15 @@ LaunchRequest EngineLauncher::request(int engine, const QString &name) const
         r.shaderCacheEnabled = m_settings->shaderCacheEnabled();
     }
     const Runtime::Prefs prefs = Runtime::loadPrefs(r.root, g.instanceId);
+    const QString fontId = Runtime::computeFontId(r.customFont);
+    const Runtime::FontAdjustment fontAdj = Runtime::effectiveFontAdjustment(prefs, fontId);
     r.gameSpeed = prefs.speed;
     r.system35Locks = prefs.system35Locks;
     r.system3Locks = prefs.system3Locks;
-    r.fontScale = (engine == 2 || engine == 1) ? prefs.fontScale : 100;
+    r.fontScale = (engine == 2 || engine == 1) ? fontAdj.fontSizePercent : 100;
+    r.letterSpacing = (engine == 2 || engine == 1) ? fontAdj.letterSpacingPercent : 100;
+    r.lineSpacing = (engine == 2 || engine == 1) ? fontAdj.lineSpacingPercent : 100;
+    r.overflowGuard = (engine == 2 || engine == 1) ? fontAdj.overflowGuard : true;
     r.scrollbarScale = (engine == 2) ? prefs.scrollbarScale : 100;
     if (engine == 2 || engine == 1) {
         r.audioMixerMaster = prefs.mixerMaster;

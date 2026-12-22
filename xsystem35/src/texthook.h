@@ -40,6 +40,18 @@ void texthook_keywait(void);
 bool texthook_windows_is_inject_enabled(void);
 char *texthook_windows_translate_for_inject(const char *utf8, bool cache_only);
 #endif
+#if defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
+#define ALICEHUB_S35_CALLBACK_AI 1
+bool texthook_alicehub_is_inject_enabled(void);
+char *texthook_alicehub_translate_for_inject(const char *utf8, bool cache_only);
+#else
+#define ALICEHUB_S35_CALLBACK_AI 0
+#endif
+#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX) || ALICEHUB_S35_CALLBACK_AI
+#define ALICEHUB_S35_HAS_TRANSLATE 1
+#else
+#define ALICEHUB_S35_HAS_TRANSLATE 0
+#endif
 #ifdef __ANDROID__
 void texthook_android_set_capture_enabled(bool enabled);
 uint8_t *texthook_android_poll_captured(int64_t after_seq, size_t *out_len);

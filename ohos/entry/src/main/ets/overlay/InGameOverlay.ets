@@ -116,6 +116,9 @@ export struct InGameOverlay {
   @Link upscalerVibrance: number;
   @Link upscalerGamma: number;
   @Link fontScale: number;
+  @Link letterSpacingPercent: number;
+  @Link lineSpacingPercent: number;
+  @Link overflowGuard: boolean;
   @Link mixerMaster: number;
   @Link mixerBgm: number;
   @Link mixerSe: number;
@@ -940,6 +943,9 @@ export struct InGameOverlay {
               initialVibrance: this.upscalerVibrance,
               initialGamma: this.upscalerGamma,
               initialFontScale: this.fontScale,
+              initialLetterSpacing: this.letterSpacingPercent,
+              initialLineSpacing: this.lineSpacingPercent,
+              initialOverflowGuard: this.overflowGuard,
               accentColor: this.accentColor,
               onDisplayChanged: (snap: DisplaySettingsSnapshot) => {
                 this.upscalerMode = snap.upscalerMode;
@@ -947,6 +953,9 @@ export struct InGameOverlay {
                 this.upscalerVibrance = snap.upscalerVibrance;
                 this.upscalerGamma = snap.upscalerGamma;
                 this.fontScale = snap.fontScale;
+                this.letterSpacingPercent = snap.letterSpacingPercent;
+                this.lineSpacingPercent = snap.lineSpacingPercent;
+                this.overflowGuard = snap.overflowGuard;
               }
             })
           } else {

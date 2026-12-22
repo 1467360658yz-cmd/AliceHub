@@ -2,6 +2,7 @@
 #define XSYSTEM35_MAIN_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,19 @@ void xsystem35_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voic
 char *xsystem35_get_audio_mixer_json(void);
 void xsystem35_set_font_scale(int font_pct);
 int xsystem35_get_font_scale(void);
+#define XSYSTEM35_HAS_FONT_ADJUSTMENTS 1
+void xsystem35_set_letter_spacing(int pct);
+int xsystem35_get_letter_spacing(void);
+void xsystem35_set_line_spacing(int pct);
+int xsystem35_get_line_spacing(void);
+void xsystem35_set_overflow_guard(bool enabled);
+bool xsystem35_get_overflow_guard(void);
+typedef void (*xsystem35_ai_translate_cb_t)(const char *source_utf8);
+void xsystem35_set_ai_callback(xsystem35_ai_translate_cb_t cb);
+void xsystem35_submit_ai_translation(const char *source_utf8, const char *translated_utf8);
+void xsystem35_set_ai_enabled(bool enabled, bool prefetch);
+void xsystem35_set_text_capture_enabled(bool enabled);
+char *xsystem35_poll_captured_text(int64_t after_seq);
 #define XSYSTEM35_HAS_UPSCALER_CONFIG 1
 struct xsystem35_upscaler_config {
 	char mode[32];

@@ -31,6 +31,9 @@ struct LaunchRequest {
     quint32 system35Locks = 0;     // ALICEHUB_S35_LOCK_MASK
     quint32 system3Locks = 0;      // ALICEHUB_SYS3_MODIFIER_LOCKS
     int fontScale = 100;           // XSYS4_FONT_SCALE / XSYS35_FONT_SCALE (75..160)
+    int letterSpacing = 100;       // XSYS4_LETTER_SPACING / XSYS35_LETTER_SPACING (50..200)
+    int lineSpacing = 100;         // XSYS4_LINE_SPACING / XSYS35_LINE_SPACING (50..200)
+    bool overflowGuard = true;     // XSYS4_OVERFLOW_GUARD / XSYS35_OVERFLOW_GUARD
     int scrollbarScale = 100;      // XSYS4_SCROLLBAR_SCALE (75..300)
     int audioMixerMaster = 100;    // ALICEHUB_AUDIO_MIXER (System 4 & System 3.5)
     int audioMixerBgm = 100;

@@ -168,6 +168,7 @@ endif()
 
 if (EMSCRIPTEN)
   option(XSYSTEM35_EMIT_TSD "Emit TypeScript declaration file" OFF)
+  target_sources(xsystem35 PRIVATE escalayer_modifier.c cJSON.c)
   target_link_libraries(xsystem35 PRIVATE idbfs.js)
 
   # Without optimizations, Asyncify generates very large code.

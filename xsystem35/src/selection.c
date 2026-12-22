@@ -80,7 +80,7 @@ static int default_element;
 static int last_selected_element;
 /* キーボードによる選択操作用 */
 static int keymode = 0;
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 /* 翻译后的选项文本缓存（用于高亮重绘及宽度截断） */
 static char *sel_tr_utf[ELEMENT_MAX];
 
@@ -386,13 +386,21 @@ static void init_selwindow() {
 		NOTICE("frameType is Default");
 		break;
 	}
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 	sel_clear_translated();
-#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
-	if (texthook_windows_is_inject_enabled() && regnum > 0) {
-		bool cache_only = false;
-#else
+#if defined(__ANDROID__)
 	if (texthook_android_is_inject_enabled() && regnum > 0) {
+#else
+	bool s35_use_win_tr = false;
+	bool s35_use_cb_tr = false;
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+	s35_use_win_tr = texthook_windows_is_inject_enabled();
+#endif
+#if ALICEHUB_S35_CALLBACK_AI
+	s35_use_cb_tr = !s35_use_win_tr && texthook_alicehub_is_inject_enabled();
+#endif
+	if ((s35_use_win_tr || s35_use_cb_tr) && regnum > 0) {
+		bool cache_only = false;
 #endif
 		char *utfs[ELEMENT_MAX];
 #ifdef __ANDROID__
@@ -431,13 +439,21 @@ static void init_selwindow() {
 #endif
 		for (i = 0; i < regnum; i++) {
 			TRACE_MESSAGE("%d:%s\n", i + 1, elm[i]);
-			char *tr_utf = (utfs[i] && utfs[i][0] != '\0')
-#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
-				? texthook_windows_translate_for_inject(utfs[i], cache_only)
+			char *tr_utf = NULL;
+			if (utfs[i] && utfs[i][0] != '\0') {
+#ifdef __ANDROID__
+				tr_utf = texthook_android_translate_for_inject(utfs[i], false);
 #else
-				? texthook_android_translate_for_inject(utfs[i], false)
+#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+				if (s35_use_win_tr)
+					tr_utf = texthook_windows_translate_for_inject(utfs[i], cache_only);
 #endif
-				: NULL;
+#if ALICEHUB_S35_CALLBACK_AI
+				if (!tr_utf && s35_use_cb_tr)
+					tr_utf = texthook_alicehub_translate_for_inject(utfs[i], cache_only);
+#endif
+#endif
+			}
 			if (tr_utf && tr_utf[0] != '\0') {
 				for (char *p = tr_utf; *p; p++) {
 					if (*p == '\r' || *p == '\n') *p = ' ';
@@ -446,7 +462,7 @@ static void init_selwindow() {
 				sel_draw_utf8_clamped(r.x + 2, r.y + i * (fs + 2) + 2,
 						      tr_utf, sel.MsgFontColor, fs, r.w - 4);
 			} else {
-#if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#ifndef __ANDROID__
 				if (utfs[i] && *utfs[i])
 					cache_only = true;
 #endif
@@ -488,7 +504,7 @@ static void init_selwindow() {
 }
 
 static void remove_selwindow() {
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 	sel_clear_translated();
 #endif
 	if (sel.win->save) {
@@ -548,7 +564,7 @@ static void encloseElement(int sw, int no) {
 			lineEncloseElement(r, 255, false); break;
 		case 2:
 			ags_fillRectangle(r->x, r->y, r->w +2, r->h +2, sel.MsgFontColor);
-#if defined(__ANDROID__) || defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
+#if ALICEHUB_S35_HAS_TRANSLATE
 			if (no >= 0 && no < ELEMENT_MAX && sel_tr_utf[no] && sel_tr_utf[no][0] != '\0') {
 				sel_draw_utf8_clamped(r->x + 2, r->y + 2, sel_tr_utf[no],
 						      sel.WinBackgroundColor, sel_active_font_size, r->w - 2);

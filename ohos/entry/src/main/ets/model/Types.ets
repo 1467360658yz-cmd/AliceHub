@@ -138,6 +138,13 @@ export interface GamepadLayoutConfig {
   hasCustomLayout?: boolean;
 }
 
+export interface FontAdjustmentEntry {
+  fontSizePercent: number;
+  letterSpacingPercent: number;
+  lineSpacingPercent: number;
+  overflowGuard: boolean;
+}
+
 export interface PerGameSettings {
   favorite: boolean;
   lastPlayedMs: number;
@@ -146,6 +153,10 @@ export interface PerGameSettings {
   fontPath: string;
   fontName: string;
   fontScale: number;
+  letterSpacingPercent: number;
+  lineSpacingPercent: number;
+  overflowGuard: boolean;
+  fontAdjustments: Record<string, FontAdjustmentEntry>;
   scrollbarScale: number;
   audioMixer: AudioMixerConfig;
   gamepadOverlayEnabled: boolean;
@@ -190,6 +201,13 @@ export interface GlobalSettings {
   publicStorageDirPath: string;
   /** Public root path whose legacy sandbox saves have already been checked/migrated. */
   savesMigratedToPublicRoot: string;
+  /** WebDAV cloud save sync settings (shared remote layout with Android). */
+  webDavEnabled: boolean;
+  webDavAutoSync: boolean;
+  webDavUrl: string;
+  webDavUsername: string;
+  webDavPassword: string;
+  webDavRemotePath: string;
 }
 
 export interface GameDetailParams {
@@ -430,6 +448,15 @@ export function createDefaultGamepadLayoutConfig(): GamepadLayoutConfig {
   };
 }
 
+export function createDefaultFontAdjustment(): FontAdjustmentEntry {
+  return {
+    fontSizePercent: 100,
+    letterSpacingPercent: 100,
+    lineSpacingPercent: 100,
+    overflowGuard: true
+  };
+}
+
 export function createDefaultPerGameSettings(): PerGameSettings {
   return {
     favorite: false,
@@ -439,6 +466,10 @@ export function createDefaultPerGameSettings(): PerGameSettings {
     fontPath: '',
     fontName: '',
     fontScale: 100,
+    letterSpacingPercent: 100,
+    lineSpacingPercent: 100,
+    overflowGuard: true,
+    fontAdjustments: {},
     scrollbarScale: 100,
     audioMixer: createDefaultAudioMixer(),
     gamepadOverlayEnabled: true,
@@ -453,6 +484,20 @@ export function createDefaultPerGameSettings(): PerGameSettings {
 }
 
 export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
+  const adjCopy: Record<string, FontAdjustmentEntry> = {};
+  if (src.fontAdjustments !== undefined) {
+    const keys: string[] = Object.keys(src.fontAdjustments);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const v: FontAdjustmentEntry = src.fontAdjustments[k];
+      adjCopy[k] = {
+        fontSizePercent: v.fontSizePercent,
+        letterSpacingPercent: v.letterSpacingPercent,
+        lineSpacingPercent: v.lineSpacingPercent,
+        overflowGuard: v.overflowGuard
+      };
+    }
+  }
   return {
     favorite: src.favorite,
     lastPlayedMs: src.lastPlayedMs,
@@ -466,6 +511,10 @@ export function clonePerGameSettings(src: PerGameSettings): PerGameSettings {
     fontPath: src.fontPath,
     fontName: src.fontName,
     fontScale: src.fontScale,
+    letterSpacingPercent: src.letterSpacingPercent !== undefined ? src.letterSpacingPercent : 100,
+    lineSpacingPercent: src.lineSpacingPercent !== undefined ? src.lineSpacingPercent : 100,
+    overflowGuard: src.overflowGuard !== undefined ? src.overflowGuard : true,
+    fontAdjustments: adjCopy,
     scrollbarScale: src.scrollbarScale,
     audioMixer: {
       master: src.audioMixer.master,
@@ -509,7 +558,13 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     prefersPublicStorage: true,
     publicStorageDirUri: '',
     publicStorageDirPath: '',
-    savesMigratedToPublicRoot: ''
+    savesMigratedToPublicRoot: '',
+    webDavEnabled: false,
+    webDavAutoSync: true,
+    webDavUrl: '',
+    webDavUsername: '',
+    webDavPassword: '',
+    webDavRemotePath: '/AliceHub/Saves'
   };
 }
 
@@ -537,7 +592,15 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     prefersPublicStorage: src.prefersPublicStorage !== undefined ? src.prefersPublicStorage : true,
     publicStorageDirUri: src.publicStorageDirUri !== undefined ? src.publicStorageDirUri : '',
     publicStorageDirPath: src.publicStorageDirPath !== undefined ? src.publicStorageDirPath : '',
-    savesMigratedToPublicRoot: src.savesMigratedToPublicRoot !== undefined ? src.savesMigratedToPublicRoot : ''
+    savesMigratedToPublicRoot: src.savesMigratedToPublicRoot !== undefined ? src.savesMigratedToPublicRoot : '',
+    webDavEnabled: src.webDavEnabled === true,
+    webDavAutoSync: src.webDavAutoSync !== undefined ? src.webDavAutoSync === true : true,
+    webDavUrl: src.webDavUrl !== undefined ? src.webDavUrl : '',
+    webDavUsername: src.webDavUsername !== undefined ? src.webDavUsername : '',
+    webDavPassword: src.webDavPassword !== undefined ? src.webDavPassword : '',
+    webDavRemotePath: src.webDavRemotePath !== undefined && src.webDavRemotePath.length > 0
+      ? src.webDavRemotePath
+      : '/AliceHub/Saves'
   };
 }
 

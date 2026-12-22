@@ -334,6 +334,13 @@ public static class EngineLauncher
         }
 
         psi.Environment.Remove("XSYS35_FONT_SCALE");
+        psi.Environment.Remove("XSYS35_LETTER_SPACING");
+        psi.Environment.Remove("XSYS35_LINE_SPACING");
+        psi.Environment.Remove("XSYS35_OVERFLOW_GUARD");
+        psi.Environment.Remove("XSYS4_LETTER_SPACING");
+        psi.Environment.Remove("XSYS4_LINE_SPACING");
+        psi.Environment.Remove("XSYS4_OVERFLOW_GUARD");
+        FontAdjustmentConfig fontAdj = GameUiScaleSettings.ReadFontAdjustments(settings, game, dataRoot);
 
         switch (game.Engine)
         {
@@ -347,6 +354,14 @@ public static class EngineLauncher
                 psi.Environment.Remove("XSYS4_LAUNCHER_UI_SCALE");
                 if (GameUiScaleSettings.Sync(settings, game, dataRoot, xs4ModCfg))
                     psi.Environment["XSYS4_LAUNCHER_UI_SCALE"] = "1";
+                if (fontAdj.FontSizePercent != FontAdjustmentConfig.DefaultFontSizePercent)
+                    psi.Environment["XSYS4_FONT_SCALE"] = fontAdj.FontSizePercent.ToString(CultureInfo.InvariantCulture);
+                if (fontAdj.LetterSpacingPercent != FontAdjustmentConfig.DefaultSpacingPercent)
+                    psi.Environment["XSYS4_LETTER_SPACING"] = fontAdj.LetterSpacingPercent.ToString(CultureInfo.InvariantCulture);
+                if (fontAdj.LineSpacingPercent != FontAdjustmentConfig.DefaultSpacingPercent)
+                    psi.Environment["XSYS4_LINE_SPACING"] = fontAdj.LineSpacingPercent.ToString(CultureInfo.InvariantCulture);
+                if (!fontAdj.OverflowGuard)
+                    psi.Environment["XSYS4_OVERFLOW_GUARD"] = "0";
                 psi.Environment["XSYS4_MOD_GAME_KEY"] = GamePreferenceKey.Get(game, dataRoot);
                 psi.ArgumentList.Add("--save-folder");
                 psi.ArgumentList.Add(saveDir);
@@ -389,11 +404,17 @@ public static class EngineLauncher
 
             case GameEngine.System35:
                 psi.Environment.Remove("XSYS4_FONT_SCALE");
-                var (s35FontScale, _) = GameUiScaleSettings.Read(settings, game, dataRoot);
+                int s35FontScale = fontAdj.FontSizePercent;
                 if (s35FontScale != GameUiScaleSettings.DefaultFontScalePct)
                     psi.Environment["XSYS35_FONT_SCALE"] = s35FontScale.ToString(CultureInfo.InvariantCulture);
                 else
                     psi.Environment.Remove("XSYS35_FONT_SCALE");
+                if (fontAdj.LetterSpacingPercent != FontAdjustmentConfig.DefaultSpacingPercent)
+                    psi.Environment["XSYS35_LETTER_SPACING"] = fontAdj.LetterSpacingPercent.ToString(CultureInfo.InvariantCulture);
+                if (fontAdj.LineSpacingPercent != FontAdjustmentConfig.DefaultSpacingPercent)
+                    psi.Environment["XSYS35_LINE_SPACING"] = fontAdj.LineSpacingPercent.ToString(CultureInfo.InvariantCulture);
+                if (!fontAdj.OverflowGuard)
+                    psi.Environment["XSYS35_OVERFLOW_GUARD"] = "0";
                 psi.ArgumentList.Add("-gamedir");
                 psi.ArgumentList.Add(target);
                 psi.ArgumentList.Add("-savedir");

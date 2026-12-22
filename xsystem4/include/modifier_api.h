@@ -57,6 +57,13 @@ void modifier_api_set_ui_scale_game_key(const char *game_key);
 void modifier_api_set_ui_scale(int font_pct, int scrollbar_pct);
 int modifier_api_get_font_scale(void);
 int modifier_api_get_scrollbar_scale(void);
+#define MODIFIER_API_HAS_FONT_ADJUSTMENTS 1
+void modifier_api_set_letter_spacing(int pct);
+int modifier_api_get_letter_spacing(void);
+void modifier_api_set_line_spacing(int pct);
+int modifier_api_get_line_spacing(void);
+void modifier_api_set_overflow_guard(bool enabled);
+bool modifier_api_get_overflow_guard(void);
 void modifier_api_set_game_speed(int speed_pct);
 int modifier_api_get_game_speed(void);
 void modifier_api_set_audio_mixer(int master_pct, int bgm_pct, int se_pct, int voice_pct, unsigned mute_mask);

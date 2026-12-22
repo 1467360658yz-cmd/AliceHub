@@ -35,7 +35,7 @@ STUBS = r"""
 using Uint32 = uint32_t;
 Uint32 ticks, ready;
 Uint32 SDL_GetTicks() { return ticks; }
-void SDL_Delay(int ms) { ticks += ms; }
+void alicehub_sys3_idle_wait_ms(Uint32 ms) { ticks += ms; }
 void SDL_PumpEvents() {}
 void system3_drain_stale_taps_after_wait() {}
 void ags_android_clear_pending_menu_draws() {}

@@ -3,13 +3,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 #ifndef __EMSCRIPTEN__
 #include "../android/frame_pacer.h"
 #else
 #include <climits>
-#include <cstdlib>
 #include <emscripten.h>
 #endif
 #if defined(__ANDROID__) || (defined(__linux__) && !defined(__SWITCH__))
@@ -20,20 +21,15 @@
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
 #include "../windows/game_translation.h"
 #endif
-#if defined(__ANDROID__) || defined(ALICEHUB_LINUX) || defined(ALICEHUB_OHOS)
-#include <cstdlib>
-#endif
 #ifdef ALICEHUB_OHOS
 #include <climits>
 #include <cstdio>
-#include <cstring>
 #include <hilog/log.h>
 #include <unistd.h>
 #include "system3_modifier.h"
 #endif
 #if defined(__ANDROID__)
 #include <cstdio>
-#include <cstring>
 #include <deque>
 #include <fcntl.h>
 #include <jni.h>
@@ -450,10 +446,250 @@ void alicehub_sys3_frame_presented()
 #endif
 
 #if defined(__SWITCH__)
-#include <cstdint>
-#include <cstring>
 #include <switch.h>
+#endif
+
+#if defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
+#define ALICEHUB_SYS3_CALLBACK_AI 1
+#else
+#define ALICEHUB_SYS3_CALLBACK_AI 0
+#endif
+
+#if ALICEHUB_SYS3_CALLBACK_AI
+#include <unordered_map>
 #include <vector>
+
+namespace {
+using sys3_ai_cb_t = void (*)(const char *source_utf8);
+
+struct Sys3CbCapEntry {
+    int64_t seq = 0;
+    char kind = 'F';
+    std::string text;
+};
+
+std::mutex g_s3_cb_ai_mutex;
+std::condition_variable g_s3_cb_ai_cv;
+sys3_ai_cb_t g_s3_cb_ai_fn = nullptr;
+std::atomic<bool> g_s3_cb_ai_enabled{ false };
+std::atomic<bool> g_s3_cb_ai_prefetch{ false };
+std::atomic<bool> g_s3_cb_cap_enabled{ false };
+std::unordered_map<std::string, std::string> g_s3_cb_ai_cache;
+std::vector<Sys3CbCapEntry> g_s3_cb_cap_ring;
+int64_t g_s3_cb_cap_seq = 0;
+std::string g_s3_cb_pending;
+
+void s3_cb_push_cap_locked(char kind, const std::string &utf8)
+{
+    if (utf8.empty())
+        return;
+    std::string clean = utf8.substr(0, 4096);
+    for (char &ch : clean) {
+        if (ch == 0x1e || ch == '\0')
+            ch = ' ';
+    }
+    if (g_s3_cb_cap_ring.size() >= 64)
+        g_s3_cb_cap_ring.erase(g_s3_cb_cap_ring.begin());
+    g_s3_cb_cap_ring.push_back(Sys3CbCapEntry{ ++g_s3_cb_cap_seq, kind, std::move(clean) });
+}
+
+void s3_cb_flush_pending()
+{
+    std::string emit;
+    sys3_ai_cb_t cb = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+        if (!g_s3_cb_pending.empty()) {
+            size_t start = 0;
+            size_t end = g_s3_cb_pending.size();
+            while (start < end && static_cast<unsigned char>(g_s3_cb_pending[start]) <= 0x20) ++start;
+            while (end > start && static_cast<unsigned char>(g_s3_cb_pending[end - 1]) <= 0x20) --end;
+            if (end > start) {
+                std::string trimmed = g_s3_cb_pending.substr(start, end - start);
+                if (g_s3_cb_cap_enabled.load(std::memory_order_relaxed))
+                    s3_cb_push_cap_locked('F', trimmed);
+                if (g_s3_cb_ai_fn && !g_s3_cb_ai_enabled.load(std::memory_order_relaxed)) {
+                    emit = std::move(trimmed);
+                    cb = g_s3_cb_ai_fn;
+                }
+            }
+            g_s3_cb_pending.clear();
+        }
+    }
+    if (cb && !emit.empty())
+        cb(emit.c_str());
+}
+
+void s3_cb_append_codepoint(int codepoint)
+{
+    if (codepoint <= 0 || codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
+        return;
+    std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+    bool want = g_s3_cb_cap_enabled.load(std::memory_order_relaxed) ||
+        (g_s3_cb_ai_fn != nullptr && !g_s3_cb_ai_enabled.load(std::memory_order_relaxed));
+    if (!want || g_s3_cb_pending.size() >= 4092)
+        return;
+    char bytes[4];
+    int length;
+    if (codepoint < 0x80) {
+        bytes[0] = static_cast<char>(codepoint);
+        length = 1;
+    } else if (codepoint < 0x800) {
+        bytes[0] = static_cast<char>(0xc0 | (codepoint >> 6));
+        bytes[1] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 2;
+    } else if (codepoint < 0x10000) {
+        bytes[0] = static_cast<char>(0xe0 | (codepoint >> 12));
+        bytes[1] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+        bytes[2] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 3;
+    } else {
+        bytes[0] = static_cast<char>(0xf0 | (codepoint >> 18));
+        bytes[1] = static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f));
+        bytes[2] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
+        bytes[3] = static_cast<char>(0x80 | (codepoint & 0x3f));
+        length = 4;
+    }
+    g_s3_cb_pending.append(bytes, static_cast<size_t>(length));
+}
+
+bool s3_cb_is_inject_enabled()
+{
+    return g_s3_cb_ai_enabled.load(std::memory_order_relaxed);
+}
+
+char *s3_cb_translate_for_inject(const char *utf8, bool cache_only)
+{
+    if (!utf8 || !*utf8 || !s3_cb_is_inject_enabled())
+        return nullptr;
+    std::string key(utf8);
+    std::string result;
+    sys3_ai_cb_t cb = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+        auto it = g_s3_cb_ai_cache.find(key);
+        if (it != g_s3_cb_ai_cache.end())
+            result = it->second;
+        cb = g_s3_cb_ai_fn;
+        if (result.empty() && g_s3_cb_cap_enabled.load(std::memory_order_relaxed))
+            s3_cb_push_cap_locked('L', key);
+    }
+    if (result.empty() && cb) {
+        cb(utf8);
+#ifndef __EMSCRIPTEN__
+        if (!cache_only) {
+            Uint32 start = SDL_GetTicks();
+            while (s3_cb_is_inject_enabled() && (Uint32)(SDL_GetTicks() - start) < 15000U) {
+                SDL_PumpEvents();
+                if (SDL_HasEvent(SDL_QUIT))
+                    break;
+                std::unique_lock<std::mutex> lock(g_s3_cb_ai_mutex);
+                auto it = g_s3_cb_ai_cache.find(key);
+                if (it != g_s3_cb_ai_cache.end()) {
+                    result = it->second;
+                    break;
+                }
+                if (!g_s3_cb_ai_fn)
+                    break;
+                g_s3_cb_ai_cv.wait_for(lock, std::chrono::milliseconds(50));
+                it = g_s3_cb_ai_cache.find(key);
+                if (it != g_s3_cb_ai_cache.end()) {
+                    result = it->second;
+                    break;
+                }
+            }
+        }
+#else
+        (void)cache_only;
+#endif
+    }
+    if (result.empty())
+        return nullptr;
+    char *copy = static_cast<char *>(std::malloc(result.size() + 1));
+    if (!copy)
+        return nullptr;
+    std::memcpy(copy, result.c_str(), result.size() + 1);
+    return copy;
+}
+}  // namespace
+
+#ifdef __EMSCRIPTEN__
+#define S3_AI_EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define S3_AI_EXPORT __attribute__((visibility("default")))
+#endif
+
+extern "C" {
+S3_AI_EXPORT void alicehub_s3_set_ai_callback(void (*cb)(const char *))
+{
+    std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+    g_s3_cb_ai_fn = cb;
+    g_s3_cb_ai_cv.notify_all();
+}
+
+S3_AI_EXPORT void alicehub_s3_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
+{
+    if (!source_utf8 || !source_utf8[0] || !translated_utf8)
+        return;
+    std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+    if (g_s3_cb_ai_cache.size() >= 512)
+        g_s3_cb_ai_cache.clear();
+    g_s3_cb_ai_cache[source_utf8] = translated_utf8;
+    g_s3_cb_ai_cv.notify_all();
+}
+
+S3_AI_EXPORT void alicehub_s3_set_ai_enabled(bool enabled, bool prefetch)
+{
+    std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+    g_s3_cb_ai_prefetch.store(prefetch, std::memory_order_release);
+    g_s3_cb_ai_enabled.store(enabled, std::memory_order_release);
+    g_s3_cb_ai_cv.notify_all();
+}
+
+S3_AI_EXPORT void alicehub_s3_set_text_capture_enabled(bool enabled)
+{
+    g_s3_cb_cap_enabled.store(enabled, std::memory_order_release);
+    if (!enabled) {
+        std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+        g_s3_cb_pending.clear();
+    }
+}
+
+S3_AI_EXPORT char *alicehub_s3_poll_captured_text(int64_t after_seq)
+{
+    std::lock_guard<std::mutex> lock(g_s3_cb_ai_mutex);
+    if (g_s3_cb_cap_ring.empty() || g_s3_cb_cap_seq <= after_seq)
+        return nullptr;
+    std::string out = std::to_string(g_s3_cb_cap_seq) + "\n";
+    bool first = true;
+    for (const auto &entry : g_s3_cb_cap_ring) {
+        if (entry.seq <= after_seq)
+            continue;
+        if (!first)
+            out.push_back(static_cast<char>(0x1e));
+        out.push_back(entry.kind);
+        out.push_back('\t');
+        out.append(entry.text);
+        first = false;
+    }
+    if (first)
+        return nullptr;
+    char *copy = static_cast<char *>(std::malloc(out.size() + 1));
+    if (!copy)
+        return nullptr;
+    std::memcpy(copy, out.c_str(), out.size() + 1);
+    return copy;
+}
+}  // extern "C"
+
+#if !defined(__ANDROID__) && !defined(ALICEHUB_WINDOWS) && !defined(ALICEHUB_DESKTOP_POSIX)
+extern "C" void alicehub_sys3_texthook_char(int, int codepoint) { s3_cb_append_codepoint(codepoint); }
+extern "C" void alicehub_sys3_texthook_newline(void) { s3_cb_flush_pending(); }
+extern "C" void alicehub_sys3_texthook_nextpage(void) { s3_cb_flush_pending(); }
+extern "C" void alicehub_sys3_texthook_keywait(void) { s3_cb_flush_pending(); }
+extern "C" bool alicehub_sys3_is_inject_enabled(void) { return s3_cb_is_inject_enabled(); }
+extern "C" char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only) { return s3_cb_translate_for_inject(utf8, cache_only); }
+#endif
 #endif
 
 #if defined(ALICEHUB_WINDOWS) || defined(ALICEHUB_DESKTOP_POSIX)
@@ -477,7 +713,13 @@ bool pump_translation_events()
 
 extern "C" void alicehub_sys3_texthook_char(int, int codepoint)
 {
-    if (alicehub_translation_mode() != 'S' || codepoint <= 0 || codepoint > 0x10ffff ||
+    if (alicehub_translation_mode() != 'S') {
+#if ALICEHUB_SYS3_CALLBACK_AI
+        s3_cb_append_codepoint(codepoint);
+#endif
+        return;
+    }
+    if (codepoint <= 0 || codepoint > 0x10ffff ||
         (codepoint >= 0xd800 && codepoint <= 0xdfff))
         return;
     char bytes[4];
@@ -506,18 +748,48 @@ extern "C" void alicehub_sys3_texthook_char(int, int codepoint)
     subtitle_line.append(bytes, length);
 }
 
-extern "C" void alicehub_sys3_texthook_newline(void) { flush_subtitle(); }
-extern "C" void alicehub_sys3_texthook_nextpage(void) { flush_subtitle(); }
-extern "C" void alicehub_sys3_texthook_keywait(void) { flush_subtitle(); }
+extern "C" void alicehub_sys3_texthook_newline(void)
+{
+    flush_subtitle();
+#if ALICEHUB_SYS3_CALLBACK_AI
+    s3_cb_flush_pending();
+#endif
+}
+extern "C" void alicehub_sys3_texthook_nextpage(void)
+{
+    flush_subtitle();
+#if ALICEHUB_SYS3_CALLBACK_AI
+    s3_cb_flush_pending();
+#endif
+}
+extern "C" void alicehub_sys3_texthook_keywait(void)
+{
+    flush_subtitle();
+#if ALICEHUB_SYS3_CALLBACK_AI
+    s3_cb_flush_pending();
+#endif
+}
 
 extern "C" bool alicehub_sys3_is_inject_enabled(void)
 {
-    return alicehub_translation_mode() == 'I';
+    if (alicehub_translation_mode() == 'I')
+        return true;
+#if ALICEHUB_SYS3_CALLBACK_AI
+    return s3_cb_is_inject_enabled();
+#else
+    return false;
+#endif
 }
 
 extern "C" char *alicehub_sys3_translate_for_inject(const char *utf8, bool cache_only)
 {
-    return alicehub_translation_request(cache_only ? 'C' : 'I', utf8, pump_translation_events);
+    if (alicehub_translation_mode() == 'I')
+        return alicehub_translation_request(cache_only ? 'C' : 'I', utf8, pump_translation_events);
+#if ALICEHUB_SYS3_CALLBACK_AI
+    return s3_cb_translate_for_inject(utf8, cache_only);
+#else
+    return nullptr;
+#endif
 }
 #endif
 

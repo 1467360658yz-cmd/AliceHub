@@ -37,7 +37,7 @@
 #include <pthread.h>
 #include "input.h"
 #endif
-#ifdef ALICEHUB_OHOS
+#if defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
 #include <SDL.h>
 #include <errno.h>
 #include <pthread.h>
@@ -398,7 +398,7 @@ static struct font *load_font(enum font_face type)
 }
 
 static bool font_initialized = false;
-#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+#if ALICEHUB_HAS_TEXT_TRANSLATE
 static bool s_ai_inject_fonts_env = false;
 #endif
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
@@ -421,12 +421,8 @@ static bool fnl_uses_ttf_substitute(void)
 {
 	// Only bypass a usable .fnl bitmap library when a user-picked Gothic TTF
 	// actually loaded (get_font() routes .fnl face >= 256 to font_ttf[FONT_GOTHIC]).
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
-	if (text_inject_is_enabled())
-		return true;
-#endif
-#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
-	if (s_ai_inject_fonts_env)
+#if ALICEHUB_HAS_TEXT_TRANSLATE
+	if (text_inject_is_enabled() || s_ai_inject_fonts_env)
 		return true;
 #endif
 	return sys4_text_is_gbk || sys4_has_mai_word_table() || !config.fnl_path
@@ -594,10 +590,19 @@ void gfx_font_init(void)
 	if (__atomic_load_n(&font_initialized, __ATOMIC_ACQUIRE))
 		return;
 	__atomic_store_n(&user_font_failed, false, __ATOMIC_RELEASE);
-#if defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+#if ALICEHUB_HAS_TEXT_TRANSLATE
 	const char *ai_inject_env = getenv("XSYSTEM4_AI_INJECT_FONTS");
 	s_ai_inject_fonts_env = (ai_inject_env && strcmp(ai_inject_env, "1") == 0);
 #endif
+	const char *env_ls = getenv("XSYS4_LETTER_SPACING");
+	if (env_ls && env_ls[0])
+		gfx_set_letter_spacing_pct(atoi(env_ls));
+	const char *env_lh = getenv("XSYS4_LINE_SPACING");
+	if (env_lh && env_lh[0])
+		gfx_set_line_spacing_pct(atoi(env_lh));
+	const char *env_og = getenv("XSYS4_OVERFLOW_GUARD");
+	if (env_og && env_og[0])
+		gfx_set_overflow_guard_enabled(atoi(env_og) != 0);
 	ft_font_init();
 	font_ttf[FONT_GOTHIC] = load_font(FONT_GOTHIC);
 	font_ttf[FONT_MINCHO] = load_font(FONT_MINCHO);
@@ -649,7 +654,7 @@ struct font_size *gfx_font_get_size(unsigned face, float size)
 
 static struct font_size *text_style_font_size(struct text_style *ts)
 {
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
+#if ALICEHUB_HAS_TEXT_TRANSLATE
 	if (ts->font_size && text_inject_is_enabled() &&
 			ts->font_size->font && ts->font_size->font->charmap == CHARMAP_SJIS) {
 		if (fnl_substitute_count == 0)
@@ -1241,9 +1246,7 @@ static uint32_t s_draw_text_track_gen = 0;
 static uint32_t s_draw_text_track_seen_gen = 0;
 
 #if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
-#ifdef ALICEHUB_OHOS
 static void ohos_ai_reset_session(void);
-#endif
 void gfx_font_size_fini(struct font_size *size)
 {
 	if (!size->glyph_table)
@@ -1255,10 +1258,8 @@ void gfx_font_size_fini(struct font_size *size)
 
 void gfx_font_fini(void)
 {
-#ifdef ALICEHUB_OHOS
 	ohos_ai_reset_session();
 	s_ai_inject_fonts_env = false;
-#endif
 	text_sprite_ts.font_size = NULL;
 	for (unsigned i = 0; i < MAX_FNL_FONTS; i++) {
 		fnl_font_free(font_fnl[i]);
@@ -1706,22 +1707,491 @@ int gfx_user_font_status(void)
 	return __atomic_load_n(&user_font_failed, __ATOMIC_ACQUIRE) ? 3 : 2;
 }
 
-#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+#if defined(ALICEHUB_OHOS) || defined(ALICEHUB_IOS) || defined(ALICEHUB_MACOS) || defined(__SWITCH__) || defined(ALICEHUB_VITA) || defined(ALICEHUB_RUNTIME_MENU) || defined(__EMSCRIPTEN__)
+#define ALICEHUB_XSYS4_CALLBACK_AI 1
+#else
+#define ALICEHUB_XSYS4_CALLBACK_AI 0
+#endif
+
+#if ALICEHUB_XSYS4_CALLBACK_AI
+#define OHOS_AI_CACHE_CAP 256
+#define ALICEHUB_CAP_RING_CAP 64
+#define ALICEHUB_CAP_ENTRY_MAX 4096
+
+typedef void (*ohos_ai_translate_cb_t)(const char *source_utf8);
+
+struct ohos_ai_cache_entry {
+	char *source;
+	char *translated;
+	uint64_t stamp;
+};
+
+struct alicehub_cap_entry {
+	int64_t seq;
+	char kind;
+	char *text;
+	size_t len;
+};
+
+static pthread_mutex_t ohos_ai_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ohos_ai_cond = PTHREAD_COND_INITIALIZER;
+static ohos_ai_translate_cb_t ohos_ai_cb = NULL;
+static int ohos_ai_enabled = 0;
+static int ohos_ai_prefetch = 0;
+static int alicehub_cap_enabled = 0;
+static struct ohos_ai_cache_entry ohos_ai_cache[OHOS_AI_CACHE_CAP];
+static uint64_t ohos_ai_clock = 0;
+static struct string **ohos_prefetch_last_msgs = NULL;
+static int ohos_prefetch_last_start = -1;
+static Uint32 ohos_prefetch_last_ticks = 0;
+
+static struct alicehub_cap_entry alicehub_cap_ring[ALICEHUB_CAP_RING_CAP];
+static int alicehub_cap_head = 0;
+static int alicehub_cap_count = 0;
+static int64_t alicehub_cap_seq = 0;
+
+static const char *ohos_ai_cache_find_locked(const char *src)
+{
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
+			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
+			return ohos_ai_cache[i].translated;
+		}
+	}
+	return NULL;
+}
+
+static void ohos_ai_cache_put_locked(const char *src, const char *dst)
+{
+	int victim = 0;
+	uint64_t best_stamp = UINT64_MAX;
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
+			free(ohos_ai_cache[i].translated);
+			ohos_ai_cache[i].translated = xstrdup(dst);
+			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
+			return;
+		}
+		if (!ohos_ai_cache[i].source) {
+			victim = i;
+			best_stamp = 0;
+			break;
+		}
+		if (ohos_ai_cache[i].stamp < best_stamp) {
+			best_stamp = ohos_ai_cache[i].stamp;
+			victim = i;
+		}
+	}
+	free(ohos_ai_cache[victim].source);
+	free(ohos_ai_cache[victim].translated);
+	ohos_ai_cache[victim].source = xstrdup(src);
+	ohos_ai_cache[victim].translated = xstrdup(dst);
+	ohos_ai_cache[victim].stamp = ++ohos_ai_clock;
+}
+
+static void alicehub_cap_push_locked(char kind, const char *utf)
+{
+	if (!utf || !utf[0])
+		return;
+	size_t len = strlen(utf);
+	if (len > ALICEHUB_CAP_ENTRY_MAX)
+		len = ALICEHUB_CAP_ENTRY_MAX;
+	char *copy = (char *)malloc(len + 1);
+	if (!copy)
+		return;
+	for (size_t i = 0; i < len; i++) {
+		unsigned char ch = (unsigned char)utf[i];
+		copy[i] = (ch == 0x1e || ch == 0x00) ? ' ' : (char)ch;
+	}
+	copy[len] = '\0';
+	int slot = (alicehub_cap_head + alicehub_cap_count) % ALICEHUB_CAP_RING_CAP;
+	if (alicehub_cap_count == ALICEHUB_CAP_RING_CAP) {
+		free(alicehub_cap_ring[alicehub_cap_head].text);
+		alicehub_cap_ring[alicehub_cap_head].text = NULL;
+		alicehub_cap_head = (alicehub_cap_head + 1) % ALICEHUB_CAP_RING_CAP;
+	} else {
+		alicehub_cap_count++;
+	}
+	alicehub_cap_seq++;
+	alicehub_cap_ring[slot].seq = alicehub_cap_seq;
+	alicehub_cap_ring[slot].kind = kind;
+	alicehub_cap_ring[slot].text = copy;
+	alicehub_cap_ring[slot].len = len;
+}
+
+#if defined(ALICEHUB_IOS) || defined(ALICEHUB_OHOS)
+static void ohos_ai_reset_session(void)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
+		free(ohos_ai_cache[i].source);
+		free(ohos_ai_cache[i].translated);
+		ohos_ai_cache[i].source = NULL;
+		ohos_ai_cache[i].translated = NULL;
+		ohos_ai_cache[i].stamp = 0;
+	}
+	for (int i = 0; i < alicehub_cap_count; i++) {
+		int idx = (alicehub_cap_head + i) % ALICEHUB_CAP_RING_CAP;
+		free(alicehub_cap_ring[idx].text);
+		alicehub_cap_ring[idx].text = NULL;
+	}
+	alicehub_cap_head = 0;
+	alicehub_cap_count = 0;
+	ohos_ai_clock = 0;
+	ohos_prefetch_last_msgs = NULL;
+	ohos_prefetch_last_start = -1;
+	ohos_prefetch_last_ticks = 0;
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+	sys4_dyn_unicode_reset();
+}
+#endif
+
+__attribute__((visibility("default")))
+void alicehub_xsystem4_set_ai_callback(alicehub_ai_translate_cb_t cb)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_cb = cb;
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+__attribute__((visibility("default")))
+void alicehub_xsystem4_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
+{
+	if (!source_utf8 || !source_utf8[0] || !translated_utf8)
+		return;
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_cache_put_locked(source_utf8, translated_utf8);
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+__attribute__((visibility("default")))
+void alicehub_xsystem4_set_ai_enabled(bool enabled, bool prefetch)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_prefetch_last_msgs = NULL;
+	ohos_prefetch_last_start = -1;
+	__atomic_store_n(&ohos_ai_prefetch, prefetch ? 1 : 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&ohos_ai_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+	pthread_cond_broadcast(&ohos_ai_cond);
+	pthread_mutex_unlock(&ohos_ai_lock);
+}
+
+__attribute__((visibility("default")))
+void alicehub_xsystem4_set_text_capture_enabled(bool enabled)
+{
+	__atomic_store_n(&alicehub_cap_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+__attribute__((visibility("default")))
+char *alicehub_xsystem4_poll_captured_text(int64_t after_seq)
+{
+	pthread_mutex_lock(&ohos_ai_lock);
+	if (alicehub_cap_count == 0 || alicehub_cap_seq <= after_seq) {
+		pthread_mutex_unlock(&ohos_ai_lock);
+		return NULL;
+	}
+	char header[32];
+	int hlen = snprintf(header, sizeof(header), "%lld\n", (long long)alicehub_cap_seq);
+	if (hlen < 0)
+		hlen = 0;
+	size_t total = (size_t)hlen;
+	int matched = 0;
+	for (int i = 0; i < alicehub_cap_count; i++) {
+		int idx = (alicehub_cap_head + i) % ALICEHUB_CAP_RING_CAP;
+		if (alicehub_cap_ring[idx].seq > after_seq && alicehub_cap_ring[idx].text) {
+			if (matched > 0)
+				total += 1;
+			total += 2 + alicehub_cap_ring[idx].len;
+			matched++;
+		}
+	}
+	if (matched == 0) {
+		pthread_mutex_unlock(&ohos_ai_lock);
+		return NULL;
+	}
+	char *buf = (char *)malloc(total + 1);
+	if (!buf) {
+		pthread_mutex_unlock(&ohos_ai_lock);
+		return NULL;
+	}
+	size_t pos = 0;
+	memcpy(buf + pos, header, (size_t)hlen);
+	pos += (size_t)hlen;
+	int emitted = 0;
+	for (int i = 0; i < alicehub_cap_count; i++) {
+		int idx = (alicehub_cap_head + i) % ALICEHUB_CAP_RING_CAP;
+		if (alicehub_cap_ring[idx].seq > after_seq && alicehub_cap_ring[idx].text) {
+			if (emitted > 0)
+				buf[pos++] = (char)0x1e;
+			buf[pos++] = alicehub_cap_ring[idx].kind;
+			buf[pos++] = '\t';
+			memcpy(buf + pos, alicehub_cap_ring[idx].text, alicehub_cap_ring[idx].len);
+			pos += alicehub_cap_ring[idx].len;
+			emitted++;
+		}
+	}
+	buf[pos] = '\0';
+	pthread_mutex_unlock(&ohos_ai_lock);
+	return buf;
+}
+
+__attribute__((visibility("default")))
+void text_ohos_set_ai_callback(ohos_ai_translate_cb_t cb)
+{
+	alicehub_xsystem4_set_ai_callback(cb);
+}
+
+__attribute__((visibility("default")))
+void text_ohos_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
+{
+	alicehub_xsystem4_submit_ai_translation(source_utf8, translated_utf8);
+}
+
+__attribute__((visibility("default")))
+void text_ohos_set_ai_enabled(bool enabled, bool prefetch)
+{
+	alicehub_xsystem4_set_ai_enabled(enabled, prefetch);
+}
+
+static bool cb_ai_capture_is_enabled(void)
+{
+	if (__atomic_load_n(&alicehub_cap_enabled, __ATOMIC_RELAXED))
+		return true;
+	pthread_mutex_lock(&ohos_ai_lock);
+	bool active = (ohos_ai_cb != NULL) && !__atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED);
+	pthread_mutex_unlock(&ohos_ai_lock);
+	return active;
+}
+
+static void cb_ai_capture_push_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0)
+		return;
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return;
+	if (utf[0]) {
+		pthread_mutex_lock(&ohos_ai_lock);
+		ohos_ai_translate_cb_t cb = ohos_ai_cb;
+		if (__atomic_load_n(&alicehub_cap_enabled, __ATOMIC_RELAXED))
+			alicehub_cap_push_locked('L', utf);
+		pthread_mutex_unlock(&ohos_ai_lock);
+		if (cb)
+			cb(utf);
+	}
+	free(utf);
+}
+
+static bool cb_ai_inject_is_enabled(void)
+{
+	return __atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED) != 0;
+}
+
+static struct string *cb_ai_inject_translate_vm_string(const char *raw, size_t len)
+{
+	if (!raw || len == 0 || !cb_ai_inject_is_enabled())
+		return NULL;
+	char *utf = mai_sjis2utf(raw, len);
+	if (!utf)
+		return NULL;
+	if (!utf[0]) {
+		free(utf);
+		return NULL;
+	}
+
+	char *translated = NULL;
+	ohos_ai_translate_cb_t cb = NULL;
+	pthread_mutex_lock(&ohos_ai_lock);
+	const char *hit = ohos_ai_cache_find_locked(utf);
+	if (hit)
+		translated = xstrdup(hit);
+	cb = ohos_ai_cb;
+	if (!translated && __atomic_load_n(&alicehub_cap_enabled, __ATOMIC_RELAXED))
+		alicehub_cap_push_locked('L', utf);
+	pthread_mutex_unlock(&ohos_ai_lock);
+
+	bool cache_only = input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active();
+	if (!translated && cb) {
+		cb(utf);
+#ifndef __EMSCRIPTEN__
+		if (!cache_only) {
+			Uint32 start_ticks = SDL_GetTicks();
+			bool waited_significantly = false;
+			while (cb_ai_inject_is_enabled() &&
+			       !input_is_force_quit_requested() &&
+			       !vm_reset_requested() &&
+			       !input_get_touch_ctrl_skip() &&
+			       !key_is_down(VK_CONTROL) &&
+			       !msgskip_is_active()) {
+				Uint32 elapsed = (Uint32)(SDL_GetTicks() - start_ticks);
+				if (elapsed >= 15000U)
+					break;
+				SDL_PumpEvents();
+				if (SDL_HasEvent(SDL_QUIT) || input_is_force_quit_requested() || vm_reset_requested())
+					break;
+
+				Uint32 remain_ms = 15000U - elapsed;
+				Uint32 slice_ms = remain_ms < 50U ? remain_ms : 50U;
+				struct timespec ts;
+				clock_gettime(CLOCK_REALTIME, &ts);
+				ts.tv_nsec += (long)slice_ms * 1000000L;
+				if (ts.tv_nsec >= 1000000000L) {
+					ts.tv_sec += ts.tv_nsec / 1000000000L;
+					ts.tv_nsec %= 1000000000L;
+				}
+
+				pthread_mutex_lock(&ohos_ai_lock);
+				const char *ready = ohos_ai_cache_find_locked(utf);
+				bool has_cb = (ohos_ai_cb != NULL);
+				if (!ready && has_cb && cb_ai_inject_is_enabled() &&
+				    !input_is_force_quit_requested() && !vm_reset_requested()) {
+					(void)pthread_cond_timedwait(&ohos_ai_cond, &ohos_ai_lock, &ts);
+					ready = ohos_ai_cache_find_locked(utf);
+					has_cb = (ohos_ai_cb != NULL);
+				}
+				if (ready)
+					translated = xstrdup(ready);
+				pthread_mutex_unlock(&ohos_ai_lock);
+
+				if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
+					waited_significantly = true;
+				if (translated || !has_cb)
+					break;
+			}
+			if (waited_significantly)
+				input_drain_stale_taps_after_wait();
+		}
+#else
+		(void)cache_only;
+#endif
+	}
+
+	free(utf);
+	if (!translated || !translated[0]) {
+		free(translated);
+		return NULL;
+	}
+	char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
+	free(translated);
+	struct string *result = (encoded && encoded[0]) ? make_string(encoded, strlen(encoded)) : NULL;
+	free(encoded);
+	return result;
+}
+
+static void cb_ai_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
+{
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages ||
+	    !__atomic_load_n(&ohos_ai_prefetch, __ATOMIC_RELAXED) ||
+	    !cb_ai_inject_is_enabled())
+		return;
+	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
+		return;
+	Uint32 now = SDL_GetTicks();
+	pthread_mutex_lock(&ohos_ai_lock);
+	ohos_ai_translate_cb_t cb = ohos_ai_cb;
+	bool cap = __atomic_load_n(&alicehub_cap_enabled, __ATOMIC_RELAXED) != 0;
+	bool dup = (msgs == ohos_prefetch_last_msgs &&
+	            start_idx == ohos_prefetch_last_start &&
+	            (Uint32)(now - ohos_prefetch_last_ticks) < 3000U);
+	if ((cb || cap) && !dup) {
+		ohos_prefetch_last_msgs = msgs;
+		ohos_prefetch_last_start = start_idx;
+		ohos_prefetch_last_ticks = now;
+	}
+	pthread_mutex_unlock(&ohos_ai_lock);
+	if ((!cb && !cap) || dup)
+		return;
+
+	int sent = 0;
+	for (int i = start_idx; i < nr_messages && i < start_idx + 16 && sent < 8; i++) {
+		struct string *s = msgs[i];
+		if (!s || s->size <= 0)
+			continue;
+		char *u = mai_sjis2utf(s->text, (size_t)s->size);
+		if (!u)
+			continue;
+		size_t ulen = strlen(u);
+		if (ulen > 0 && ulen <= 1500) {
+			pthread_mutex_lock(&ohos_ai_lock);
+			bool cached = (ohos_ai_cache_find_locked(u) != NULL);
+			if (!cached && cap && !cb)
+				alicehub_cap_push_locked('P', u);
+			pthread_mutex_unlock(&ohos_ai_lock);
+			if (!cached) {
+				if (cb)
+					cb(u);
+				sent++;
+			}
+		}
+		free(u);
+	}
+}
+
+#if !defined(_WIN32) && !defined(ALICEHUB_DESKTOP_POSIX) && !defined(__ANDROID__)
 bool text_capture_is_enabled(void)
 {
-	return alicehub_translation_mode() == 'S';
+	return cb_ai_capture_is_enabled();
 }
 
 void text_capture_push_vm_string(const char *raw, size_t len)
 {
-	char *utf8 = mai_sjis2utf(raw, len);
-	alicehub_translation_request('S', utf8, NULL);
-	free(utf8);
+	cb_ai_capture_push_vm_string(raw, len);
 }
 
 bool text_inject_is_enabled(void)
 {
-	return alicehub_translation_mode() == 'I';
+	return cb_ai_inject_is_enabled();
+}
+
+struct string *text_inject_translate_vm_string(const char *raw, size_t len)
+{
+	return cb_ai_inject_translate_vm_string(raw, len);
+}
+
+void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
+{
+	cb_ai_inject_prefetch_vm_strings(msgs, start_idx, nr_messages);
+}
+#endif
+#endif
+
+#if defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX)
+bool text_capture_is_enabled(void)
+{
+	if (alicehub_translation_mode() == 'S')
+		return true;
+#if ALICEHUB_XSYS4_CALLBACK_AI
+	return cb_ai_capture_is_enabled();
+#else
+	return false;
+#endif
+}
+
+void text_capture_push_vm_string(const char *raw, size_t len)
+{
+	if (alicehub_translation_mode() == 'S') {
+		char *utf8 = mai_sjis2utf(raw, len);
+		alicehub_translation_request('S', utf8, NULL);
+		free(utf8);
+		return;
+	}
+#if ALICEHUB_XSYS4_CALLBACK_AI
+	cb_ai_capture_push_vm_string(raw, len);
+#endif
+}
+
+bool text_inject_is_enabled(void)
+{
+	if (alicehub_translation_mode() == 'I')
+		return true;
+#if ALICEHUB_XSYS4_CALLBACK_AI
+	return cb_ai_inject_is_enabled();
+#else
+	return false;
+#endif
 }
 
 static bool pump_translation_events(void)
@@ -1732,17 +2202,24 @@ static bool pump_translation_events(void)
 
 struct string *text_inject_translate_vm_string(const char *raw, size_t len)
 {
-	char *utf8 = mai_sjis2utf(raw, len);
-	char *translated = alicehub_translation_request(
-		key_is_down(VK_CONTROL) || msgskip_is_active() ? 'C' : 'I', utf8, pump_translation_events);
-	free(utf8);
-	if (!translated)
-		return NULL;
-	char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
-	free(translated);
-	struct string *result = encoded && *encoded ? make_string(encoded, strlen(encoded)) : NULL;
-	free(encoded);
-	return result;
+	if (alicehub_translation_mode() == 'I') {
+		char *utf8 = mai_sjis2utf(raw, len);
+		char *translated = alicehub_translation_request(
+			key_is_down(VK_CONTROL) || msgskip_is_active() ? 'C' : 'I', utf8, pump_translation_events);
+		free(utf8);
+		if (!translated)
+			return NULL;
+		char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
+		free(translated);
+		struct string *result = encoded && *encoded ? make_string(encoded, strlen(encoded)) : NULL;
+		free(encoded);
+		return result;
+	}
+#if ALICEHUB_XSYS4_CALLBACK_AI
+	return cb_ai_inject_translate_vm_string(raw, len);
+#else
+	return NULL;
+#endif
 }
 
 static struct string **desktop_prefetch_last_msgs = NULL;
@@ -1751,7 +2228,13 @@ static Uint32 desktop_prefetch_last_ticks = 0;
 
 void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
 {
-	if (!msgs || start_idx < 0 || start_idx >= nr_messages || alicehub_translation_mode() != 'I')
+	if (alicehub_translation_mode() != 'I') {
+#if ALICEHUB_XSYS4_CALLBACK_AI
+		cb_ai_inject_prefetch_vm_strings(msgs, start_idx, nr_messages);
+#endif
+		return;
+	}
+	if (!msgs || start_idx < 0 || start_idx >= nr_messages)
 		return;
 	if (key_is_down(VK_CONTROL) || msgskip_is_active())
 		return;
@@ -2273,275 +2756,4 @@ Java_io_github_kichikuou_xsystem4_FontStatusBridge_nativeGetFontStatus(JNIEnv *e
 }
 #endif
 
-#ifdef ALICEHUB_OHOS
-#define OHOS_AI_CACHE_CAP 256
-
-typedef void (*ohos_ai_translate_cb_t)(const char *source_utf8);
-
-struct ohos_ai_cache_entry {
-	char *source;
-	char *translated;
-	uint64_t stamp;
-};
-
-static pthread_mutex_t ohos_ai_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t ohos_ai_cond = PTHREAD_COND_INITIALIZER;
-static ohos_ai_translate_cb_t ohos_ai_cb = NULL;
-static int ohos_ai_enabled = 0;
-static int ohos_ai_prefetch = 0;
-static struct ohos_ai_cache_entry ohos_ai_cache[OHOS_AI_CACHE_CAP];
-static uint64_t ohos_ai_clock = 0;
-static struct string **ohos_prefetch_last_msgs = NULL;
-static int ohos_prefetch_last_start = -1;
-static Uint32 ohos_prefetch_last_ticks = 0;
-
-static const char *ohos_ai_cache_find_locked(const char *src)
-{
-	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
-		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
-			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
-			return ohos_ai_cache[i].translated;
-		}
-	}
-	return NULL;
-}
-
-static void ohos_ai_cache_put_locked(const char *src, const char *dst)
-{
-	int victim = 0;
-	uint64_t best_stamp = UINT64_MAX;
-	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
-		if (ohos_ai_cache[i].source && !strcmp(ohos_ai_cache[i].source, src)) {
-			free(ohos_ai_cache[i].translated);
-			ohos_ai_cache[i].translated = xstrdup(dst);
-			ohos_ai_cache[i].stamp = ++ohos_ai_clock;
-			return;
-		}
-		if (!ohos_ai_cache[i].source) {
-			victim = i;
-			best_stamp = 0;
-			break;
-		}
-		if (ohos_ai_cache[i].stamp < best_stamp) {
-			best_stamp = ohos_ai_cache[i].stamp;
-			victim = i;
-		}
-	}
-	free(ohos_ai_cache[victim].source);
-	free(ohos_ai_cache[victim].translated);
-	ohos_ai_cache[victim].source = xstrdup(src);
-	ohos_ai_cache[victim].translated = xstrdup(dst);
-	ohos_ai_cache[victim].stamp = ++ohos_ai_clock;
-}
-
-static void ohos_ai_reset_session(void)
-{
-	pthread_mutex_lock(&ohos_ai_lock);
-	for (int i = 0; i < OHOS_AI_CACHE_CAP; i++) {
-		free(ohos_ai_cache[i].source);
-		free(ohos_ai_cache[i].translated);
-		ohos_ai_cache[i].source = NULL;
-		ohos_ai_cache[i].translated = NULL;
-		ohos_ai_cache[i].stamp = 0;
-	}
-	ohos_ai_clock = 0;
-	ohos_prefetch_last_msgs = NULL;
-	ohos_prefetch_last_start = -1;
-	ohos_prefetch_last_ticks = 0;
-	pthread_cond_broadcast(&ohos_ai_cond);
-	pthread_mutex_unlock(&ohos_ai_lock);
-	sys4_dyn_unicode_reset();
-}
-
-__attribute__((visibility("default")))
-void text_ohos_set_ai_callback(ohos_ai_translate_cb_t cb)
-{
-	pthread_mutex_lock(&ohos_ai_lock);
-	ohos_ai_cb = cb;
-	pthread_cond_broadcast(&ohos_ai_cond);
-	pthread_mutex_unlock(&ohos_ai_lock);
-}
-
-__attribute__((visibility("default")))
-void text_ohos_submit_ai_translation(const char *source_utf8, const char *translated_utf8)
-{
-	if (!source_utf8 || !source_utf8[0] || !translated_utf8)
-		return;
-	pthread_mutex_lock(&ohos_ai_lock);
-	ohos_ai_cache_put_locked(source_utf8, translated_utf8);
-	pthread_cond_broadcast(&ohos_ai_cond);
-	pthread_mutex_unlock(&ohos_ai_lock);
-}
-
-__attribute__((visibility("default")))
-void text_ohos_set_ai_enabled(bool enabled, bool prefetch)
-{
-	pthread_mutex_lock(&ohos_ai_lock);
-	ohos_prefetch_last_msgs = NULL;
-	ohos_prefetch_last_start = -1;
-	__atomic_store_n(&ohos_ai_prefetch, prefetch ? 1 : 0, __ATOMIC_RELEASE);
-	__atomic_store_n(&ohos_ai_enabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
-	pthread_cond_broadcast(&ohos_ai_cond);
-	pthread_mutex_unlock(&ohos_ai_lock);
-}
-
-bool text_capture_is_enabled(void)
-{
-	pthread_mutex_lock(&ohos_ai_lock);
-	bool active = (ohos_ai_cb != NULL) && !__atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED);
-	pthread_mutex_unlock(&ohos_ai_lock);
-	return active;
-}
-
-void text_capture_push_vm_string(const char *raw, size_t len)
-{
-	if (!raw || len == 0)
-		return;
-	pthread_mutex_lock(&ohos_ai_lock);
-	ohos_ai_translate_cb_t cb = ohos_ai_cb;
-	pthread_mutex_unlock(&ohos_ai_lock);
-	if (!cb)
-		return;
-	char *utf = mai_sjis2utf(raw, len);
-	if (!utf)
-		return;
-	if (utf[0])
-		cb(utf);
-	free(utf);
-}
-
-bool text_inject_is_enabled(void)
-{
-	return __atomic_load_n(&ohos_ai_enabled, __ATOMIC_RELAXED) != 0;
-}
-
-struct string *text_inject_translate_vm_string(const char *raw, size_t len)
-{
-	if (!raw || len == 0 || !text_inject_is_enabled())
-		return NULL;
-	char *utf = mai_sjis2utf(raw, len);
-	if (!utf)
-		return NULL;
-	if (!utf[0]) {
-		free(utf);
-		return NULL;
-	}
-
-	char *translated = NULL;
-	ohos_ai_translate_cb_t cb = NULL;
-	pthread_mutex_lock(&ohos_ai_lock);
-	const char *hit = ohos_ai_cache_find_locked(utf);
-	if (hit)
-		translated = xstrdup(hit);
-	cb = ohos_ai_cb;
-	pthread_mutex_unlock(&ohos_ai_lock);
-
-	bool cache_only = input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active();
-	if (!translated && cb) {
-		cb(utf);
-		if (!cache_only) {
-			Uint32 start_ticks = SDL_GetTicks();
-			bool waited_significantly = false;
-			while (text_inject_is_enabled() &&
-			       !input_is_force_quit_requested() &&
-			       !vm_reset_requested() &&
-			       !input_get_touch_ctrl_skip() &&
-			       !key_is_down(VK_CONTROL) &&
-			       !msgskip_is_active()) {
-				Uint32 elapsed = (Uint32)(SDL_GetTicks() - start_ticks);
-				if (elapsed >= 15000U)
-					break;
-				SDL_PumpEvents();
-				if (SDL_HasEvent(SDL_QUIT) || input_is_force_quit_requested() || vm_reset_requested())
-					break;
-
-				Uint32 remain_ms = 15000U - elapsed;
-				Uint32 slice_ms = remain_ms < 50U ? remain_ms : 50U;
-				struct timespec ts;
-				clock_gettime(CLOCK_REALTIME, &ts);
-				ts.tv_nsec += (long)slice_ms * 1000000L;
-				if (ts.tv_nsec >= 1000000000L) {
-					ts.tv_sec += ts.tv_nsec / 1000000000L;
-					ts.tv_nsec %= 1000000000L;
-				}
-
-				pthread_mutex_lock(&ohos_ai_lock);
-				const char *ready = ohos_ai_cache_find_locked(utf);
-				bool has_cb = (ohos_ai_cb != NULL);
-				if (!ready && has_cb && text_inject_is_enabled() &&
-				    !input_is_force_quit_requested() && !vm_reset_requested()) {
-					(void)pthread_cond_timedwait(&ohos_ai_cond, &ohos_ai_lock, &ts);
-					ready = ohos_ai_cache_find_locked(utf);
-					has_cb = (ohos_ai_cb != NULL);
-				}
-				if (ready)
-					translated = xstrdup(ready);
-				pthread_mutex_unlock(&ohos_ai_lock);
-
-				if ((Uint32)(SDL_GetTicks() - start_ticks) >= 20U)
-					waited_significantly = true;
-				if (translated || !has_cb)
-					break;
-			}
-			if (waited_significantly)
-				input_drain_stale_taps_after_wait();
-		}
-	}
-
-	free(utf);
-	if (!translated || !translated[0]) {
-		free(translated);
-		return NULL;
-	}
-	char *encoded = sys4_utf8_to_vm_inject(translated, strlen(translated));
-	free(translated);
-	struct string *result = (encoded && encoded[0]) ? make_string(encoded, strlen(encoded)) : NULL;
-	free(encoded);
-	return result;
-}
-
-void text_inject_prefetch_vm_strings(struct string **msgs, int start_idx, int nr_messages)
-{
-	if (!msgs || start_idx < 0 || start_idx >= nr_messages ||
-	    !__atomic_load_n(&ohos_ai_prefetch, __ATOMIC_RELAXED) ||
-	    !text_inject_is_enabled())
-		return;
-	if (input_get_touch_ctrl_skip() || key_is_down(VK_CONTROL) || msgskip_is_active())
-		return;
-	Uint32 now = SDL_GetTicks();
-	pthread_mutex_lock(&ohos_ai_lock);
-	ohos_ai_translate_cb_t cb = ohos_ai_cb;
-	bool dup = (msgs == ohos_prefetch_last_msgs &&
-	            start_idx == ohos_prefetch_last_start &&
-	            (Uint32)(now - ohos_prefetch_last_ticks) < 3000U);
-	if (cb && !dup) {
-		ohos_prefetch_last_msgs = msgs;
-		ohos_prefetch_last_start = start_idx;
-		ohos_prefetch_last_ticks = now;
-	}
-	pthread_mutex_unlock(&ohos_ai_lock);
-	if (!cb || dup)
-		return;
-
-	int sent = 0;
-	for (int i = start_idx; i < nr_messages && i < start_idx + 16 && sent < 8; i++) {
-		struct string *s = msgs[i];
-		if (!s || s->size <= 0)
-			continue;
-		char *u = mai_sjis2utf(s->text, (size_t)s->size);
-		if (!u)
-			continue;
-		size_t ulen = strlen(u);
-		if (ulen > 0 && ulen <= 1500) {
-			pthread_mutex_lock(&ohos_ai_lock);
-			bool cached = (ohos_ai_cache_find_locked(u) != NULL);
-			pthread_mutex_unlock(&ohos_ai_lock);
-			if (!cached) {
-				cb(u);
-				sent++;
-			}
-		}
-		free(u);
-	}
-}
-#endif
+/* Callback-based AI translation now lives in ALICEHUB_XSYS4_CALLBACK_AI above. */

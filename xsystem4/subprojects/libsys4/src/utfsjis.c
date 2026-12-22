@@ -1134,7 +1134,6 @@ int sjis_index(const char *_src, int index)
 	return src[i] ? i : -1;
 }
 
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 /*
  * Dynamic 2-byte Unicode side-table for in-place AI translation injection.
  *
@@ -1258,7 +1257,6 @@ void sys4_dyn_unicode_reset(void)
 	__atomic_store_n(&dyn_unicode_active, 0, __ATOMIC_RELEASE);
 	dyn_unlock();
 }
-#endif
 
 static char *cjk_char2unicode_impl(const char *_src, int *dst, bool gbk, bool use_mai)
 {
@@ -1267,7 +1265,6 @@ static char *cjk_char2unicode_impl(const char *_src, int *dst, bool gbk, bool us
 		*dst = *src;
 		return (char*)src + 1;
 	}
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 	if (__atomic_load_n(&dyn_unicode_active, __ATOMIC_RELAXED) && src[1] != '\0') {
 		uint32_t dyn_u = dyn_unicode_lookup(src[0], src[1], (!use_mai && gbk));
 		if (dyn_u) {
@@ -1275,7 +1272,6 @@ static char *cjk_char2unicode_impl(const char *_src, int *dst, bool gbk, bool us
 			return (char*)src + 2;
 		}
 	}
-#endif
 	if (!use_mai && gbk) {
 		if (*src == 0x80) { *dst = 0x20ac; return (char*)src + 1; }
 		if (*src >= 0x81 && *src <= 0xfe && src[1] >= 0x40 && src[1] <= 0xfe) {
@@ -2506,7 +2502,6 @@ char *utf2cjk(const char *_src, size_t len, bool gbk) {
 	return utf2cjk_impl(_src, len, gbk, false);
 }
 
-#if defined(__ANDROID__) || defined(_WIN32) || defined(ALICEHUB_DESKTOP_POSIX) || defined(ALICEHUB_OHOS)
 char *sys4_utf8_to_vm_inject(const char *_src, size_t len)
 {
 	if (!_src)
@@ -2570,7 +2565,6 @@ char *sys4_utf8_to_vm_inject(const char *_src, size_t len)
 	*dstp = '\0';
 	return (char *)dst;
 }
-#endif
 
 static bool bytes_are_valid_utf8_non_ascii(const uint8_t *s, size_t len)
 {

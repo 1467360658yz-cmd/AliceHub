@@ -2631,8 +2631,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
         else -> tr("其他", "その他", "Other")
     }
 
-    private fun showSrItemsDialog() {
-        val initial = readLiveJson()
+    private fun showSrItemsDialog(initial: JSONObject = readLiveJson()) {
         if (!initial.optBoolean("inGame", false)) {
             Toast.makeText(activity, tr("请先进入游戏", "先にゲームを開始してください", "Start game first"), Toast.LENGTH_SHORT).show()
             return
@@ -2701,7 +2700,61 @@ class FloatingModifierOverlay(private val activity: Activity) {
         var query = ""
         var selectedCat = 0 // 0=all, 1=consumable, 2=equip, 3=fixed, 9=event, -1=owned
 
-        val root = LinearLayout(uiCtx).apply {
+        val maxListH = (activity.resources.displayMetrics.heightPixels * 0.65f).toInt().coerceAtLeast(dp(120))
+        var boundedListH = maxListH
+        val listContainer = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val listScroll = object : ScrollView(uiCtx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val mode = MeasureSpec.getMode(heightMeasureSpec)
+                val size = MeasureSpec.getSize(heightMeasureSpec)
+                val limit = boundedListH.coerceAtLeast(0)
+                val targetSpec = when (mode) {
+                    MeasureSpec.UNSPECIFIED -> MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST)
+                    else -> MeasureSpec.makeMeasureSpec(minOf(size, limit), MeasureSpec.AT_MOST)
+                }
+                super.onMeasure(widthMeasureSpec, targetSpec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(8))
+            addView(
+                listContainer,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        val root = object : LinearLayout(uiCtx) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val hMode = MeasureSpec.getMode(heightMeasureSpec)
+                val hSize = MeasureSpec.getSize(heightMeasureSpec)
+                var headerH = paddingTop + paddingBottom
+                for (i in 0 until childCount) {
+                    val child = getChildAt(i)
+                    if (child === listScroll || child.visibility == View.GONE) continue
+                    measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, 0)
+                    val lp = child.layoutParams as MarginLayoutParams
+                    headerH += child.measuredHeight + lp.topMargin + lp.bottomMargin
+                }
+                val lpScroll = listScroll.layoutParams as MarginLayoutParams
+                boundedListH = if (hMode != MeasureSpec.UNSPECIFIED && hSize > 0) {
+                    val avail = (hSize - headerH - lpScroll.topMargin - lpScroll.bottomMargin).coerceAtLeast(0)
+                    minOf(avail, maxListH)
+                } else {
+                    val screenH = activity.resources.displayMetrics.heightPixels
+                    val fallbackAvail = (screenH - headerH - dp(160) - lpScroll.topMargin - lpScroll.bottomMargin)
+                        .coerceAtLeast(dp(100))
+                    minOf(fallbackAvail, maxListH)
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(6))
         }
@@ -2744,13 +2797,10 @@ class FloatingModifierOverlay(private val activity: Activity) {
         ).apply { bottomMargin = dp(6) })
 
         val batchRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        val listContainer = LinearLayout(uiCtx).apply { orientation = LinearLayout.VERTICAL }
-        val listScroll = ScrollView(uiCtx).apply { addView(listContainer) }
-        val maxListH = (activity.resources.displayMetrics.heightPixels * 0.44f).toInt().coerceIn(dp(200), dp(380))
 
         var dialogRef: AlertDialog? = null
         var pendingSyncRunnable: Runnable? = null
-        var rebuildRows: () -> Unit = {}
+        var rebuildRows: (Boolean) -> Unit = {}
 
         fun scheduleVmSync() {
             pendingSyncRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2763,7 +2813,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     val parsed = parseItems(fresh)
                     if (parsed.isNotEmpty()) {
                         items = parsed
-                        rebuildRows()
+                        rebuildRows(true)
                     }
                 }
             }
@@ -2790,7 +2840,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             target.count = clamped
             if (clamped > 0) target.found = true
             if (clamped == 0) target.owner = ""
-            rebuildRows()
+            rebuildRows(true)
             scheduleVmSync()
         }
 
@@ -2856,7 +2906,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 setOnClickListener {
                     selectedCat = catId
                     updateCatChipStyles()
-                    rebuildRows()
+                    rebuildRows(false)
                 }
             }
             catButtons[catId] = chip
@@ -2878,7 +2928,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         it.found = true
                     }
                 }
-                rebuildRows()
+                rebuildRows(true)
                 scheduleVmSync()
             }
         }
@@ -2894,7 +2944,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                         it.found = true
                     }
                 }
-                rebuildRows()
+                rebuildRows(true)
                 scheduleVmSync()
             }
         }
@@ -2910,9 +2960,12 @@ class FloatingModifierOverlay(private val activity: Activity) {
             ).apply { bottomMargin = dp(8) })
         }
 
-        root.addView(listScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH))
+        root.addView(listScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
 
-        rebuildRows = {
+        rebuildRows = { preserveScroll ->
+            val savedScrollY = if (preserveScroll) listScroll.scrollY else 0
             listContainer.removeAllViews()
             val q = query.trim().lowercase()
             val ownedCount = items.count { it.count > 0 }
@@ -3050,18 +3103,19 @@ class FloatingModifierOverlay(private val activity: Activity) {
                     ).apply { bottomMargin = dp(6) })
                 }
             }
+            listScroll.post { listScroll.scrollTo(0, savedScrollY) }
         }
 
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 query = s?.toString() ?: ""
-                rebuildRows()
+                rebuildRows(false)
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        rebuildRows()
+        rebuildRows(false)
         val dlg = dialogBuilder()
             .setTitle(
                 if (isCardMode) tr("自选卡牌（已拥有）", "カード選択（所持済）", "Card Picker (Owned)")
@@ -3072,6 +3126,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
             .setNeutralButton(tr("刷新", "更新", "Refresh"), null)
             .setNegativeButton(tr("关闭", "閉じる", "Close"), null)
             .show()
+        dlg.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         dialogRef = dlg
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
             val fresh = readLiveJson()
@@ -3079,7 +3134,7 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 val parsed = parseItems(fresh)
                 if (parsed.isNotEmpty()) {
                     items = parsed
-                    rebuildRows()
+                    rebuildRows(true)
                     Toast.makeText(activity, tr("已刷新物品列表", "アイテム一覧を更新しました", "Item list refreshed"), Toast.LENGTH_SHORT).show()
                 }
             }

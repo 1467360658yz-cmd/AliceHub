@@ -42,6 +42,33 @@ def _compile_and_run(source: str, extra_sources=(), extra_cflags=(), extra_ldfla
 
 
 class TextEncodingOverrideRegressions(unittest.TestCase):
+    def test_capture_headers_are_self_contained(self):
+        for header in (ROOT / "include/xsystem4.h", XSYS35_DIR / "src/xsystem35_main.h"):
+            with self.subTest(header=header):
+                subprocess.run(["cc", "-std=c11", "-DALICEHUB_IOS", "-fsyntax-only",
+                                "-x", "c", str(header)], check=True)
+
+    def test_injected_unicode_round_trips_outside_desktop_and_android(self):
+        lib = ROOT / "subprojects/libsys4"
+        _compile_and_run(r"""
+#include <assert.h>
+#include <stdlib.h>
+#include "system4/utfsjis.h"
+
+int main(void) {
+    int codepoint = 0;
+    char *encoded = sys4_utf8_to_vm_inject("한", 0);
+    assert(encoded && encoded[0] && encoded[1] && !encoded[2]);
+    sjis_char2unicode(encoded, &codepoint);
+    assert(codepoint == 0xd55c);
+    free(encoded);
+    sys4_dyn_unicode_reset();
+    return 0;
+}
+""", [lib / "src/utfsjis.c", lib / "src/system.c"],
+            ["-std=gnu11", "-Werror=implicit-function-declaration", "-ffunction-sections",
+             "-fdata-sections", f"-I{lib / 'include'}"], ["-Wl,--gc-sections", "-pthread"])
+
     def test_xsystem4_hacks_respects_config_text_encoding_override_real_c(self):
         harness = r"""
 #include <assert.h>

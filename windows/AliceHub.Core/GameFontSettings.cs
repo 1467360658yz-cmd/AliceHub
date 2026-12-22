@@ -94,6 +94,22 @@ public static class GameFontSettings
             ? FindFontPath(dataRoot, name)
             : null;
 
+    public static string ComputeFontId(string? fontPath)
+    {
+        if (string.IsNullOrWhiteSpace(fontPath) || !File.Exists(fontPath))
+            return "default";
+        try
+        {
+            using FileStream fs = File.OpenRead(fontPath);
+            byte[] md5 = MD5.HashData(fs);
+            return Convert.ToHexString(md5).ToLowerInvariant();
+        }
+        catch
+        {
+            return "default";
+        }
+    }
+
     private static string? FindFontPath(string dataRoot, string? fileName)
     {
         if (fileName is null || SanitizeFontFileName(fileName) != fileName)

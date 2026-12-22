@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum GameDisplayScale: String, CaseIterable, Identifiable {
     case font, scrollbar
@@ -29,6 +30,139 @@ enum GameDisplayScale: String, CaseIterable, Identifiable {
 
     private func key(for game: String) -> String {
         "hub.displayScale.\(rawValue).\(game)"
+    }
+}
+
+struct FontAdjustmentConfig: Codable, Equatable, Sendable {
+    static let defaultFontSizePercent = 100
+    static let minFontSizePercent = 75
+    static let maxFontSizePercent = 160
+    static let defaultSpacingPercent = 100
+    static let minSpacingPercent = 50
+    static let maxSpacingPercent = 200
+
+    var fontSizePercent: Int = defaultFontSizePercent
+    var letterSpacingPercent: Int = defaultSpacingPercent
+    var lineSpacingPercent: Int = defaultSpacingPercent
+    var overflowGuard: Bool = true
+
+    static let standard = FontAdjustmentConfig()
+
+    var isDefault: Bool {
+        fontSizePercent == Self.defaultFontSizePercent &&
+        letterSpacingPercent == Self.defaultSpacingPercent &&
+        lineSpacingPercent == Self.defaultSpacingPercent &&
+        overflowGuard
+    }
+
+    func normalized() -> FontAdjustmentConfig {
+        FontAdjustmentConfig(
+            fontSizePercent: min(max(fontSizePercent, Self.minFontSizePercent), Self.maxFontSizePercent),
+            letterSpacingPercent: min(max(letterSpacingPercent, Self.minSpacingPercent), Self.maxSpacingPercent),
+            lineSpacingPercent: min(max(lineSpacingPercent, Self.minSpacingPercent), Self.maxSpacingPercent),
+            overflowGuard: overflowGuard
+        )
+    }
+
+    func environmentVariables(prefix: String) -> [String: String] {
+        let n = normalized()
+        var env: [String: String] = [:]
+        if n.fontSizePercent != Self.defaultFontSizePercent {
+            env["\(prefix)_FONT_SCALE"] = String(n.fontSizePercent)
+        }
+        if n.letterSpacingPercent != Self.defaultSpacingPercent {
+            env["\(prefix)_LETTER_SPACING"] = String(n.letterSpacingPercent)
+        }
+        if n.lineSpacingPercent != Self.defaultSpacingPercent {
+            env["\(prefix)_LINE_SPACING"] = String(n.lineSpacingPercent)
+        }
+        if !n.overflowGuard {
+            env["\(prefix)_OVERFLOW_GUARD"] = "0"
+        }
+        return env
+    }
+
+    static func allEnvironmentKeys(prefix: String) -> [String] {
+        [
+            "\(prefix)_FONT_SCALE",
+            "\(prefix)_LETTER_SPACING",
+            "\(prefix)_LINE_SPACING",
+            "\(prefix)_OVERFLOW_GUARD",
+        ]
+    }
+}
+
+enum FontAdjustmentStore {
+    private static let keyPrefix = "hub.fontAdj."
+
+    private static func storageKey(gameID: String, fontID: String) -> String {
+        let cleanFont = fontID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(keyPrefix)\(gameID).\(cleanFont.isEmpty ? "default" : cleanFont)"
+    }
+
+    static func load(for gameID: String, fontID: String = "default", defaults: UserDefaults = .standard) -> FontAdjustmentConfig {
+        guard !gameID.isEmpty else { return .standard }
+        if let data = defaults.data(forKey: storageKey(gameID: gameID, fontID: fontID)),
+           let decoded = try? JSONDecoder().decode(FontAdjustmentConfig.self, from: data) {
+            return decoded.normalized()
+        }
+        let legacyFont = GameDisplayScale.font.percent(for: gameID, defaults: defaults)
+        return FontAdjustmentConfig(fontSizePercent: legacyFont).normalized()
+    }
+
+    static func save(_ config: FontAdjustmentConfig, for gameID: String, fontID: String = "default", defaults: UserDefaults = .standard) {
+        guard !gameID.isEmpty else { return }
+        let normalized = config.normalized()
+        let key = storageKey(gameID: gameID, fontID: fontID)
+        if normalized.isDefault {
+            defaults.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(normalized) {
+            defaults.set(data, forKey: key)
+        }
+        GameDisplayScale.font.save(normalized.fontSizePercent, for: gameID, defaults: defaults)
+    }
+}
+
+enum ModifierMenuOrderStore {
+    static let storageKey = "hub.modifier.menuOrder"
+    static let defaultOrder: [String] = [
+        "speedAndSkip",
+        "quickSave",
+        "restart",
+        "audioMixer",
+        "actions",
+        "display",
+        "aiTranslate",
+        "modifier",
+        "live",
+    ]
+
+    static func normalize(_ raw: [String]?) -> [String] {
+        let valid = Set(defaultOrder)
+        var out: [String] = []
+        if let raw {
+            for item in raw where valid.contains(item) && !out.contains(item) {
+                out.append(item)
+            }
+        }
+        for item in defaultOrder where !out.contains(item) {
+            out.append(item)
+        }
+        return out
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> [String] {
+        normalize(defaults.stringArray(forKey: storageKey))
+    }
+
+    static func save(_ order: [String], defaults: UserDefaults = .standard) -> [String] {
+        let norm = normalize(order)
+        if norm == defaultOrder {
+            defaults.removeObject(forKey: storageKey)
+        } else {
+            defaults.set(norm, forKey: storageKey)
+        }
+        return norm
     }
 }
 
@@ -643,6 +777,21 @@ struct CustomFontStore {
             return nil
         }
         return url
+    }
+
+    static func computeFontID(for path: String?) -> String {
+        guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
+            return "default"
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: [.mappedIfSafe]), !data.isEmpty else {
+            return "default"
+        }
+        let digest = Insecure.MD5.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func activeFontID(for gameID: String) -> String {
+        Self.computeFontID(for: resolveFontURL(for: gameID)?.path)
     }
 
     @discardableResult
