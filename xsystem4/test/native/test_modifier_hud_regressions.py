@@ -11,6 +11,7 @@ from test_modifier_injected_key_regressions import extract_function
 
 R02_ACTION_HARNESS = r"""
 #include <assert.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -195,6 +196,7 @@ static struct ain *ain = &ain_without_uv;
 static const struct ain *s_update_view_ain = NULL;
 static bool s_update_view_present = false;
 static uint32_t s_last_update_ms = 0;
+static uint32_t s_last_idle_mod_ms = 0;
 static bool s_has_last_update = false;
 static bool fake_over_fps_sleep = true;
 static bool fake_msg_skipping = false;
@@ -330,8 +332,9 @@ class ModifierHudTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "r02_action.c"
             binary = Path(tmp) / "r02_action"
-            source.write_text(R02_ACTION_HARNESS % extract_function("src/modifier.c", "vm_execute_r02_action"),
-                              encoding="utf-8")
+            functions = "\n".join(extract_function("src/modifier.c", name) for name in
+                                  ("vm_dd_clamp_double", "vm_execute_r02_action"))
+            source.write_text(R02_ACTION_HARNESS % functions, encoding="utf-8")
             subprocess.run(["cc", "-std=c11", "-pthread", "-I", str(root / "include"),
                             str(source), str(root / "src" / "cJSON.c"), "-lm", "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

@@ -47,6 +47,7 @@ static struct ain *ain = &ain_r02;
 static const struct ain *s_update_view_ain = NULL;
 static bool s_update_view_present = false;
 static uint32_t s_last_update_ms = 0;
+static uint32_t s_last_idle_mod_ms = 0;
 static bool s_has_last_update = false;
 
 static bool scene_is_dirty = false;
