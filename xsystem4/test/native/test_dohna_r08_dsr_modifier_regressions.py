@@ -948,10 +948,12 @@ int main(void) {
 enum { MOD_PENDING_ACTION_CAP = 8 };
 static pthread_mutex_t g_mod_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_mod_cond = PTHREAD_COND_INITIALIZER;
-static atomic_bool g_quit_requested = false;
 static atomic_uint_fast64_t g_mod_state_ver = 1;
 static uint64_t s_mod_seen_ver = 0;
 static bool s_vm_ready_published = false;
+static uint32_t s_frame_tick = 0;
+static pthread_t g_vm_thread;
+static bool g_vm_thread_valid = false;
 static bool s_in_modifier_frame = false;
 static bool g_vm_ready_cached = false;
 static char *g_cached_live_state_json = NULL;
@@ -1013,15 +1015,22 @@ static struct {
 	uint32_t built_seq;
 } s_mod_snap = { .font_pct = 100, .sb_pct = 100 };
 
-struct ain_function { int nr_args; uint32_t crc; };
-struct ain { struct ain_function *functions; };
-enum { AIN_INT, AIN_BOOL, AIN_ARRAY_INT, AIN_ARRAY_STRUCT, AIN_STRING, R03_HOOK_COUNT = 1 };
+struct ain_function { int nr_args; uint32_t crc; const char *name; struct { int data; } return_type; };
+struct ain { struct ain_function *functions; int nr_functions; };
+static int s_r03_fn_add_item = -1, s_r03_fn_erase_item = -1;
+enum { AIN_VOID, AIN_INT, AIN_BOOL, AIN_ARRAY_INT, AIN_ARRAY_STRUCT, AIN_STRING, R03_HOOK_COUNT = 1 };
 static const struct { const char *name; int args; uint32_t crc; } s_r03_sigs[1] = { { "", 0, 0 } };
 static int s_r03_player_type, s_r03_common_type, s_r03_result_type, s_r03_item_type, s_r03_count_type, s_r03_mon_type;
 static int s_r03_players_glob, s_r03_common_glob, s_r03_items_glob, s_r03_funcs[1];
 
 static inline void modifier_bump_state_ver(void) {
 	atomic_fetch_add_explicit(&g_mod_state_ver, 1, memory_order_release);
+}
+static bool vm_is_ready(void) { return g_vm_ready_cached; }
+static char *vm_build_live_state_json(int mask) {
+	(void)mask;
+	assert(pthread_equal(pthread_self(), g_vm_thread));
+	return strdup("{\"inGame\":true,\"turn\":312}");
 }
 static void input_clear_force_quit_request(void) {}
 static void modifier_clear_actions_locked(void) {}
@@ -1067,15 +1076,12 @@ static void run_vm_frame_step(void) {
 	}
 }
 
-static atomic_bool stop_vm_thread = false;
-static void *vm_loop_thread(void *arg) {
+static atomic_bool ui_done = false;
+static void *request_live_state(void *arg) {
 	(void)arg;
-	struct timespec nap = { 0, 2000000L }; /* 2ms */
-	while (!atomic_load(&stop_vm_thread)) {
-		run_vm_frame_step();
-		nanosleep(&nap, NULL);
-	}
-	return NULL;
+	char *json = modifier_api_get_live_state_json();
+	atomic_store(&ui_done, true);
+	return json;
 }
 
 int main(void) {
@@ -1092,6 +1098,7 @@ int main(void) {
 	s_card_org_pair0_slot = 22;
 	modifier_on_ain_init();
 	assert(g_vm_ready_cached == false);
+	assert(!g_vm_thread_valid);
 	assert(s_vm_ready_published == false);
 	assert(s_mod_seen_ver == 0);
 	assert(s_dd_cached_timer_slot == -1);
@@ -1105,17 +1112,28 @@ int main(void) {
 	assert(s_vm_ready_published == true);
 	assert(strcmp(modifier_api_current_game(), "dohnadohna") == 0);
 
-	/* 4. UI thread requesting live state JSON after vm_reset() receives inGame:true (not "{\"inGame\":false}") */
-	pthread_t tid;
-	assert(pthread_create(&tid, NULL, vm_loop_thread, NULL) == 0);
-	char *json = modifier_api_get_live_state_json();
-	atomic_store(&stop_vm_thread, true);
-	pthread_join(tid, NULL);
+	/* Direct reads on the VM thread must not wait for another frame. */
+	assert(g_vm_thread_valid && pthread_equal(g_vm_thread, pthread_self()));
+	char *direct = modifier_api_get_live_state_json();
+	assert(direct && strstr(direct, "\"turn\":312"));
+	free(direct);
 
+	/* A separate UI reader must receive the newly published frame. */
+	pthread_t tid;
+	assert(pthread_create(&tid, NULL, request_live_state, NULL) == 0);
+	struct timespec nap = { 0, 2000000L }; /* 2ms */
+	while (!atomic_load(&ui_done)) {
+		run_vm_frame_step();
+		nanosleep(&nap, NULL);
+	}
+	void *result = NULL;
+	assert(pthread_join(tid, &result) == 0);
+	char *json = result;
 	assert(json != NULL);
 	assert(strstr(json, "\"inGame\":true") != NULL);
 	assert(strstr(json, "\"turn\":313") != NULL);
 	free(json);
+	free(g_cached_live_state_json);
 	return 0;
 }
 """
