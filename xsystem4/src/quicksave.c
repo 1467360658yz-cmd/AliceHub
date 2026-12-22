@@ -36,6 +36,7 @@
 #include "system4/file.h"
 #include "system4/little_endian.h"
 #include "system4/savefile.h"
+#include "system4/string.h"
 #include "system4/utfsjis.h"
 #include "system4/zlib.h"
 
@@ -65,6 +66,7 @@
 #include <unistd.h>
 #endif
 #include "vm.h"
+#include "vm/heap.h"
 #include "vm/page.h"
 #include "xsystem4.h"
 
@@ -799,6 +801,103 @@ struct qs_parsed_state {
 	uint8_t *kiwi;  size_t kiwi_len;
 };
 
+/*
+ * Legacy quicksaves written before AHQS_FLAG_WAV lack a "WAV " chunk, so
+ * audio_quickload_bgm()'s audio_reset() unprepares every cached SACT2 SE
+ * channel even though VM memory (CSactSoundData) still holds those channel
+ * IDs as prepared. Reconstruct prepared WAV channels from live CSactSoundData
+ * heap structs so legacy Rance 06 / Sengoku Rance quicksaves recover real SE
+ * playback instead of tripping "!SACT.Sound_Play(%d)".
+ */
+static void qs_recover_legacy_sact_wav_channels(void)
+{
+	if (!ain)
+		return;
+	int struct_no = -1;
+	for (int i = 0; i < ain->nr_structures; i++) {
+		if (ain->structures[i].name && !strcmp(ain->structures[i].name, "CSactSoundData")) {
+			struct_no = i;
+			break;
+		}
+	}
+	if (struct_no < 0)
+		return;
+
+	struct ain_struct *s = &ain->structures[struct_no];
+	int idx_channel = -1;
+	int idx_link = -1;
+	int idx_file = -1;
+	int idx_reverse = -1;
+	int idx_volume = -1;
+	for (int m = 0; m < s->nr_members; m++) {
+		const char *name = s->members[m].name;
+		enum ain_data_type dt = s->members[m].type.data;
+		if (!name)
+			continue;
+		if (!strcmp(name, "m_nChannel") && dt == AIN_INT)
+			idx_channel = m;
+		else if (!strcmp(name, "m_nLinkNum") && dt == AIN_INT)
+			idx_link = m;
+		else if (!strcmp(name, "m_sFileName") && dt == AIN_STRING)
+			idx_file = m;
+		else if (!strcmp(name, "m_bReverseLR") && (dt == AIN_BOOL || dt == AIN_INT))
+			idx_reverse = m;
+		else if (!strcmp(name, "m_nVolume") && dt == AIN_INT)
+			idx_volume = m;
+	}
+	if (idx_channel < 0 || (idx_link < 0 && idx_file < 0))
+		return;
+
+	uint8_t seen[512];
+	memset(seen, 0, sizeof(seen));
+	const int max_ch = (int)(sizeof(seen) * 8);
+
+	for (size_t i = 0; i < heap_size; i++) {
+		if (!page_index_valid((int)i))
+			continue;
+		struct page *page = heap[i].page;
+		if (!page || page->type != STRUCT_PAGE || page->index != struct_no)
+			continue;
+		if (idx_channel >= page->nr_vars)
+			continue;
+		int ch = page->values[idx_channel].i;
+		if (ch < 0 || ch >= max_ch)
+			continue;
+		if (seen[ch >> 3] & (uint8_t)(1u << (ch & 7)))
+			continue;
+
+		bool prepared = false;
+		if (idx_link >= 0 && idx_link < page->nr_vars) {
+			int link_num = page->values[idx_link].i;
+			if (link_num > 0 && wav_exists(link_num))
+				prepared = wav_prepare(ch, link_num) != 0;
+		}
+		if (!prepared && idx_file >= 0 && idx_file < page->nr_vars) {
+			int str_slot = page->values[idx_file].i;
+			if (string_index_valid(str_slot) && heap[str_slot].s &&
+					heap[str_slot].s->size > 0 && heap[str_slot].s->text[0]) {
+				char *path = gamedir_path(heap[str_slot].s->text);
+				if (path) {
+					prepared = wav_prepare_from_file(ch, path) != 0;
+					free(path);
+				}
+			}
+		}
+		if (!prepared)
+			continue;
+
+		seen[ch >> 3] |= (uint8_t)(1u << (ch & 7));
+		if (idx_reverse >= 0 && idx_reverse < page->nr_vars && page->values[idx_reverse].i)
+			wav_reverse_LR(ch);
+		if (idx_volume >= 0 && idx_volume < page->nr_vars) {
+			int vol = page->values[idx_volume].i;
+			if (vol < 0) vol = 0;
+			if (vol > 100) vol = 100;
+			wav_fade(ch, 0, vol, false);
+		}
+	}
+}
+
 static void qs_parsed_free(struct qs_parsed_state *st)
 {
 	free(st->vm);
@@ -1019,6 +1118,8 @@ bool quicksave_load_slot_now(int slot, char *err_buf, size_t err_size)
 		WARNING("quicksave: audio_quickload_bgm failed");
 	if (!audio_quickload_wav(parsed.wav, parsed.wav_len))
 		WARNING("quicksave: audio_quickload_wav failed");
+	if (!parsed.wav)
+		qs_recover_legacy_sact_wav_channels();
 	if (!kiwi_v12_quickload_sounds(parsed.kiwi, parsed.kiwi_len))
 		WARNING("quicksave: kiwi_v12_quickload_sounds failed");
 

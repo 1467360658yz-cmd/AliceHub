@@ -49,6 +49,8 @@ void mixer_set_app_backgrounded(bool backgrounded);
 void mixer_flush_state(bool force);
 void mixer_handle_device_removed(uint32_t dev);
 void mixer_retry_audio_device(void);
+bool mixer_has_audio_clock(void);
+bool mixer_try_recover_audio_device(void);
 #if defined(__EMSCRIPTEN__) || defined(ALICEHUB_TEST_EMSCRIPTEN_AUDIO_YIELD)
 void mixer_note_main_thread_yield(void);
 uint64_t mixer_last_main_thread_yield_ms(void);

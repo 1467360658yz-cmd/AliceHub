@@ -386,6 +386,14 @@ static bool audio_clock_available(void)
 #endif
 }
 
+bool mixer_has_audio_clock(void)
+{
+	return audio_clock_available();
+}
+
+static uint64_t mixer_play_retry_last_ms = 0;
+#define MIXER_PLAY_RETRY_COOLDOWN_MS 750ULL
+
 #define MIXER_STATE_FILENAME ".alicehub-mixer.cfg"
 #define MIXER_STATE_FLUSH_DEBOUNCE_MS 250ULL
 
@@ -1841,6 +1849,7 @@ bool mixer_fini(void)
 	atomic_store(&retry_device, false);
 	atomic_store(&remove_device, false);
 	atomic_store(&last_auto_retry_ms, 0);
+	mixer_play_retry_last_ms = 0;
 	audio_metadata_reset();
 	if (!audio_device_thread) {
 		SDL_DestroyMutex(audio_mutex);
@@ -1910,6 +1919,7 @@ bool mixer_fini(void)
 	atomic_store_explicit(&mixer_is_initialized, false, memory_order_release);
 	atomic_store_explicit(&mixer_has_voice_channel, false, memory_order_release);
 	mixer_reset_user_volumes();
+	mixer_play_retry_last_ms = 0;
 	audio_metadata_reset();
 	app_backgrounded = false;
 	window_focused = true;
@@ -1918,6 +1928,27 @@ bool mixer_fini(void)
 }
 #endif
 #endif
+
+bool mixer_try_recover_audio_device(void)
+{
+	if (audio_clock_available()) {
+		mixer_play_retry_last_ms = 0;
+		return true;
+	}
+	if (!master || app_backgrounded)
+		return false;
+	uint64_t now = mixer_monotonic_ms();
+	if (mixer_play_retry_last_ms != 0 && now >= mixer_play_retry_last_ms &&
+			(now - mixer_play_retry_last_ms) < MIXER_PLAY_RETRY_COOLDOWN_MS)
+		return false;
+	mixer_play_retry_last_ms = now ? now : 1;
+	mixer_retry_audio_device();
+	if (audio_clock_available()) {
+		mixer_play_retry_last_ms = 0;
+		return true;
+	}
+	return false;
+}
 
 void mixer_handle_device_removed(uint32_t dev)
 {
@@ -2025,6 +2056,7 @@ void mixer_init(void)
 	// restore persisted per-game mixer volumes/mutes (keeping config.mixer_volumes[] intact for defaults)
 	atomic_store_explicit(&mixer_state_dirty, false, memory_order_release);
 	atomic_store(&mixer_state_gen, 0);
+	mixer_play_retry_last_ms = 0;
 	mixer_state_last_flush_ms = 0;
 	mixer_state_dirty_ms = 0;
 	mixer_state_has_flushed = false;

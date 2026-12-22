@@ -198,13 +198,33 @@ int bgm_unprepare(int id) { return audio_unprepare(&bgm, id); }
 
 static int audio_play(struct id_pool *pool, int id)
 {
+	if (id < 0)
+		return 0;
 	struct channel *ch = id_pool_get(pool, id);
 	if (!ch) {
-		// NOTE: SACT2 brings up error GUI here
-		WARNING("Tried to play from unprepared audio channel");
-		return 0;
+		/* Playing an unprepared valid channel (e.g. legacy quicksave without a
+		 * WAV chunk or optional missing SE) degrades to a silent no-op instead
+		 * of tripping fatal SACT2 "!SACT.Sound_Play(%d)" script errors. */
+		WARNING("Tried to play from unprepared audio channel %d", id);
+		return 1;
 	}
-	return channel_play(ch);
+	if (!channel_is_playing(ch)) {
+		int sample_len = channel_get_sample_length(ch);
+		if (sample_len > 0 && channel_get_sample_pos(ch) >= sample_len)
+			channel_seek_sample(ch, 0);
+	}
+	if (!mixer_has_audio_clock())
+		mixer_try_recover_audio_device();
+	if (channel_play(ch))
+		return 1;
+	if (!mixer_has_audio_clock()) {
+		/* Audio output is temporarily unavailable (e.g. Android audio route
+		 * switch / backgrounded / headless). channel_play() leaves voice=-1 so
+		 * IsPlay() wait loops never hang; return 1 so SACT2 scripts don't abort. */
+		WARNING("Audio output unavailable while playing channel %d; continuing silently", id);
+		return 1;
+	}
+	return 0;
 }
 int wav_play(int id) { return audio_play(&wav, id); }
 int bgm_play(int id) { return audio_play(&bgm, id); }

@@ -537,6 +537,12 @@ static bool stub_bgm_loaded = false;
 static bool stub_wav_emit = true;
 static bool stub_wav_loaded = false;
 static bool stub_wav_null_called = false;
+static int stub_wav_recovered_count = 0;
+static int stub_wav_recovered_ch[8];
+static int stub_wav_recovered_link[8];
+static char stub_wav_recovered_file[8][64];
+static int stub_wav_recovered_rev[8];
+static int stub_wav_recovered_vol[8];
 static int stub_modifier_globals_loaded = 0;
 static int stub_key_cleared = 0;
 static bool stub_ctrl_skip = true;
@@ -576,6 +582,12 @@ bool save_text_looks_like_utf8_cjk(const char *s, size_t len) { (void)s; (void)l
 void modifier_on_config_loaded(void) {}
 void modifier_on_globals_loaded(void) { stub_modifier_globals_loaded++; }
 char *savedir_path(const char *path) {
+    size_t n = strlen(config.save_dir) + strlen(path) + 2;
+    char *out = xmalloc(n);
+    snprintf(out, n, "%s/%s", config.save_dir, path);
+    return out;
+}
+char *gamedir_path(const char *path) {
     size_t n = strlen(config.save_dir) + strlen(path) + 2;
     char *out = xmalloc(n);
     snprintf(out, n, "%s/%s", config.save_dir, path);
@@ -689,6 +701,40 @@ bool audio_quickload_wav(const uint8_t *data, size_t len) {
     stub_wav_loaded = (data && len == 8 && memcmp(data, "WAVDATA1", 8) == 0);
     return stub_wav_loaded;
 }
+bool wav_exists(int no) { return no == 42; }
+int wav_prepare(int id, int no) {
+    if (no != 42 || stub_wav_recovered_count >= 8) return 0;
+    int k = stub_wav_recovered_count++;
+    stub_wav_recovered_ch[k] = id;
+    stub_wav_recovered_link[k] = no;
+    stub_wav_recovered_file[k][0] = '\0';
+    stub_wav_recovered_rev[k] = 0;
+    stub_wav_recovered_vol[k] = 100;
+    return 1;
+}
+int wav_prepare_from_file(int id, char *filename) {
+    if (!filename || !filename[0] || stub_wav_recovered_count >= 8) return 0;
+    int k = stub_wav_recovered_count++;
+    stub_wav_recovered_ch[k] = id;
+    stub_wav_recovered_link[k] = 0;
+    snprintf(stub_wav_recovered_file[k], sizeof(stub_wav_recovered_file[k]), "%s", filename);
+    stub_wav_recovered_rev[k] = 0;
+    stub_wav_recovered_vol[k] = 100;
+    return 1;
+}
+int wav_reverse_LR(int id) {
+    for (int k = 0; k < stub_wav_recovered_count; k++) {
+        if (stub_wav_recovered_ch[k] == id) { stub_wav_recovered_rev[k] = 1; return 1; }
+    }
+    return 0;
+}
+int wav_fade(int id, int time, int volume, bool stop) {
+    (void)time; (void)stop;
+    for (int k = 0; k < stub_wav_recovered_count; k++) {
+        if (stub_wav_recovered_ch[k] == id) { stub_wav_recovered_vol[k] = volume; return 1; }
+    }
+    return 0;
+}
 uint8_t *kiwi_v12_quicksave_sounds(size_t *len_out) { *len_out = 0; return NULL; }
 bool kiwi_v12_quickload_sounds(const uint8_t *data, size_t len) { (void)data; (void)len; return true; }
 
@@ -719,12 +765,36 @@ Uint64 SDL_GetTicks64(void) { return 1000; }
 
 static void build_test_ain(void) {
     ain = ain_new(12, 0);
-    ain->nr_globals = 2;
-    ain->globals = xcalloc(2, sizeof(struct ain_variable));
+    ain->nr_globals = 4;
+    ain->globals = xcalloc(4, sizeof(struct ain_variable));
     ain->globals[0].name = strdup("g_gold");
     ain->globals[0].type.data = AIN_INT;
     ain->globals[1].name = strdup("g_hero");
     ain->globals[1].type.data = AIN_STRING;
+    ain->globals[2].name = strdup("g_snd_arc");
+    ain->globals[2].type.data = AIN_STRUCT;
+    ain->globals[2].type.struc = 0;
+    ain->globals[3].name = strdup("g_snd_file");
+    ain->globals[3].type.data = AIN_STRUCT;
+    ain->globals[3].type.struc = 0;
+
+    ain->nr_structures = 1;
+    ain->structures = xcalloc(1, sizeof(struct ain_struct));
+    ain->structures[0].name = strdup("CSactSoundData");
+    ain->structures[0].nr_members = 6;
+    ain->structures[0].members = xcalloc(6, sizeof(struct ain_variable));
+    ain->structures[0].members[0].name = strdup("m_nLinkNum");
+    ain->structures[0].members[0].type.data = AIN_INT;
+    ain->structures[0].members[1].name = strdup("m_bReverseLR");
+    ain->structures[0].members[1].type.data = AIN_BOOL;
+    ain->structures[0].members[2].name = strdup("m_nVolume");
+    ain->structures[0].members[2].type.data = AIN_INT;
+    ain->structures[0].members[3].name = strdup("m_sFileName");
+    ain->structures[0].members[3].type.data = AIN_STRING;
+    ain->structures[0].members[4].name = strdup("m_nUnprepareMark");
+    ain->structures[0].members[4].type.data = AIN_INT;
+    ain->structures[0].members[5].name = strdup("m_nChannel");
+    ain->structures[0].members[5].type.data = AIN_INT;
 
     // 1 function "main" with:
     //   0: FUNC (6 bytes)
@@ -765,13 +835,32 @@ int main(int argc, char **argv) {
     vm_stack_ensure(64);
 
     // Initialize globals at slot 0 (just like vm_init_globals) and main local frame
-    struct page *globals = alloc_page(GLOBAL_PAGE, 0, 2);
+    struct page *globals = alloc_page(GLOBAL_PAGE, 0, 4);
     heap[0].ref = 1;
     heap[0].type = VM_PAGE;
     heap[0].page = globals;
     globals->values[0].i = 12345;
     int str_slot = heap_alloc_string(make_string("Rance", 5));
     globals->values[1].i = str_slot;
+
+    // Live CSactSoundData structs mirroring Rance 06 cached SE channels (ch 14 archive, ch 15 file)
+    struct page *snd_arc = alloc_page(STRUCT_PAGE, 0, 6);
+    snd_arc->values[0].i = 42;
+    snd_arc->values[1].i = 1;
+    snd_arc->values[2].i = 75;
+    snd_arc->values[3].i = heap_alloc_string(make_string("", 0));
+    snd_arc->values[4].i = 0;
+    snd_arc->values[5].i = 14;
+    globals->values[2].i = heap_alloc_page(snd_arc);
+
+    struct page *snd_file = alloc_page(STRUCT_PAGE, 0, 6);
+    snd_file->values[0].i = -1;
+    snd_file->values[1].i = 0;
+    snd_file->values[2].i = 60;
+    snd_file->values[3].i = heap_alloc_string(make_string("se/hit.wav", 10));
+    snd_file->values[4].i = 0;
+    snd_file->values[5].i = 15;
+    globals->values[3].i = heap_alloc_page(snd_file);
 
     struct page *locals = alloc_page(LOCAL_PAGE, ain->main, 1);
     locals->values[0].i = 888;
@@ -850,14 +939,40 @@ int main(int argc, char **argv) {
     assert(stub_key_cleared == 1);
     assert(stub_modifier_globals_loaded == 1);
 
-    // 3b. Legacy .ahqs slot without optional "WAV " chunk still loads cleanly
+    // 3b. Legacy .ahqs slot without optional "WAV " chunk still loads cleanly AND
+    //     recovers live SACT2 CSactSoundData channels (ch 14 archive + ch 15 file)
     stub_wav_emit = false;
     assert(quicksave_write_slot_now(4, &ts, err, sizeof(err)));
     stub_wav_emit = true;
     stub_wav_loaded = false;
     stub_wav_null_called = false;
+    stub_wav_recovered_count = 0;
     assert(quicksave_load_slot_now(4, err, sizeof(err)));
     assert(!stub_wav_loaded);
+    assert(stub_wav_null_called);
+    assert(stub_wav_recovered_count == 2);
+    bool saw_ch14 = false, saw_ch15 = false;
+    for (int k = 0; k < stub_wav_recovered_count; k++) {
+        if (stub_wav_recovered_ch[k] == 14) {
+            assert(stub_wav_recovered_link[k] == 42);
+            assert(stub_wav_recovered_rev[k] == 1);
+            assert(stub_wav_recovered_vol[k] == 75);
+            saw_ch14 = true;
+        } else if (stub_wav_recovered_ch[k] == 15) {
+            assert(stub_wav_recovered_link[k] == 0);
+            assert(strstr(stub_wav_recovered_file[k], "se/hit.wav") != NULL);
+            assert(stub_wav_recovered_rev[k] == 0);
+            assert(stub_wav_recovered_vol[k] == 60);
+            saw_ch15 = true;
+        }
+    }
+    assert(saw_ch14 && saw_ch15);
+
+    // Modern slot WITH "WAV " chunk must NOT double-run legacy CSactSoundData recovery
+    stub_wav_recovered_count = 0;
+    assert(quicksave_load_slot_now(1, err, sizeof(err)));
+    assert(stub_wav_loaded);
+    assert(stub_wav_recovered_count == 0);
     assert(stub_wav_null_called);
 
     // 4. Safety Guard: Movie playback blocks save & load cleanly
@@ -1020,11 +1135,16 @@ static size_t g_collide_len = 0;
 static bool g_supports_name = true;
 static bool g_fail_numeric_lookup = false;
 static int g_colliding_id_lookups = 0;
+static bool g_fail_audio_open = false;
+static int g_audio_open_calls = 0;
 
 int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
 SDL_AudioDeviceID SDL_OpenAudioDevice(const char *dev, int cap, const SDL_AudioSpec *want,
                                       SDL_AudioSpec *have, int allowed) {
     (void)dev; (void)cap; (void)allowed;
+    g_audio_open_calls++;
+    if (g_fail_audio_open)
+        return 0;
     if (have) *have = *want;
     return 2;
 }
@@ -1356,11 +1476,49 @@ int main(int argc, char **argv) {
     }
 
     // 7. Legacy save without WAV chunk: audio_quickload_wav(NULL, 0) clears &wav cleanly,
-    //    and subsequent SACT2 Sound_Stop(9) still succeeds idempotently!
+    //    and subsequent SACT2 Sound_Stop(9) / Sound_Play(14) degrade cleanly without script errors!
     assert(audio_quickload_wav(NULL, 0));
     assert(id_pool_get(&wav, 9) == NULL);
     assert(wav_stop(9) == 1);
     assert(wav_stop_fade(9) == 1);
+    assert(wav_play(14) == 1);
+    assert(bgm_play(2) == 1);
+    assert(wav_play(-1) == 0);
+    assert(bgm_play(-1) == 0);
+
+    // 8. Natural-EOF replay rewinds to 0 before starting playback (SACT2 TryRecycle).
+    assert(wav_prepare(14, 42) == 1);
+    struct channel *ch14 = id_pool_get(&wav, 14);
+    assert(ch14 != NULL);
+    int ch14_len = channel_get_sample_length(ch14);
+    assert(ch14_len > 0);
+    assert(channel_seek_sample(ch14, ch14_len) == 1);
+    assert(wav_get_sample_pos(14) == ch14_len);
+    assert(wav_play(14) == 1);
+    assert(wav_is_playing(14));
+    assert(wav_get_sample_pos(14) == 0);
+    assert(wav_stop(14) == 1);
+
+    // 9. Transient Android audio device removal (SDL_AUDIODEVICEREMOVED -> audio_device == 0):
+    //    - While output stays unavailable, wav_play(14) degrades silently (returns 1) WITHOUT
+    //      stranding a voice (wav_is_playing(14) remains false so wait loops never hang).
+    //    - Once the output device becomes available again, wav_play(14) recovers and plays!
+    g_fail_audio_open = true;
+    mixer_handle_device_removed(2);
+    assert(!mixer_has_audio_clock());
+    int opens_before = g_audio_open_calls;
+    assert(wav_play(14) == 1);
+    assert(!wav_is_playing(14));
+    assert(g_audio_open_calls == opens_before + 1); // attempted recovery once
+    assert(wav_play(14) == 1);
+    assert(g_audio_open_calls == opens_before + 1); // rate-limited within cooldown window
+
+    g_fail_audio_open = false;
+    mixer_play_retry_last_ms = 0; // simulate cooldown elapsed
+    assert(wav_play(14) == 1);
+    assert(mixer_has_audio_clock());
+    assert(wav_is_playing(14));
+    assert(wav_stop(14) == 1);
 
     free(bgm_blob);
     free(wav_blob);
