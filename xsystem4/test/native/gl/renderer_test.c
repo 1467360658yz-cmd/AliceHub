@@ -709,6 +709,176 @@ static void gray_v14_and_fill_shader_tests(void) {
     }
     puts("PASS: GLES gray filter, v14 color reverse, and fill_amap shaders (0 feedback loops)");
 }
+
+static void self_copy_feedback_loop_tests(void) {
+    int fb_before = feedbacks;
+    // 1. Exact Rance 6 CSpriteMenu@SetShow pattern: tile middle strip onto same texture
+    //    using gfx_copy (RGB) + gfx_copy_amap (alpha) with src == dst.
+    {
+        enum { W = 64, H = 80, N = W * H * 4 };
+        unsigned char init[N], expected[N];
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int i = (y * W + x) * 4;
+                if (y >= 8 && y < 24) {
+                    // Populated first middle strip (gold border on left/right, translucent green inside)
+                    bool border = (x < 6 || x >= W - 6);
+                    init[i + 0] = border ? 220 : (unsigned char)(10 + (x & 31));
+                    init[i + 1] = border ? 185 : (unsigned char)(140 + ((y - 8) * 5));
+                    init[i + 2] = border ? 60  : (unsigned char)(40 + ((x + y) & 31));
+                    init[i + 3] = border ? 255 : 180;
+                } else if (y < 8 || y >= 72) {
+                    // Top & bottom ornate borders
+                    init[i + 0] = 200; init[i + 1] = 170; init[i + 2] = 50; init[i + 3] = 255;
+                } else {
+                    // Uninitialized middle rows (black, alpha 127)
+                    init[i + 0] = 0; init[i + 1] = 0; init[i + 2] = 0; init[i + 3] = 127;
+                }
+            }
+        }
+        memcpy(expected, init, N);
+        for (int s = 1; s <= 3; s++) {
+            int dy = 8 + s * 16;
+            for (int row = 0; row < 16; row++) {
+                memcpy(expected + (dy + row) * W * 4, init + (8 + row) * W * 4, W * 4);
+            }
+        }
+
+        Texture sp = {0};
+        gfx_init_texture_with_pixels(&sp, W, H, init);
+        for (int s = 1; s <= 3; s++) {
+            int dy = 8 + s * 16;
+            gfx_copy(&sp, 0, dy, &sp, 0, 8, W, 16);
+            gfx_copy_amap(&sp, 0, dy, &sp, 0, 8, W, 16);
+        }
+        unsigned char *got = gfx_get_pixels(&sp);
+        check_pixels(got, expected, N, 0);
+        free(got);
+        gfx_delete_texture(&sp);
+        no_error();
+    }
+
+    // 2. Overlapping self-copy scroll + gfx_blend (preserves glBlendColor) + reverse LR + rot_zoom_amap + quad
+    {
+        enum { W = 32, H = 32, N = W * H * 4 };
+        unsigned char init[N], expected[N];
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int i = (y * W + x) * 4;
+                init[i + 0] = (unsigned char)(x * 7 + 10);
+                init[i + 1] = (unsigned char)(y * 7 + 12);
+                init[i + 2] = (unsigned char)((x + y) * 3 + 20);
+                init[i + 3] = (unsigned char)(64 + ((x * 3 + y * 5) & 127));
+            }
+        }
+        // 2a. Overlapping downward shift by 4 rows (must read pre-shift pixels)
+        Texture t = {0};
+        gfx_init_texture_with_pixels(&t, W, H, init);
+        memcpy(expected, init, N);
+        memmove(expected + 4 * W * 4, init, (H - 4) * W * 4);
+        gfx_copy_with_alpha_map(&t, 0, 4, &t, 0, 0, W, H - 4);
+        unsigned char *got = gfx_get_pixels(&t);
+        check_pixels(got, expected, N, 0);
+        free(got);
+
+        // 2b. gfx_blend self-copy preserves caller glBlendColor / GL_CONSTANT_ALPHA
+        gfx_delete_texture(&t);
+        gfx_init_texture_with_pixels(&t, W, H, init);
+        memcpy(expected, init, N);
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                int di = (y * W + x) * 4;
+                int si = (y * W + (x + 16)) * 4;
+                for (int c = 0; c < 3; c++) {
+                    double v = init[si + c] * (128.0 / 255.0) + init[di + c] * (1.0 - 128.0 / 255.0);
+                    expected[di + c] = (unsigned char)round(v);
+                }
+            }
+        }
+        gfx_blend(&t, 0, 0, &t, 16, 0, 16, 16, 128);
+        got = gfx_get_pixels(&t);
+        check_pixels(got, expected, N, 2);
+        free(got);
+
+        // 2c. In-place horizontal mirror (gfx_copy_reverse_LR)
+        gfx_delete_texture(&t);
+        gfx_init_texture_with_pixels(&t, W, H, init);
+        memcpy(expected, init, N);
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int di = (y * W + x) * 4;
+                int si = (y * W + (W - 1 - x)) * 4;
+                expected[di + 0] = init[si + 0];
+                expected[di + 1] = init[si + 1];
+                expected[di + 2] = init[si + 2];
+                // RGB-only reverse preserves dst alpha
+            }
+        }
+        gfx_copy_reverse_LR(&t, 0, 0, &t, 0, 0, W, H);
+        got = gfx_get_pixels(&t);
+        check_pixels(got, expected, N, 0);
+        free(got);
+
+        // 2d. gfx_copy_rot_zoom_amap with dst == src preserves source alpha before clearing dst
+        gfx_delete_texture(&t);
+        gfx_init_texture_with_pixels(&t, W, H, init);
+        gfx_copy_rot_zoom_amap(&t, &t, 0, 0, W, H, 0.0f, 1.0f);
+        got = gfx_get_pixels(&t);
+        // Center pixel must keep its original non-zero alpha (not wiped to 0 by pre-clear)
+        assert(abs((int)got[(16 * W + 16) * 4 + 3] - (int)init[(16 * W + 16) * 4 + 3]) <= 1);
+        free(got);
+
+        // 2e. Self-copy quadrilateral draw with 0 feedback loops
+        struct gfx_vertex verts[4] = {
+            { 0, 0, 0, 0 }, { W, 0, W, 0 }, { W, H, W, H }, { 0, H, 0, H }
+        };
+        gfx_draw_quadrilateral(&t, &t, verts);
+        gfx_delete_texture(&t);
+        no_error();
+    }
+
+    // 3. Self-copy while draw_clip_active excludes source region AND draw target is pinned
+    {
+        enum { W = 32, H = 32, N = W * H * 4 };
+        unsigned char init[N], expected[N];
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int i = (y * W + x) * 4;
+                if (y < 16) {
+                    init[i + 0] = (unsigned char)(50 + x * 4);
+                    init[i + 1] = (unsigned char)(100 + y * 6);
+                    init[i + 2] = 210;
+                    init[i + 3] = 230;
+                } else {
+                    init[i + 0] = 5; init[i + 1] = 6; init[i + 2] = 7; init[i + 3] = 8;
+                }
+            }
+        }
+        memcpy(expected, init, N);
+        // Clip only allows destination x in [8, 24), y in [16, 32)
+        for (int y = 16; y < 32; y++) {
+            for (int x = 8; x < 24; x++) {
+                memcpy(expected + (y * W + x) * 4, init + ((y - 16) * W + x) * 4, 4);
+            }
+        }
+        Texture t = {0};
+        gfx_init_texture_with_pixels(&t, W, H, init);
+        gfx_begin_draw_target(&t);
+        Rectangle clip = { .x = 8, .y = 16, .w = 16, .h = 16 };
+        gfx_set_draw_clip(&clip);
+        gfx_copy_with_alpha_map(&t, 0, 16, &t, 0, 0, W, 16);
+        gfx_set_draw_clip(NULL);
+        gfx_end_draw_target();
+        unsigned char *got = gfx_get_pixels(&t);
+        check_pixels(got, expected, N, 0);
+        free(got);
+        gfx_delete_texture(&t);
+        no_error();
+    }
+
+    assert(feedbacks == fb_before);
+    puts("PASS: GLES self-copy (Rance 6 menu tiling, overlap, blend, reverse, rot_zoom, quad, clipped/pinned) with 0 feedback loops");
+}
 static void sprite_tests(bool activity, bool v2) {
     enum { W=32,H=24,N=W*H*4,S=128 };
     unsigned char input[N];
@@ -924,7 +1094,7 @@ int main(void) {
     gfx_draw_init(); parts_render_init(); no_error();
     job_attribute_test();
     parts_color_order_test();
-    flat_emitter_origin_tests(); shader3d_tests(); height_detector_gles3_test(); skinned_shader_gles3_test(); disabled_vertex_color_gles3_test(); blur_tests(); straight_alpha_cut_test(); gray_v14_and_fill_shader_tests(); sprite_tests(false,true);
+    flat_emitter_origin_tests(); shader3d_tests(); height_detector_gles3_test(); skinned_shader_gles3_test(); disabled_vertex_color_gles3_test(); blur_tests(); straight_alpha_cut_test(); gray_v14_and_fill_shader_tests(); self_copy_feedback_loop_tests(); sprite_tests(false,true);
     sprite_tests(true,false); sprite_tests(true,true);
     resume_surface_tests(); replacement_context_negative_control();
     replacement_context_recovery_with_backup(); replacement_context_deferred_until_surface_ready(); replacement_context_recovery_without_backup();

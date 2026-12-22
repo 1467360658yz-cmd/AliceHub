@@ -322,6 +322,7 @@ int main(int argc, char **argv) {{
             self.assertEqual(out.strip(), "OK")
 
     def test_draw_shader_viewport_scissor_clipping(self):
+        fn_snapshot = extract_function("src/draw.c", "snapshot_self_copy_src")
         fn_run_draw = extract_function("src/draw.c", "run_draw_shader")
         fn_run_copy = extract_function("src/draw.c", "_run_copy_shader")
 
@@ -337,18 +338,41 @@ typedef unsigned int GLuint;
 typedef int GLsizei;
 typedef float GLfloat;
 typedef unsigned int GLenum;
+typedef unsigned char GLboolean;
 typedef float mat4[4][4];
 
+#define GL_FALSE 0
+#define GL_TRUE 1
 #define GL_DRAW_FRAMEBUFFER 1
 #define GL_SCISSOR_TEST 2
+#define GL_BLEND 3
+#define GL_TEXTURE0 4
+#define GL_TEXTURE_2D 5
+#define GL_TEXTURE_MIN_FILTER 6
+#define GL_TEXTURE_MAG_FILTER 7
+#define GL_TEXTURE_WRAP_S 8
+#define GL_TEXTURE_WRAP_T 9
+#define GL_NEAREST 10
+#define GL_LINEAR 11
+#define GL_CLAMP_TO_EDGE 12
 #define GFX_RECTANGLE 1
 
 #define MAT4(a00, a01, a02, a03, a10, a11, a12, a13, a20, a21, a22, a23, a30, a31, a32, a33) \\
     {{ {{a00, a10, a20, a30}}, {{a01, a11, a21, a31}}, {{a02, a12, a22, a32}}, {{a03, a13, a23, a33}} }}
 #define WV_TRANSFORM(w, h) MAT4(2.0f/(w), 0, 0, -1, 0, 2.0f/(h), 0, -1, 0, 0, 1, 0, 0, 0, 0, 1)
+#define STRETCH_DATA(_dx, _dy, _dw, _dh, _sx, _sy, _sw, _sh) \\
+    {{ .dx=_dx, .dy=_dy, .sx=_sx, .sy=_sy, .w=_dw, .h=_dh, .sw=_sw, .sh=_sh, .vpx=_dx, .vpy=_dy, .vpw=_dw, .vph=_dh }}
+#define COPY_DATA(_dx, _dy, _sx, _sy, _w, _h) \\
+    STRETCH_DATA(_dx, _dy, _w, _h, _sx, _sy, _w, _h)
 
 typedef struct shader {{ int id; }} Shader;
 typedef struct texture {{ GLuint handle; int w, h; }} Texture;
+typedef struct rectangle {{ int x, y, w, h; }} Rectangle;
+struct copy_shader {{ Shader s; }};
+static struct copy_shader copy_shader = {{ .s = {{ 99 }} }};
+static bool draw_clip_active = false;
+static Rectangle draw_clip_rect = {{0}};
+
 struct gfx_render_job {{
     Shader *shader;
     int shape;
@@ -364,42 +388,105 @@ struct copy_data {{
 }};
 
 static bool scissor_enabled = false;
+static bool blend_enabled = true;
 static bool saw_scissor_on_render = false;
 static int last_vp[4];
 static int last_sc[4];
 static int render_calls = 0;
+static GLuint active_fbo_tex = 0;
+static GLuint next_tex_handle = 100;
+static int created_tmp_textures = 0;
+static int deleted_tmp_textures = 0;
+static int feedback_loops = 0;
+static bool snapshot_blend_states[16];
+static GLuint render_dst_tex[16];
+static GLuint render_src_tex[16];
+static int render_shader_ids[16];
+static GLint bound_tex_filter = GL_LINEAR;
+static GLint last_tmp_min_filter = 0;
 
+static void ensure_draw_shader(Shader *s) {{ (void)s; }}
 static bool gfx_remap_texture(Texture *t) {{ return t && t->handle != 0; }}
 static void gfx_flush_draw_target(Texture *t) {{ (void)t; }}
+static void gfx_init_texture_blank(Texture *t, int w, int h) {{
+    t->handle = next_tex_handle++;
+    t->w = w;
+    t->h = h;
+    created_tmp_textures++;
+}}
+static void gfx_delete_texture(Texture *t) {{
+    assert(t && t->handle >= 100);
+    deleted_tmp_textures++;
+    t->handle = 0;
+}}
 static GLuint gfx_set_framebuffer(GLenum target, Texture *t, int x, int y, int w, int h) {{
-    (void)target; (void)t;
+    (void)target;
+    active_fbo_tex = t ? t->handle : 0;
     last_vp[0] = x; last_vp[1] = y; last_vp[2] = w; last_vp[3] = h;
     return 42;
 }}
 static void gfx_reset_framebuffer(GLenum target, GLuint fbo) {{
     (void)target; assert(fbo == 42);
     assert(!scissor_enabled);
+    active_fbo_tex = 0;
+}}
+static GLboolean glIsEnabled(GLenum cap) {{
+    if (cap == GL_BLEND) return blend_enabled ? GL_TRUE : GL_FALSE;
+    if (cap == GL_SCISSOR_TEST) return scissor_enabled ? GL_TRUE : GL_FALSE;
+    return GL_FALSE;
 }}
 static void glEnable(GLenum cap) {{
-    assert(cap == GL_SCISSOR_TEST);
-    scissor_enabled = true;
+    if (cap == GL_SCISSOR_TEST) {{ scissor_enabled = true; return; }}
+    if (cap == GL_BLEND) {{ blend_enabled = true; return; }}
+    assert(0);
 }}
 static void glDisable(GLenum cap) {{
-    assert(cap == GL_SCISSOR_TEST);
-    scissor_enabled = false;
+    if (cap == GL_SCISSOR_TEST) {{ scissor_enabled = false; return; }}
+    if (cap == GL_BLEND) {{ blend_enabled = false; return; }}
+    assert(0);
+}}
+static void glActiveTexture(GLenum unit) {{ assert(unit == GL_TEXTURE0); }}
+static void glBindTexture(GLenum target, GLuint tex) {{ (void)target; (void)tex; }}
+static void glGetTexParameteriv(GLenum target, GLenum pname, GLint *params) {{
+    assert(target == GL_TEXTURE_2D && params);
+    if (pname == GL_TEXTURE_MIN_FILTER || pname == GL_TEXTURE_MAG_FILTER)
+        *params = bound_tex_filter;
+    else
+        *params = GL_CLAMP_TO_EDGE;
+}}
+static void glTexParameteri(GLenum target, GLenum pname, GLint param) {{
+    assert(target == GL_TEXTURE_2D);
+    if (pname == GL_TEXTURE_MIN_FILTER)
+        last_tmp_min_filter = param;
 }}
 static void glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {{
     assert(x >= 0 && y >= 0 && w > 0 && h > 0);
     last_sc[0] = x; last_sc[1] = y; last_sc[2] = w; last_sc[3] = h;
 }}
 static void gfx_render(struct gfx_render_job *job) {{
-    (void)job;
+    if (active_fbo_tex && active_fbo_tex == job->texture)
+        feedback_loops++;
     saw_scissor_on_render = scissor_enabled;
+    if (render_calls < 16) {{
+        snapshot_blend_states[render_calls] = blend_enabled;
+        render_dst_tex[render_calls] = active_fbo_tex;
+        render_src_tex[render_calls] = job->texture;
+        render_shader_ids[render_calls] = job->shader->id;
+    }}
     render_calls++;
 }}
 
+static void run_copy_shader(Shader *s, Texture *dst, Texture *src, struct copy_data *data);
+{fn_snapshot}
 {fn_run_draw}
 {fn_run_copy}
+static void run_copy_shader(Shader *s, Texture *dst, Texture *src, struct copy_data *data)
+{{
+    ensure_draw_shader(s);
+    GLfloat src_w = src ? src->w : data->w;
+    GLfloat src_h = src ? src->h : data->h;
+    _run_copy_shader(s, dst, src, src_w, src_h, data);
+}}
 
 int main(void) {{
     Shader s = {{ 1 }};
@@ -411,6 +498,7 @@ int main(void) {{
                              .vpx = 684, .vpy = 79, .vpw = 116, .vph = 44, .sw = 116, .sh = 44 }};
     _run_copy_shader(&s, &dst, &src, src.w, src.h, &d1);
     assert(render_calls == 1 && saw_scissor_on_render && !scissor_enabled);
+    assert(created_tmp_textures == 0 && deleted_tmp_textures == 0 && feedback_loops == 0);
     assert(last_vp[0] == 684 && last_vp[1] == 79 && last_vp[2] == 116 && last_vp[3] == 44);
     assert(last_sc[0] == 684 && last_sc[1] == 79 && last_sc[2] == 116 && last_sc[3] == 44);
 
@@ -436,7 +524,33 @@ int main(void) {{
                              .vpx = 0, .vpy = 0, .vpw = 0, .vph = 44, .sw = 0, .sh = 44 }};
     _run_copy_shader(&s, &dst, &src, 100, 44, &d4);
     _run_copy_shader(&s, &dst, &src, 100, 44, &d5);
-    assert(render_calls == 3 && !scissor_enabled);
+    assert(render_calls == 3 && !scissor_enabled && created_tmp_textures == 0);
+
+    // 5. Self-copy (src->handle == dst->handle, e.g. Rance 6 menu box tiling) snapshots into a
+    //    temporary texture with GL_BLEND disabled and draw_clip_active cleared, preserves GL_NEAREST,
+    //    restores GL_BLEND + draw_clip_active for the outer draw, produces 0 feedback loops, and
+    //    deletes the temporary texture afterward.
+    Texture menu = {{ .handle = 30, .w = 180, .h = 148 }};
+    draw_clip_active = true;
+    draw_clip_rect = (Rectangle){{ .x = 0, .y = 50, .w = 180, .h = 98 }};
+    blend_enabled = true;
+    bound_tex_filter = GL_NEAREST;
+    struct copy_data d6 = COPY_DATA(0, 60, 0, 23, 180, 30);
+    _run_copy_shader(&s, &menu, &menu, menu.w, menu.h, &d6);
+    assert(feedback_loops == 0);
+    assert(render_calls == 5);
+    assert(created_tmp_textures == 1 && deleted_tmp_textures == 1);
+    // Pass 1 (render_calls index 3): snapshot menu(30) -> tmp(100) with copy_shader(99) and GL_BLEND off
+    assert(render_shader_ids[3] == 99);
+    assert(render_dst_tex[3] == 100 && render_src_tex[3] == 30);
+    assert(snapshot_blend_states[3] == false);
+    assert(last_tmp_min_filter == GL_NEAREST);
+    // Pass 2 (render_calls index 4): outer shader(1) draws tmp(100) -> menu(30) with GL_BLEND restored
+    assert(render_shader_ids[4] == 1);
+    assert(render_dst_tex[4] == 30 && render_src_tex[4] == 100);
+    assert(snapshot_blend_states[4] == true);
+    assert(blend_enabled == true && draw_clip_active == true);
+    assert(last_sc[0] == 0 && last_sc[1] == 60 && last_sc[2] == 180 && last_sc[3] == 30);
 
     puts("OK");
     return 0;

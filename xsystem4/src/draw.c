@@ -746,6 +746,64 @@ void gfx_draw_init(void)
 	gfx_register_reset_callback(draw_on_gl_reset, NULL);
 }
 
+static void run_copy_shader(Shader *s, Texture *dst, Texture *src, struct copy_data *data);
+
+static bool snapshot_self_copy_src(Texture *dst, Texture *src, Texture *snapshot_out)
+{
+	*snapshot_out = (Texture){0};
+	if (!src || !dst || !src->handle || src->handle != dst->handle)
+		return true;
+	if (src->w <= 0 || src->h <= 0)
+		return false;
+
+	// Avoid GLES 3.0 / WebGL 2.0 rendering feedback loops (spec 4.4.3) when
+	// drawing from a texture into itself: render an exact RGBA snapshot of
+	// `src` into a temporary texture without disturbing caller blend state.
+	gfx_flush_draw_target(dst);
+
+	GLint min_filter = GL_LINEAR;
+	GLint mag_filter = GL_LINEAR;
+	GLint wrap_s = GL_CLAMP_TO_EDGE;
+	GLint wrap_t = GL_CLAMP_TO_EDGE;
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, src->handle);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag_filter);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap_s);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &wrap_t);
+	if (min_filter != GL_NEAREST)
+		min_filter = GL_LINEAR;
+	if (mag_filter != GL_NEAREST)
+		mag_filter = GL_LINEAR;
+	if (!wrap_s)
+		wrap_s = GL_CLAMP_TO_EDGE;
+	if (!wrap_t)
+		wrap_t = GL_CLAMP_TO_EDGE;
+
+	gfx_init_texture_blank(snapshot_out, src->w, src->h);
+	if (!snapshot_out->handle)
+		return false;
+	glBindTexture(GL_TEXTURE_2D, snapshot_out->handle);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_s);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_t);
+
+	GLboolean was_blend = glIsEnabled(GL_BLEND);
+	bool prev_clip = draw_clip_active;
+	if (was_blend)
+		glDisable(GL_BLEND);
+	draw_clip_active = false;
+
+	struct copy_data snap = COPY_DATA(0, 0, 0, 0, src->w, src->h);
+	run_copy_shader(&copy_shader.s, snapshot_out, src, &snap);
+
+	draw_clip_active = prev_clip;
+	if (was_blend)
+		glEnable(GL_BLEND);
+	return true;
+}
+
 static void run_draw_shader(Shader *s, Texture *dst, Texture *src, mat4 mw_transform, mat4 wv_transform, struct copy_data *data)
 {
 	if (!dst || (!gfx_remap_texture(dst) && !dst->handle))
@@ -776,8 +834,9 @@ static void run_draw_shader(Shader *s, Texture *dst, Texture *src, mat4 mw_trans
 	}
 	if (sc_x1 <= sc_x0 || sc_y1 <= sc_y0)
 		return;
-	if (src && dst && src->handle && src->handle == dst->handle)
-		gfx_flush_draw_target(dst);
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, data->vpx, data->vpy, data->vpw, data->vph);
 	glEnable(GL_SCISSOR_TEST);
 	glScissor((GLint)sc_x0, (GLint)sc_y0, (GLsizei)(sc_x1 - sc_x0), (GLsizei)(sc_y1 - sc_y0));
@@ -785,7 +844,7 @@ static void run_draw_shader(Shader *s, Texture *dst, Texture *src, mat4 mw_trans
 	struct gfx_render_job job = {
 		.shader = s,
 		.shape = GFX_RECTANGLE,
-		.texture = src ? src->handle : 0,
+		.texture = self_src.handle ? self_src.handle : (src ? src->handle : 0),
 		.world_transform = mw_transform[0],
 		.view_transform = wv_transform[0],
 		.data = data
@@ -794,6 +853,8 @@ static void run_draw_shader(Shader *s, Texture *dst, Texture *src, mat4 mw_trans
 
 	glDisable(GL_SCISSOR_TEST);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 }
 
 static void _run_copy_shader(Shader *s, Texture *dst, Texture *src, GLfloat src_w, GLfloat src_h, struct copy_data *data)
@@ -1467,18 +1528,32 @@ void gfx_copy_rot_zoom(Texture *dst, Texture *src, int sx, int sy, int w, int h,
 {
 	if (!dst || !src || dst->w <= 0 || dst->h <= 0)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	gfx_fill_amap(dst, 0, 0, dst->w, dst->h, 0);
-	copy_rot_zoom(dst, src, sx, sy, w, h, rotate, mag, &hitbox_noblend_shader.s);
+	copy_rot_zoom(dst, self_src.handle ? &self_src : src, sx, sy, w, h, rotate, mag, &hitbox_noblend_shader.s);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 }
 
 void gfx_copy_rot_zoom_amap(Texture *dst, Texture *src, int sx, int sy, int w, int h, float rotate, float mag)
 {
 	if (!dst || !src || dst->w <= 0 || dst->h <= 0)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	gfx_fill_amap(dst, 0, 0, dst->w, dst->h, 0);
 
 	glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
-	copy_rot_zoom(dst, src, sx, sy, w, h, rotate, mag, &hitbox_shader.s);
+	copy_rot_zoom(dst, self_src.handle ? &self_src : src, sx, sy, w, h, rotate, mag, &hitbox_shader.s);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
@@ -1491,6 +1566,12 @@ void gfx_copy_rot_zoom2(Texture *dst, float cx, float cy, Texture *src, float sc
 {
 	if (!dst || !src || dst->w <= 0 || dst->h <= 0)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
+	Texture *rot_src = self_src.handle ? &self_src : src;
 	gfx_fill_amap(dst, 0, 0, dst->w, dst->h, 0);
 	glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
 
@@ -1505,13 +1586,15 @@ void gfx_copy_rot_zoom2(Texture *dst, float cx, float cy, Texture *src, float sc
 	glm_scale(mw_transform, (vec3){ mag, mag, 0 });
 	glm_rotate_z(mw_transform, -rot * (M_PI/180.0), mw_transform);
 	glm_translate(mw_transform, (vec3){ -scx, -scy, 0 });
-	glm_scale(mw_transform, (vec3){ src->w, src->h, 1 });
+	glm_scale(mw_transform, (vec3){ rot_src->w, rot_src->h, 1 });
 
 	mat4 wv_transform = WV_TRANSFORM(dst->w, dst->h);
 
-	struct copy_data data = ROTATE_DATA(dst, 0, 0, src->w, src->h);
+	struct copy_data data = ROTATE_DATA(dst, 0, 0, rot_src->w, rot_src->h);
 	ensure_draw_shader(&hitbox_shader.s);
-	run_draw_shader(&hitbox_shader.s, dst, src, mw_transform, wv_transform, &data);
+	run_draw_shader(&hitbox_shader.s, dst, rot_src, mw_transform, wv_transform, &data);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
@@ -1525,6 +1608,12 @@ static void copy_rotate_y(Texture *dst, Texture *front, Texture *back, int sx, i
 		src = back;
 		scale[0] *= -1.0f;
 	}
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
+	Texture *rot_src = self_src.handle ? &self_src : src;
 
 	gfx_fill_amap(dst, 0, 0, dst->w, dst->h, 0);
 
@@ -1542,7 +1631,9 @@ static void copy_rotate_y(Texture *dst, Texture *front, Texture *back, int sx, i
 
 	struct copy_data data = ROTATE_DATA(dst, sx, sy, w, h);
 	ensure_draw_shader(shader);
-	run_draw_shader(shader, dst, src, mw_transform, proj_transform, &data);
+	run_draw_shader(shader, dst, rot_src, mw_transform, proj_transform, &data);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 }
 
 void gfx_copy_rotate_y(Texture *dst, Texture *front, Texture *back, int sx, int sy, int w, int h, float rot, float mag)
@@ -1566,13 +1657,18 @@ static void copy_rotate_x(Texture *dst, Texture *front, Texture *back, int sx, i
 		src = back;
 		flip_y = -1.0;
 	}
-
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
+	Texture *rot_src = self_src.handle ? &self_src : src;
 
 	gfx_fill_amap(dst, 0, 0, dst->w, dst->h, 0);
 
 	mat4 mw_transform = GLM_MAT4_IDENTITY_INIT;
 	glm_rotate_x(mw_transform, rot * (M_PI/180.0), mw_transform);
-	glm_scale(mw_transform, (vec3){ src->w * mag, src->h * mag * flip_y, 0 });
+	glm_scale(mw_transform, (vec3){ rot_src->w * mag, rot_src->h * mag * flip_y, 0 });
 	glm_translate(mw_transform, (vec3){ -0.5, -0.5, 0});
 
 	mat4 proj_transform;
@@ -1584,7 +1680,9 @@ static void copy_rotate_x(Texture *dst, Texture *front, Texture *back, int sx, i
 
 	struct copy_data data = ROTATE_DATA(dst, sx, sy, w, h);
 	ensure_draw_shader(shader);
-	run_draw_shader(shader, dst, src, mw_transform, proj_transform, &data);
+	run_draw_shader(shader, dst, rot_src, mw_transform, proj_transform, &data);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 }
 
 void gfx_copy_rotate_x(Texture *dst, Texture *front, Texture *back, int sx, int sy, int w, int h, float rot, float mag)
@@ -1927,10 +2025,17 @@ void gfx_draw_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex vertic
 {
 	if (!dst || !src)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ZERO, GL_ONE);
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
-	gfx_render_quadrilateral(src, vertices);
+	gfx_render_quadrilateral(self_src.handle ? &self_src : src, vertices);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
@@ -1938,6 +2043,12 @@ void gfx_blend_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex verti
 {
 	if (!dst || !src)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
+	Texture *render_src = self_src.handle ? &self_src : src;
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
 #ifdef __vita__
 	load_vita_const_copy_shader();
@@ -1946,13 +2057,15 @@ void gfx_blend_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex verti
 	data.vita_add[0] = 0.0f; data.vita_add[1] = 0.0f; data.vita_add[2] = 0.0f; data.vita_add[3] = a / 255.0f;
 	data.vita_use_tex = 1;
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-	_gfx_render_quadrilateral(&vita_const_copy_shader.s, src, vertices, &data);
+	_gfx_render_quadrilateral(&vita_const_copy_shader.s, render_src, vertices, &data);
 #else
 	glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
 	glBlendColor(0, 0, 0, a / 255.0);
-	gfx_render_quadrilateral(src, vertices);
+	gfx_render_quadrilateral(render_src, vertices);
 #endif
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
@@ -1960,10 +2073,17 @@ void gfx_blend_amap_quadrilateral(Texture *dst, Texture *src, struct gfx_vertex 
 {
 	if (!dst || !src)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
-	gfx_render_quadrilateral(src, vertices);
+	gfx_render_quadrilateral(self_src.handle ? &self_src : src, vertices);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
@@ -1971,12 +2091,19 @@ void gfx_blend_amap_alpha_quadrilateral(Texture *dst, Texture *src, struct gfx_v
 {
 	if (!dst || !src)
 		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || (!gfx_remap_texture(src) && !src->handle))
+		return;
+	Texture self_src = {0};
+	if (!snapshot_self_copy_src(dst, src, &self_src))
+		return;
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	struct copy_data data = { .r = 1.0f, .g = 1.0f, .b = 1.0f, .a = a / 255.0f };
 	GLuint fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
 	ensure_draw_shader(&blend_amap_alpha_bright_shader.s);
-	_gfx_render_quadrilateral(&blend_amap_alpha_bright_shader.s, src, vertices, &data);
+	_gfx_render_quadrilateral(&blend_amap_alpha_bright_shader.s, self_src.handle ? &self_src : src, vertices, &data);
 	gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	if (self_src.handle)
+		gfx_delete_texture(&self_src);
 	restore_blend_mode();
 }
 
