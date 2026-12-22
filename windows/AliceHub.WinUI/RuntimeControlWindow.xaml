@@ -211,43 +211,6 @@
                                 Toggled="CtrlSkipToggle_Toggled" />
                         </Grid>
 
-                        <!-- Game Speed Slider -->
-                        <StackPanel x:Name="SpeedPanel" Spacing="4">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="SpeedTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <TextBlock
-                                    x:Name="SpeedValueText"
-                                    Grid.Column="1"
-                                    FontSize="13"
-                                    FontWeight="SemiBold"
-                                    Margin="0,0,8,0"
-                                    VerticalAlignment="Center"
-                                    Text="100%" />
-                                <Button
-                                    x:Name="ResetSpeedButton"
-                                    Grid.Column="2"
-                                    Style="{StaticResource HubSecondaryButton}"
-                                    MinHeight="26"
-                                    Padding="8,2"
-                                    FontSize="11"
-                                    Click="ResetSpeedButton_Click" />
-                            </Grid>
-                            <Slider
-                                x:Name="SpeedSlider"
-                                Minimum="50"
-                                Maximum="500"
-                                SmallChange="10"
-                                StepFrequency="10"
-                                TickFrequency="50"
-                                Value="100"
-                                ValueChanged="SpeedSlider_ValueChanged" />
-                        </StackPanel>
-
                         <!-- Movie Skip -->
                         <Grid x:Name="MovieSkipPanel" ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
@@ -290,95 +253,43 @@
                                 OffContent=""
                                 Toggled="AutoOpenToggle_Toggled" />
                         </Grid>
-                    </StackPanel>
-                </Border>
 
-                <!-- UI Scale Card (System 4 & System 3.5) -->
-                <Border x:Name="UiScaleCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
-                    <StackPanel Spacing="10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="UiScaleSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
-                            <Button
-                                x:Name="ResetUiScaleButton"
-                                Grid.Column="1"
-                                Style="{StaticResource HubSecondaryButton}"
-                                MinHeight="26"
-                                Padding="8,2"
-                                FontSize="11"
-                                Click="ResetUiScaleButton_Click" />
-                        </Grid>
-
-                        <StackPanel Spacing="4">
+                        <!-- Game Speed Slider -->
+                        <StackPanel x:Name="SpeedPanel" Spacing="4">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="FontScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                <TextBlock
-                                    x:Name="FontScaleValueText"
-                                    Grid.Column="1"
-                                    FontSize="13"
-                                    FontWeight="SemiBold"
-                                    VerticalAlignment="Center"
-                                    Text="100%" />
-                            </Grid>
-                            <Slider
-                                x:Name="FontScaleSlider"
-                                Minimum="75"
-                                Maximum="160"
-                                SmallChange="5"
-                                StepFrequency="1"
-                                TickFrequency="20"
-                                Value="100"
-                                ValueChanged="UiScaleSlider_ValueChanged" />
-                        </StackPanel>
-
-                        <StackPanel x:Name="ScrollbarScalePanel" Spacing="4">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="ScrollbarScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SpeedTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <TextBlock
-                                    x:Name="ScrollbarScaleValueText"
+                                    x:Name="SpeedValueText"
                                     Grid.Column="1"
                                     FontSize="13"
                                     FontWeight="SemiBold"
+                                    Margin="0,0,8,0"
                                     VerticalAlignment="Center"
                                     Text="100%" />
+                                <Button
+                                    x:Name="ResetSpeedButton"
+                                    Grid.Column="2"
+                                    Style="{StaticResource HubSecondaryButton}"
+                                    MinHeight="26"
+                                    Padding="8,2"
+                                    FontSize="11"
+                                    Click="ResetSpeedButton_Click" />
                             </Grid>
                             <Slider
-                                x:Name="ScrollbarScaleSlider"
-                                Minimum="75"
-                                Maximum="300"
-                                SmallChange="5"
-                                StepFrequency="1"
-                                TickFrequency="25"
+                                x:Name="SpeedSlider"
+                                Minimum="50"
+                                Maximum="500"
+                                SmallChange="10"
+                                StepFrequency="10"
+                                TickFrequency="50"
                                 Value="100"
-                                ValueChanged="UiScaleSlider_ValueChanged" />
+                                ValueChanged="SpeedSlider_ValueChanged" />
                         </StackPanel>
-                    </StackPanel>
-                </Border>
-
-                <!-- Image Upscaling Live Hot-Reload Card (System 4 & System 3.5) -->
-                <Border x:Name="UpscalerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
-                    <StackPanel Spacing="8">
-                        <TextBlock x:Name="UpscalerSectionTitle" Style="{StaticResource HubCardTitle}" />
-                        <TextBlock
-                            x:Name="UpscalerSubtitle"
-                            FontSize="11"
-                            Opacity="0.72"
-                            TextWrapping="Wrap" />
-                        <ComboBox
-                            x:Name="UpscalerModeCombo"
-                            HorizontalAlignment="Stretch"
-                            SelectionChanged="UpscalerModeCombo_SelectionChanged" />
                     </StackPanel>
                 </Border>
 
@@ -419,6 +330,15 @@
                         <StackPanel x:Name="QuickSaveSlotsPanel" Spacing="8" />
                     </StackPanel>
                 </Border>
+
+                <Button
+                    x:Name="RestartGameButton"
+                    HorizontalAlignment="Stretch"
+                    Style="{StaticResource HubSecondaryButton}"
+                    MinHeight="32"
+                    Padding="12,4"
+                    FontSize="12"
+                    Click="RestartGameButton_Click" />
 
                 <!-- Independent Audio Mixer Card (System 4 & System 3.5) -->
                 <Border x:Name="AudioMixerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
@@ -623,6 +543,95 @@
                                 Value="100"
                                 ValueChanged="AudioMixerSlider_ValueChanged" />
                         </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- UI Scale Card (System 4 & System 3.5) -->
+                <Border x:Name="UiScaleCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="UiScaleSectionTitle" Grid.Column="0" Style="{StaticResource HubCardTitle}" />
+                            <Button
+                                x:Name="ResetUiScaleButton"
+                                Grid.Column="1"
+                                Style="{StaticResource HubSecondaryButton}"
+                                MinHeight="26"
+                                Padding="8,2"
+                                FontSize="11"
+                                Click="ResetUiScaleButton_Click" />
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="FontScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="FontScaleValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="FontScaleSlider"
+                                Minimum="75"
+                                Maximum="160"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="20"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+
+                        <StackPanel x:Name="ScrollbarScalePanel" Spacing="4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ScrollbarScaleTitle" Grid.Column="0" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock
+                                    x:Name="ScrollbarScaleValueText"
+                                    Grid.Column="1"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    Text="100%" />
+                            </Grid>
+                            <Slider
+                                x:Name="ScrollbarScaleSlider"
+                                Minimum="75"
+                                Maximum="300"
+                                SmallChange="5"
+                                StepFrequency="1"
+                                TickFrequency="25"
+                                Value="100"
+                                ValueChanged="UiScaleSlider_ValueChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Image Upscaling Live Hot-Reload Card (System 4 & System 3.5) -->
+                <Border x:Name="UpscalerCard" Style="{StaticResource HubCard}" Padding="16" Visibility="Collapsed">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="UpscalerSectionTitle" Style="{StaticResource HubCardTitle}" />
+                        <TextBlock
+                            x:Name="UpscalerSubtitle"
+                            FontSize="11"
+                            Opacity="0.72"
+                            TextWrapping="Wrap" />
+                        <ComboBox
+                            x:Name="UpscalerModeCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="UpscalerModeCombo_SelectionChanged" />
                     </StackPanel>
                 </Border>
 
@@ -902,44 +911,19 @@
                 </Border>
 
                 <!-- Session Footer -->
-                <Grid ColumnSpacing="8" RowSpacing="6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <TextBlock
-                        x:Name="InstanceIdText"
-                        Grid.Column="0"
-                        Grid.Row="0"
-                        FontSize="11"
-                        Opacity="0.6"
-                        VerticalAlignment="Center"
-                        TextTrimming="CharacterEllipsis" />
-                    <Button
-                        x:Name="RestartGameButton"
-                        Grid.Column="1"
-                        Grid.Row="0"
-                        Style="{StaticResource HubSecondaryButton}"
-                        MinHeight="32"
-                        Padding="12,4"
-                        FontSize="12"
-                        Click="RestartGameButton_Click" />
-                    <Button
-                        x:Name="CloseGameButton"
-                        Grid.Column="0"
-                        Grid.ColumnSpan="2"
-                        Grid.Row="1"
-                        HorizontalAlignment="Stretch"
-                        Style="{StaticResource HubSecondaryButton}"
-                        MinHeight="32"
-                        Padding="12,4"
-                        FontSize="12"
-                        Click="CloseGameButton_Click" />
-                </Grid>
+                <TextBlock
+                    x:Name="InstanceIdText"
+                    FontSize="11"
+                    Opacity="0.6"
+                    TextTrimming="CharacterEllipsis" />
+                <Button
+                    x:Name="CloseGameButton"
+                    HorizontalAlignment="Stretch"
+                    Style="{StaticResource HubSecondaryButton}"
+                    MinHeight="32"
+                    Padding="12,4"
+                    FontSize="12"
+                    Click="CloseGameButton_Click" />
             </StackPanel>
         </ScrollViewer>
     </Grid>

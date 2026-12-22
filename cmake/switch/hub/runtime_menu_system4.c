@@ -850,7 +850,7 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[0].value, modifier_api_get_ctrl_skip() ? on_str : off_str, sizeof(rows[0].value));
         rows[1] = (SwitchMenuRow){
             .label = switch_menu_tr_lang(lang, "游戏倍速", "ゲーム速度", "Game speed"),
-            .action = GAME_SPEED, .adjustable = true
+            .action = GAME_SPEED, .adjustable = true, .role = SWITCH_MENU_ROW_SPEED
         };
         snprintf(rows[1].value, sizeof(rows[1].value), "%d%%", modifier_api_get_game_speed());
         rows[2] = (SwitchMenuRow){
@@ -870,7 +870,7 @@ static size_t options(void *context, bool modifiers, SwitchMenuRow *rows)
         SDL_strlcpy(rows[4].value, upscaler_label(current_upscaler_mode()), sizeof(rows[4].value));
         rows[5] = (SwitchMenuRow){
             .label = switch_menu_tr_lang(lang, "重启游戏", "ゲームを再起動", "Restart game"),
-            .action = RESTART_GAME, .confirm = true, .close_after = true
+            .action = RESTART_GAME, .confirm = true, .close_after = true, .role = SWITCH_MENU_ROW_RESTART
         };
         SDL_strlcpy(rows[5].value, switch_menu_tr_lang(lang, "重启", "再起動", "Reset"), sizeof(rows[5].value));
         rows[6] = (SwitchMenuRow){

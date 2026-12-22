@@ -2247,6 +2247,7 @@ public sealed partial class RuntimeControlWindow : Window
     private void SetQuickSaveBusy(bool busy, string? statusMessage = null)
     {
         _quickSaveBusy = busy;
+        RestartGameButton.IsEnabled = _session.SupportsRuntimeIpc && !busy;
         if (statusMessage is not null)
             SetQuickSaveStatus(statusMessage);
         RenderQuickSaveSlots(Strings.ResolveLanguage(App.Settings.Language));
@@ -3453,16 +3454,65 @@ public sealed partial class RuntimeControlWindow : Window
         }
     }
 
+    private async Task<bool> ConfirmSessionActionAsync(string lang, string title, string warning)
+    {
+        if (_isClosed || _confirmDialogOpen)
+            return false;
+
+        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
+        if (xamlRoot is null)
+            return false;
+
+        _confirmDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = xamlRoot,
+                RequestedTheme = RootGrid.RequestedTheme,
+                Title = title,
+                Content = new TextBlock
+                {
+                    Text = warning,
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = title,
+                CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
+                DefaultButton = ContentDialogButton.Close,
+            };
+            return await dialog.ShowAsync() == ContentDialogResult.Primary && !_isClosed;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            _confirmDialogOpen = false;
+        }
+    }
+
     private async void RestartGameButton_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            if (_isClosed || _session.Client is null)
+            if (_isClosed || _quickSaveBusy || _session.Client is null)
                 return;
-            bool ok = await _session.Client.RestartGameAsync();
+
+            string lang = Strings.ResolveLanguage(App.Settings.Language);
+            bool confirmed = await ConfirmSessionActionAsync(
+                lang,
+                Strings.T(lang, "重启游戏", "Restart Game", "ゲームを再起動"),
+                Strings.T(lang,
+                    "要重新开始当前游戏吗？未保存的进度将会丢失。",
+                    "Restart the current game? Any unsaved progress will be lost.",
+                    "現在のゲームを再起動しますか？未保存のデータは失われます。"));
+            if (!confirmed || _isClosed || _quickSaveBusy || _session.Client is not { } client)
+                return;
+
+            bool ok = await client.RestartGameAsync();
             if (_isClosed)
                 return;
-            string lang = Strings.ResolveLanguage(App.Settings.Language);
             ShowFeedback(
                 ok ? Strings.T(lang, "已发送重启指令", "Restart requested", "再起動を要求しました")
                    : Strings.T(lang, "重启指令发送失败", "Failed to restart game", "ゲームの再起動を要求できませんでした"),
@@ -3481,48 +3531,15 @@ public sealed partial class RuntimeControlWindow : Window
 
     private async void CloseGameButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_isClosed || _confirmDialogOpen)
-            return;
-
-        XamlRoot? xamlRoot = Content?.XamlRoot ?? RootGrid.XamlRoot;
-        if (xamlRoot is null)
-            return;
-
         string lang = Strings.ResolveLanguage(App.Settings.Language);
-        ContentDialogResult confirmResult;
-        _confirmDialogOpen = true;
-        try
-        {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = xamlRoot,
-                RequestedTheme = RootGrid.RequestedTheme,
-                Title = Strings.T(lang, "关闭游戏", "Close Game", "ゲームを終了"),
-                Content = new TextBlock
-                {
-                    Text = Strings.T(
-                        lang,
-                        "要关闭当前游戏吗？未保存的进度将会丢失。",
-                        "Close the current game? Any unsaved progress will be lost.",
-                        "現在のゲームを終了しますか？未保存のデータは失われます。"),
-                    TextWrapping = TextWrapping.Wrap,
-                },
-                PrimaryButtonText = Strings.T(lang, "关闭游戏", "Close Game", "ゲームを終了"),
-                CloseButtonText = Strings.T(lang, "取消", "Cancel", "キャンセル"),
-                DefaultButton = ContentDialogButton.Close,
-            };
-            confirmResult = await dialog.ShowAsync();
-        }
-        catch
-        {
-            return;
-        }
-        finally
-        {
-            _confirmDialogOpen = false;
-        }
-
-        if (confirmResult != ContentDialogResult.Primary || _isClosed)
+        bool confirmed = await ConfirmSessionActionAsync(
+            lang,
+            Strings.T(lang, "关闭游戏", "Close Game", "ゲームを終了"),
+            Strings.T(lang,
+                "要关闭当前游戏吗？未保存的进度将会丢失。",
+                "Close the current game? Any unsaved progress will be lost.",
+                "現在のゲームを終了しますか？未保存のデータは失われます。"));
+        if (!confirmed || _isClosed)
             return;
 
         // Ask the engine for a clean direct quit via IPC first (flushing saves/audio

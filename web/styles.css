@@ -2196,6 +2196,10 @@ body.is-playing .ambient-glow {
 /* ==========================================================================
    RESPONSIVE — DESKTOP COMPACT, TABLET & MOBILE
    ========================================================================== */
+@media (min-width: 1181px) and (max-width: 1380px) and (min-height: 541px) {
+  #btn-quick-restart span { display: none; }
+}
+
 @media (max-width: 1180px) {
   .nav-hide-sm { display: none; }
 }
@@ -2329,6 +2333,11 @@ body.is-playing .ambient-glow {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  .hud-drawer-actions #btn-quicksave,
+  .hud-drawer-actions #btn-quick-restart {
+    grid-column: 1 / -1;
   }
 
   .hud-drawer-actions .hud-btn {

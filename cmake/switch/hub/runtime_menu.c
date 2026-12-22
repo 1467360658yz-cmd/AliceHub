@@ -2048,19 +2048,38 @@ static size_t build_rows(const SwitchMenu *menu, void *context, SwitchMenuPage k
 #endif
     SwitchMenuRow extra[SWITCH_MENU_ROWS] = {0};
     size_t count = menu->options(context, false, extra);
-    size_t limit = reserve < SWITCH_MENU_ROWS ? SWITCH_MENU_ROWS - reserve : 0;
-    for (size_t i = 0; i < count && n < limit; ++i)
-        rows[n++] = extra[i];
+    const size_t available = SWITCH_MENU_ROWS - n - reserve;
+    if (count > available)
+        count = available;
+
+    // Keep the adapter's original order on engines without quick save.
+    size_t split = count, restart = count;
+    if (has_quicksave) {
+        for (size_t i = 0; i < count; ++i) {
+            if (extra[i].role == SWITCH_MENU_ROW_SPEED)
+                split = i + 1;
+            if (extra[i].role == SWITCH_MENU_ROW_RESTART)
+                restart = i;
+        }
+    }
+    for (size_t i = 0; i < split; ++i)
+        if (i != restart)
+            rows[n++] = extra[i];
     if (has_quicksave && n < SWITCH_MENU_ROWS)
         rows[n++] = (SwitchMenuRow){
             .label = switch_menu_tr_lang(lang, "即时存档", "クイックセーブ", "Quick save"),
             .action = MENU_QUICKSAVE,
         };
+    if (restart < count)
+        rows[n++] = extra[restart];
     if (has_audio_mixer && n < SWITCH_MENU_ROWS)
         rows[n++] = (SwitchMenuRow){
             .label = switch_menu_tr_lang(lang, "独立混音器", "オーディオミキサー", "Audio mixer"),
             .action = MENU_AUDIO_MIXER,
         };
+    for (size_t i = split; i < count; ++i)
+        if (i != restart)
+            rows[n++] = extra[i];
     if (has_modifiers && n < SWITCH_MENU_ROWS)
         rows[n++] = (SwitchMenuRow){
             .label = switch_menu_tr_lang(lang, "实时修改器", "ライブチート", "Live modifiers"),

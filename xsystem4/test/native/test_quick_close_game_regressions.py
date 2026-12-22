@@ -17,6 +17,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -281,6 +282,27 @@ int main(void) {{
         library = read(MACOS / "App/MacLibrary.swift")
         self.assertIn("consumeIntentionalStop(child)", library)
 
+    def test_runtime_controls_place_restart_between_quick_save_and_mixer(self):
+        for path in (IOS_APP / "ModifierView.swift", MACOS / "Shared/ModifierView.swift"):
+            view = read(path)
+            self.assertLess(view.index("speedAndSkipSection"), view.index("quickSaveSection"))
+            self.assertLess(view.index("quickSaveSection"), view.index('Label("快速重启游戏"'))
+            self.assertLess(view.index('Label("快速重启游戏"'), view.index("audioMixerSection"))
+
+        xaml = ET.parse(WINUI / "RuntimeControlWindow.xaml")
+        name = "{http://schemas.microsoft.com/winfx/2006/xaml}Name"
+        controls = next(list(panel) for panel in xaml.iter()
+                        if any(child.get(name) == "QuickSaveCard" for child in panel))
+        names = [child.get(name) for child in controls]
+        start = names.index("QuickSaveCard")
+        self.assertGreater(start, 0)
+        self.assertIn("SpeedSlider", [item.get(name) for item in controls[start - 1].iter()])
+        self.assertEqual(names[start:start + 3], ["QuickSaveCard", "RestartGameButton", "AudioMixerCard"])
+
+        qml = read(LINUX_DESKTOP / "qml/pages/RuntimePage.qml")
+        positions = [qml.index(key) for key in ('id: speed;', 'I18n.tr("即时存档"', '重新开始游戏…', 'I18n.tr("独立混音器"')]
+        self.assertEqual(positions, sorted(positions))
+
     def test_windows_dialog_reuses_running_game_tracker_stop(self):
         xaml = read(WINUI / "RuntimeControlWindow.xaml")
         self.assertLess(
@@ -288,9 +310,14 @@ int main(void) {{
         )
         code = read(WINUI / "RuntimeControlWindow.xaml.cs")
         handler = code.index("private async void CloseGameButton_Click")
-        dialog = code.index("new ContentDialog", handler)
+        confirm = code.index("private async Task<bool> ConfirmSessionActionAsync")
+        restart = code.index("private async void RestartGameButton_Click")
+        self.assertIn("new ContentDialog", code[confirm:restart])
+        self.assertIn("DefaultButton = ContentDialogButton.Close", code[confirm:restart])
+        self.assertIn("ContentDialogResult.Primary", code[confirm:restart])
+        self.assertIn("await ConfirmSessionActionAsync(", code[restart:code.index("client.RestartGameAsync()", restart)])
         stop = code.index("RunningGameTracker.Shared.StopRunningAsync()", handler)
-        self.assertLess(dialog, stop)
+        self.assertIn("await ConfirmSessionActionAsync(", code[handler:stop])
         self.assertIn("CloseGameButton.Content = Strings.T(lang,", code)
         self.assertIn("要关闭当前游戏吗？未保存的进度将会丢失。", code)
         self.assertIn("現在のゲームを終了しますか？未保存のデータは失われます。", code)
@@ -305,8 +332,8 @@ int main(void) {{
         )
         # Quick Close Game must live in a FormLayout gated only on !!page.session,
         # not inside the page.session.connected FormLayout.
-        other_sep = qml.index('I18n.tr("其他"')
-        pre_other = qml[other_sep - 220 : other_sep]
+        other_sep = qml.index('Kirigami.FormData.label: I18n.tr("其他"')
+        pre_other = qml[qml.rindex("Kirigami.FormLayout", 0, other_sep) : other_sep]
         self.assertIn("Kirigami.FormLayout", pre_other)
         self.assertIn("enabled: !!page.session", pre_other)
         self.assertNotIn("page.session.connected", pre_other)

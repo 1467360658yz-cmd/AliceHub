@@ -44,6 +44,14 @@ typedef struct {
     char thumb_path[512];
 } SwitchMenuQuickSaveSlot;
 
+// Engine action IDs are private to each adapter. These roles let the shared
+// menu insert its pages without depending on row indices or translated labels.
+typedef enum {
+    SWITCH_MENU_ROW_DEFAULT = 0,
+    SWITCH_MENU_ROW_SPEED,
+    SWITCH_MENU_ROW_RESTART,
+} SwitchMenuRowRole;
+
 typedef struct {
     const char *label;
     int action;
@@ -51,6 +59,7 @@ typedef struct {
     char value[32];
     bool confirm;
     bool close_after;
+    SwitchMenuRowRole role;
 } SwitchMenuRow;
 
 typedef struct {

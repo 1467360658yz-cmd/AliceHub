@@ -1364,6 +1364,7 @@ async function startGame(game, options = {}) {
     updateMixerHudBadge();
     updateHudDrawerOpen(false);
     if (els.btnQuickSave) els.btnQuickSave.hidden = game.engine !== 'xsystem4';
+    if (els.btnQuickRestart) els.btnQuickRestart.hidden = true;
     const mobileCaps = detectMobileCapabilities();
     const isMobileGpu = mobileCaps.coarsePointer || mobileCaps.isPortraitMobile || mobileCaps.isCompactLandscape;
     syncViewportHeight();
@@ -1439,6 +1440,7 @@ async function startGame(game, options = {}) {
         els.playerEngineBadge.textContent = engineDisplayName(launchGame.engine);
         els.playerEngineBadge.className = `badge badge-engine badge-${launchGame.engine}`;
         if (els.btnQuickSave) els.btnQuickSave.hidden = launchGame.engine !== 'xsystem4';
+        if (els.btnQuickRestart) els.btnQuickRestart.hidden = true;
         Promise.resolve(typeof getInitialPersist === 'function' ? getInitialPersist() : null)
           .catch(() => {})
           .then(() => saveLibraryGame(launchGame))
@@ -1679,7 +1681,9 @@ async function startGame(game, options = {}) {
       }
 
       state.activeRuntime = runtime;
-      if (els.btnQuickSave) els.btnQuickSave.hidden = !runtime.supportsQuickSave();
+      const supportsQuickSave = runtime.supportsQuickSave();
+      if (els.btnQuickSave) els.btnQuickSave.hidden = !supportsQuickSave;
+      if (els.btnQuickRestart) els.btnQuickRestart.hidden = !supportsQuickSave || !runtime.supportsRestart?.();
       setPlayerLoading(false);
       fitCanvasToStage();
       setTimeout(() => {
@@ -2195,13 +2199,24 @@ function clearModifierConfirmTimers() {
   }
 }
 
-function openPanelModal(tab = 'audio') {
+function armRestartConfirmation() {
+  if (state.modConfirmRestartTimer) clearTimeout(state.modConfirmRestartTimer);
+  state.modConfirmRestart = true;
+  state.modConfirmRestartTimer = setTimeout(() => {
+    state.modConfirmRestartTimer = null;
+    state.modConfirmRestart = false;
+    if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') renderModifierTab();
+  }, 4000);
+}
+
+function openPanelModal(tab = 'audio', { confirmRestart = false } = {}) {
   updateHudDrawerOpen(false);
   clearModifierConfirmTimers();
   state.panelActiveTab = tab;
   state.qsConfirmDeleteSlot = null;
   state.modConfirmActionKey = null;
   state.modConfirmRestart = false;
+  if (confirmRestart) armRestartConfirmation();
   state.modConfirmClose = false;
   state.srItemOptimistic = {};
   els.panelModal.hidden = false;
@@ -3582,6 +3597,7 @@ function initDomRefs() {
   els.speedValue = $('speed-value');
   els.btnMixer = $('btn-mixer');
   els.btnQuickSave = $('btn-quicksave');
+  els.btnQuickRestart = $('btn-quick-restart');
   els.btnPlayerPanel = $('btn-player-panel');
   els.btnCtrlSkip = $('btn-ctrl-skip');
   els.btnScreenshot = $('btn-screenshot');
@@ -3872,6 +3888,12 @@ function bindEvents() {
   // Control Panel & Mixer / QuickSave modal triggers
   els.btnMixer?.addEventListener('click', () => openPanelModal('audio'));
   els.btnQuickSave?.addEventListener('click', () => openPanelModal('quicksave'));
+  els.btnQuickRestart?.addEventListener('click', () => {
+    const rt = state.activeRuntime;
+    if (!rt?.supportsQuickSave?.() || !rt.supportsRestart?.() || state.qsBusy) return;
+    openPanelModal('modifier', { confirmRestart: true });
+    els.btnModRestart?.focus();
+  });
   els.btnPlayerPanel?.addEventListener('click', () => openPanelModal('display'));
   for (const closeEl of document.querySelectorAll('[data-close-panel]')) {
     closeEl.addEventListener('click', closePanelModal);
@@ -4004,21 +4026,10 @@ function bindEvents() {
     renderSrItemsPicker();
   });
   els.btnModRestart?.addEventListener('click', () => {
-    if (!state.activeRuntime) return;
+    if (!state.activeRuntime?.supportsRestart?.() || state.qsBusy) return;
     if (!state.modConfirmRestart) {
-      if (state.modConfirmRestartTimer) {
-        clearTimeout(state.modConfirmRestartTimer);
-        state.modConfirmRestartTimer = null;
-      }
-      state.modConfirmRestart = true;
+      armRestartConfirmation();
       renderModifierTab();
-      state.modConfirmRestartTimer = setTimeout(() => {
-        state.modConfirmRestartTimer = null;
-        if (state.modConfirmRestart) {
-          state.modConfirmRestart = false;
-          if (!els.panelModal.hidden && state.panelActiveTab === 'modifier') renderModifierTab();
-        }
-      }, 4000);
       return;
     }
     if (state.modConfirmRestartTimer) {
@@ -4030,6 +4041,8 @@ function bindEvents() {
     if (ok) {
       showToast(t('mod.restarted'));
       closePanelModal();
+    } else {
+      renderModifierTab();
     }
   });
   els.btnModClose?.addEventListener('click', async () => {
