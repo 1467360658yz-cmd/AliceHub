@@ -344,6 +344,11 @@ char *savedir_path(const char *p) { return strdup(p); }
 bool scene_is_dirty = false;
 void scene_register_sprite(struct sprite *sp) { (void)sp; }
 void scene_unregister_sprite(struct sprite *sp) { (void)sp; }
+void scene_set_sprite_z2(struct sprite *sp, int z, int z2) {
+    if (!sp) return;
+    sp->z = z;
+    sp->z2 = z2;
+}
 bool scene_sprite_check_z_order(struct sprite *sp, int z, int z2) { (void)sp;(void)z;(void)z2; return true; }
 const char *display_sjis0(const char *s) { return s ? s : ""; }
 const char *display_utf0(const char *s) { return s ? s : ""; }
@@ -504,8 +509,10 @@ int parts_flat_find_library(struct flat *fl, const char *n) { (void)fl;(void)n; 
 struct flat_layer_state *parts_flat_layer_state_new(size_t n) { (void)n; return NULL; }
 void parts_flat_layer_state_free(struct flat_layer_state *s) { (void)s; }
 struct flat_emitter_birth *parts_flat_get_emitter_birth(struct flat_layer_state *s,
-        const struct flat_timeline *t, int i, int f, unsigned inst, bool c) {
-    (void)s;(void)t;(void)i;(void)f;(void)inst;(void)c; return NULL;
+        const struct flat_timeline *t, int i, int f, unsigned inst, bool create) {
+    (void)s;(void)t;(void)i;(void)f;(void)inst;
+    assert(!create && "This CG fixture has no FLAT emitters to restore");
+    return NULL;
 }
 void parts_flash_free(struct parts_flash *f) { (void)f; }
 bool parts_flash_load(struct parts *p, struct parts_flash *f, struct string *n) { (void)p;(void)f;(void)n; return false; }

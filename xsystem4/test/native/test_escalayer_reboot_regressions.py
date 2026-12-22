@@ -202,8 +202,15 @@ int main(void)
             r"if\s*\(game_escalayer_reboot\s*&&\s*sys4_text_is_gbk\)\s*"
             r"escalayer_reboot_replace_cn_ui_text\(ain->strings,\s*ain->nr_strings\)",
         )
-        # Must not become a global encoding switch.
-        self.assertNotIn("sys4_set_text_gbk(false)", extract_function("src/hacks.c", "apply_game_specific_hacks"))
+        # The shared encoding selector can disable GBK for forced SJIS or a
+        # MAI word table. No game-specific patch should do so independently.
+        apply_hacks = extract_function("src/hacks.c", "apply_game_specific_hacks")
+        selector = (
+            r"if\s*\(config\.text_encoding\s*==\s*TEXT_ENCODING_SJIS\s*\|\|\s*"
+            r"sys4_has_mai_word_table\(\)\)\s*\{[^{}]*\}"
+        )
+        outside_selector = re.sub(selector, "", apply_hacks, count=1)
+        self.assertNotRegex(outside_selector, r"\bsys4_set_text_gbk\s*\(\s*false\s*\)")
 
     def test_cn_ui_exact_replace_and_negative_controls(self) -> None:
         includes = [
@@ -308,7 +315,9 @@ int main(void)
 	tab[n + 4] = dup_cstr(escalayer_reboot_cn_ui_sjis(0));
 	tab[n + 5] = NULL; /* must be ignored */
 
+	sys4_text_is_gbk = true;
 	int replaced = escalayer_reboot_replace_cn_ui_text(tab, nr);
+	assert(sys4_text_is_gbk);
 	assert(replaced == n + 1); /* n originals + extra copy of slot 0 */
 
 	for (int i = 0; i < n; i++)
