@@ -647,6 +647,7 @@ static bool phys_slot_movie_suppressed[NR_PAD_SLOTS];
 static bool prev_mapped_joybtn[NR_PAD_SLOTS];
 static bool prev_mapped_joyaxis_active = false;
 static bool prev_raw_joyaxis_suppressed = false;
+static bool prev_raw_joybtns_suppressed = false;
 static bool phys_pad_had_any_down = false;
 static uint32_t phys_slot_wheel_tick[NR_PAD_SLOTS];
 static uint32_t stick_wheel_tick = 0;
@@ -1451,6 +1452,40 @@ static bool raw_android_pad_btn_locked(int pad_slot)
 	return android_pad.btn_down[pad_slot];
 }
 
+static bool phys_remapping_active_locked(void)
+{
+#if defined(__SWITCH__) || defined(__vita__)
+	return true;
+#elif defined(ALICEHUB_WINDOWS) && defined(ALICEHUB_CONTROLS)
+	return (gp_cfg.initialized && gp_cfg.phys_enabled) || windows_controls_profile();
+#else
+	return gp_cfg.initialized && gp_cfg.phys_enabled;
+#endif
+}
+
+static bool raw_left_stick_drives_joyaxis_locked(void)
+{
+#if defined(__SWITCH__) || defined(__vita__)
+	return gp_cfg.initialized && gp_cfg.phys_enabled && gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
+#else
+	return !phys_remapping_active_locked() || gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
+#endif
+}
+
+static bool raw_right_stick_drives_joyaxis_locked(void)
+{
+#if defined(__SWITCH__) || defined(__vita__)
+	return gp_cfg.initialized && gp_cfg.phys_enabled && gp_cfg.phys_right_stick_mode == STICK_MODE_JOYPAD;
+#else
+	return !phys_remapping_active_locked() || gp_cfg.phys_right_stick_mode == STICK_MODE_JOYPAD;
+#endif
+}
+
+static bool raw_buttons_drive_joypad_locked(void)
+{
+	return !phys_remapping_active_locked();
+}
+
 bool joy_is_button_down(int controller, int code)
 {
 	if (controller < 0)
@@ -1461,32 +1496,37 @@ bool joy_is_button_down(int controller, int code)
 	bool down = false;
 	const float axis_thresh = (float)JOYAXIS_DEADZONE / 32767.0f;
 	pthread_mutex_lock(&gp_mutex);
-	struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
-	if (slot) {
-		switch (code) {
-		case 1: down = slot->axes[0] < -axis_thresh; break;
-		case 2: down = slot->axes[0] >  axis_thresh; break;
-		case 3: down = slot->axes[1] < -axis_thresh; break;
-		case 4: down = slot->axes[1] >  axis_thresh; break;
-		default: {
-			int pad_slot = sact_joy_code_to_pad_slot(code);
-			if (pad_slot >= 0)
-				down = raw_joy_btn_slot_locked(slot, pad_slot);
-			break;
-		}
-		}
-	} else if (controller == 0 && android_pad.active) {
-		switch (code) {
-		case 1: down = android_pad.axes[0] < -axis_thresh; break;
-		case 2: down = android_pad.axes[0] >  axis_thresh; break;
-		case 3: down = android_pad.axes[1] < -axis_thresh; break;
-		case 4: down = android_pad.axes[1] >  axis_thresh; break;
-		default: {
-			int pad_slot = sact_joy_code_to_pad_slot(code);
-			if (pad_slot >= 0)
-				down = raw_android_pad_btn_locked(pad_slot);
-			break;
-		}
+	bool allow_raw = (code >= 1 && code <= 4)
+		? raw_left_stick_drives_joyaxis_locked()
+		: raw_buttons_drive_joypad_locked();
+	if (allow_raw) {
+		struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
+		if (slot) {
+			switch (code) {
+			case 1: down = slot->axes[0] < -axis_thresh; break;
+			case 2: down = slot->axes[0] >  axis_thresh; break;
+			case 3: down = slot->axes[1] < -axis_thresh; break;
+			case 4: down = slot->axes[1] >  axis_thresh; break;
+			default: {
+				int pad_slot = sact_joy_code_to_pad_slot(code);
+				if (pad_slot >= 0)
+					down = raw_joy_btn_slot_locked(slot, pad_slot);
+				break;
+			}
+			}
+		} else if (controller == 0 && android_pad.active) {
+			switch (code) {
+			case 1: down = android_pad.axes[0] < -axis_thresh; break;
+			case 2: down = android_pad.axes[0] >  axis_thresh; break;
+			case 3: down = android_pad.axes[1] < -axis_thresh; break;
+			case 4: down = android_pad.axes[1] >  axis_thresh; break;
+			default: {
+				int pad_slot = sact_joy_code_to_pad_slot(code);
+				if (pad_slot >= 0)
+					down = raw_android_pad_btn_locked(pad_slot);
+				break;
+			}
+			}
 		}
 	}
 	pthread_mutex_unlock(&gp_mutex);
@@ -1499,11 +1539,16 @@ float joy_get_axis_value(int controller, int axis)
 		return 0.0f;
 	float v = 0.0f;
 	pthread_mutex_lock(&gp_mutex);
-	struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
-	if (slot) {
-		v = slot->axes[axis];
-	} else if (controller == 0 && android_pad.active) {
-		v = android_pad.axes[axis];
+	bool allow_raw = (axis <= 1) ? raw_left_stick_drives_joyaxis_locked()
+		: (axis <= 3) ? raw_right_stick_drives_joyaxis_locked()
+		: raw_buttons_drive_joypad_locked();
+	if (allow_raw) {
+		struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
+		if (slot) {
+			v = slot->axes[axis];
+		} else if (controller == 0 && android_pad.active) {
+			v = android_pad.axes[axis];
+		}
 	}
 	pthread_mutex_unlock(&gp_mutex);
 	return v;
@@ -1513,7 +1558,11 @@ bool joy_get_stick_status(int controller, int type, float *deg, float *pow)
 {
 	float ax[6] = { 0 };
 	bool valid = false;
+	bool allow_left = false;
+	bool allow_trig = false;
 	pthread_mutex_lock(&gp_mutex);
+	allow_left = raw_left_stick_drives_joyaxis_locked();
+	allow_trig = raw_buttons_drive_joypad_locked();
 	struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
 	if (slot) {
 		memcpy(ax, slot->axes, sizeof(ax));
@@ -1526,6 +1575,11 @@ bool joy_get_stick_status(int controller, int type, float *deg, float *pow)
 	if (!valid)
 		goto invalid;
 	if (type == 0) {
+		if (!allow_left) {
+			*pow = 0.0f;
+			*deg = 0.0f;
+			return true;
+		}
 		int x = (int)(ax[0] * 32767.0f);
 		int y = (int)(ax[1] * 32767.0f);
 		if (abs(x) < JOYAXIS_DEADZONE && abs(y) < JOYAXIS_DEADZONE) {
@@ -1538,6 +1592,10 @@ bool joy_get_stick_status(int controller, int type, float *deg, float *pow)
 		return true;
 	}
 	if (type == 1) {
+		if (!allow_trig) {
+			ax[4] = 0.0f;
+			ax[5] = 0.0f;
+		}
 		int left = (int)(ax[4] * 32767.0f);
 		int right = (int)(ax[5] * 32767.0f);
 		*pow = 1.0f;
@@ -1556,14 +1614,21 @@ bool joy_get_digital_stick_status(int controller, int type, int *left, int *righ
 	bool valid = false;
 	int base = (type == 1) ? 2 : 0;
 	pthread_mutex_lock(&gp_mutex);
+	bool allow_raw = (type == 1)
+		? raw_right_stick_drives_joyaxis_locked()
+		: raw_left_stick_drives_joyaxis_locked();
 	struct pad_device_slot *slot = get_active_pad_slot_locked(controller);
 	if (slot) {
-		ax = slot->axes[base];
-		ay = slot->axes[base + 1];
+		if (allow_raw) {
+			ax = slot->axes[base];
+			ay = slot->axes[base + 1];
+		}
 		valid = true;
 	} else if (controller == 0 && android_pad.active) {
-		ax = android_pad.axes[base];
-		ay = android_pad.axes[base + 1];
+		if (allow_raw) {
+			ax = android_pad.axes[base];
+			ay = android_pad.axes[base + 1];
+		}
 		valid = true;
 	}
 	pthread_mutex_unlock(&gp_mutex);
@@ -1868,24 +1933,25 @@ static void close_controller_instance(SDL_JoystickID id)
 	notify_android_controller_count();
 }
 
-static bool raw_left_stick_drives_joyaxis_locked(void)
+// Native and virtual controls can hold the same SACT button. Only the
+// last release clears it. Avoid reasserting a held button after Joypad_ClearFlag.
+static inline void update_raw_joybutton(int slot, bool pressed)
 {
-#if defined(__SWITCH__) || defined(__vita__)
-	return gp_cfg.initialized && gp_cfg.phys_enabled && gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
-#else
-	return !gp_cfg.initialized || !gp_cfg.phys_enabled || gp_cfg.phys_left_stick_mode == STICK_MODE_JOYPAD;
-#endif
+	if (pressed || slot >= NR_PAD_SLOTS || !prev_mapped_joybtn[slot])
+		joybutton_state[slot] = pressed;
 }
 
 static void controller_axis_event(SDL_ControllerAxisEvent *e)
 {
 	bool update_raw_joyaxis = false;
+	bool update_raw_joybtns = false;
 	bool trig_edge = false;
 	int trig_slot = -1;
 	bool trig_state = false;
 
 	pthread_mutex_lock(&gp_mutex);
 	update_raw_joyaxis = raw_left_stick_drives_joyaxis_locked();
+	update_raw_joybtns = raw_buttons_drive_joypad_locked();
 	struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 	switch (e->axis) {
 	case SDL_CONTROLLER_AXIS_LEFTX:
@@ -1942,8 +2008,8 @@ static void controller_axis_event(SDL_ControllerAxisEvent *e)
 		else if (e->axis == SDL_CONTROLLER_AXIS_LEFTY)
 			joyaxis_update(JOYAXIS_Y, e->value);
 	}
-	if (trig_edge && trig_slot >= 0 && trig_slot < NR_JOYBUTTON_STATES)
-		joybutton_state[trig_slot] = trig_state;
+	if (update_raw_joybtns && trig_edge && trig_slot >= 0 && trig_slot < NR_JOYBUTTON_STATES)
+		update_raw_joybutton(trig_slot, trig_state);
 }
 
 static void controller_button_event(SDL_ControllerButtonEvent *e)
@@ -1953,7 +2019,9 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 	// correspond to PAD_SLOT_A .. PAD_SLOT_DPAD_RIGHT; 15/16 are MISC1/PADDLE1, not LT/RT.
 	if (e->button < 15) {
 		int button = e->button;
+		bool update_raw_joybtns = false;
 		pthread_mutex_lock(&gp_mutex);
+		update_raw_joybtns = raw_buttons_drive_joypad_locked();
 		struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 #ifdef __SWITCH__
 		if (s && (button == SDL_CONTROLLER_BUTTON_A || button == SDL_CONTROLLER_BUTTON_B)) {
@@ -1963,13 +2031,14 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 				button = button == SDL_CONTROLLER_BUTTON_A ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
 		}
 #endif
-		joybutton_state[button] = pressed;
 		if (s) {
 			if (pressed && !s->btn_down[button])
 				s->pending_presses |= 1u << button;
 			s->btn_down[button] = pressed;
 		}
 		pthread_mutex_unlock(&gp_mutex);
+		if (update_raw_joybtns)
+			update_raw_joybutton(button, pressed);
 		gp_mark_dirty();
 	}
 }
@@ -1977,6 +2046,7 @@ static void controller_button_event(SDL_ControllerButtonEvent *e)
 static void generic_joy_axis_event(SDL_JoyAxisEvent *e)
 {
 	bool update_raw_joyaxis = false;
+	bool update_raw_joybtns = false;
 	bool valid_generic = false;
 	bool trig_edge = false;
 	int trig_slot = -1;
@@ -1984,6 +2054,7 @@ static void generic_joy_axis_event(SDL_JoyAxisEvent *e)
 
 	pthread_mutex_lock(&gp_mutex);
 	update_raw_joyaxis = raw_left_stick_drives_joyaxis_locked();
+	update_raw_joybtns = raw_buttons_drive_joypad_locked();
 	struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 	if (s && !s->is_game_controller) {
 		valid_generic = true;
@@ -2013,8 +2084,8 @@ static void generic_joy_axis_event(SDL_JoyAxisEvent *e)
 		if (e->axis == 0) joyaxis_update(JOYAXIS_X, e->value);
 		else if (e->axis == 1) joyaxis_update(JOYAXIS_Y, e->value);
 	}
-	if (trig_edge && trig_slot >= 0 && trig_slot < NR_JOYBUTTON_STATES)
-		joybutton_state[trig_slot] = trig_state;
+	if (update_raw_joybtns && trig_edge && trig_slot >= 0 && trig_slot < NR_JOYBUTTON_STATES)
+		update_raw_joybutton(trig_slot, trig_state);
 }
 
 static void generic_joy_hat_event(SDL_JoyHatEvent *e)
@@ -2032,7 +2103,7 @@ static void generic_joy_hat_event(SDL_JoyHatEvent *e)
 	bool sync_raw_btns = false;
 
 	pthread_mutex_lock(&gp_mutex);
-	sync_raw_btns = !gp_cfg.initialized || !gp_cfg.phys_enabled;
+	sync_raw_btns = raw_buttons_drive_joypad_locked();
 	struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 	if (s && !s->is_game_controller) {
 		memcpy(prev_hat, s->hat_dir, sizeof(prev_hat));
@@ -2046,7 +2117,7 @@ static void generic_joy_hat_event(SDL_JoyHatEvent *e)
 	if (valid_generic && sync_raw_btns) {
 		for (int d = 0; d < 4; d++) {
 			if (next_hat[d] != prev_hat[d])
-				joybutton_state[PAD_SLOT_DPAD_UP + d] = next_hat[d];
+				update_raw_joybutton(PAD_SLOT_DPAD_UP + d, next_hat[d]);
 		}
 	}
 }
@@ -2063,8 +2134,10 @@ static void generic_joy_button_event(SDL_JoyButtonEvent *e)
 	int slot = fallback_map[e->button];
 	bool pressed = e->state == SDL_PRESSED;
 	bool valid_generic = false;
+	bool update_raw_joybtns = false;
 
 	pthread_mutex_lock(&gp_mutex);
+	update_raw_joybtns = raw_buttons_drive_joypad_locked();
 	struct pad_device_slot *s = find_pad_by_instance_locked(e->which);
 	if (s && !s->is_game_controller) {
 		if (pressed && !s->btn_down[slot])
@@ -2076,8 +2149,8 @@ static void generic_joy_button_event(SDL_JoyButtonEvent *e)
 
 	if (valid_generic)
 		gp_mark_dirty();
-	if (valid_generic && slot >= 0 && slot < NR_JOYBUTTON_STATES)
-		joybutton_state[slot] = pressed;
+	if (valid_generic && update_raw_joybtns && slot >= 0 && slot < NR_JOYBUTTON_STATES)
+		update_raw_joybutton(slot, pressed);
 }
 
 static void ensure_gamepad_config_defaults_locked(void)
@@ -2577,9 +2650,11 @@ static void process_gamepad_frame(void)
 	uint32_t cur_phys_gen = 0;
 	bool do_cursor_reset = false;
 	bool cursor_reset_vis = false;
+	bool suppress_raw_joybtns = false;
 
 	pthread_mutex_lock(&gp_mutex);
 	ensure_gamepad_config_defaults_locked();
+	suppress_raw_joybtns = !raw_buttons_drive_joypad_locked();
 	for (int i = 0; i < MAX_CONTROLLERS; i++) {
 		if (!pad_slots[i].active)
 			continue;
@@ -2706,7 +2781,8 @@ static void process_gamepad_frame(void)
 		for (unsigned b = 0; b < CP_BUTTONS; ++b) {
 			int slot = switch_slots[b];
 			raw_phys[slot] = (mapped & (1u << b)) != 0;
-			joybutton_state[slot] = raw_phys[slot];
+			if (!suppress_raw_joybtns)
+				update_raw_joybutton(slot, raw_phys[slot]);
 		}
 	}
 #endif
@@ -2935,6 +3011,16 @@ static void process_gamepad_frame(void)
 				now, pad_vk_down, &mouse_vx, &mouse_vy, &joy_vx, &joy_vy, &has_joy_stick_source);
 	}
 
+	// Clear any raw physical joybutton bits when remapping becomes active so
+	// remapped buttons (e.g. A -> left click) never also trigger native joystick
+	// actions (e.g. Dohna Dohna / Evenicle 2 button 5 = cancel / hide dialog).
+	if (suppress_raw_joybtns && !prev_raw_joybtns_suppressed) {
+		for (int b = 0; b < NR_JOYBUTTON_STATES; b++) {
+			if (b >= NR_PAD_SLOTS || !prev_mapped_joybtn[b])
+				joybutton_state[b] = false;
+		}
+	}
+
 	// Update joybutton_state on rising AND falling edges of mapped JOYPAD_BTN actions
 	// so releasing a button cleanly resets its joybutton_state bit.
 	for (int b = 0; b < NR_PAD_SLOTS; b++) {
@@ -2942,9 +3028,25 @@ static void process_gamepad_frame(void)
 		if (cur && !prev_mapped_joybtn[b]) {
 			joybutton_state[b] = true;
 		} else if (!cur && prev_mapped_joybtn[b]) {
-			joybutton_state[b] = false;
+			// bmask excludes short taps already released during the event drain.
+			if (suppress_raw_joybtns || !has_sdl_pad || !(bmask & (1u << b)))
+				joybutton_state[b] = false;
 		}
 		prev_mapped_joybtn[b] = cur;
+	}
+
+	if (suppress_raw_joybtns) {
+		prev_raw_joybtns_suppressed = true;
+	} else if (prev_raw_joybtns_suppressed && !in_movie) {
+		if (has_sdl_pad) {
+			// Restore held raw SDL button/hat/trigger state when returning to native
+			// pass-through, while preserving any mapped virtual joypad inputs.
+			for (int b = 0; b < NR_PAD_SLOTS; b++) {
+				if ((bmask & (1u << b)) && !mapped_joybtn[b])
+					joybutton_state[b] = true;
+			}
+		}
+		prev_raw_joybtns_suppressed = false;
 	}
 
 	// Update joyaxis_state for STICK_MODE_JOYPAD sticks/D-Pads and reset cleanly to 0 on release.
@@ -3206,6 +3308,7 @@ void input_end_session(void)
 	stick_wheel_tick = 0;
 	stick_wheel_prev_dir = 0;
 	prev_raw_joyaxis_suppressed = false;
+	prev_raw_joybtns_suppressed = false;
 	phys_pad_had_any_down = false;
 	live_status_buttons_mask = 0;
 	memset(live_status_axes, 0, sizeof(live_status_axes));

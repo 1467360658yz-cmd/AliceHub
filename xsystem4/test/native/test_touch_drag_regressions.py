@@ -1854,7 +1854,10 @@ static void parts_msg_push(struct parts *p, int msg, const char *fmt, ...) {
             extract_function("src/input.c", "enqueue_synthetic_mouse_button"),
             extract_function("src/input.c", "handle_touch_mouse_button"),
             extract_function("src/input.c", "joyaxis_update"),
+            extract_function("src/input.c", "phys_remapping_active_locked"),
             extract_function("src/input.c", "raw_left_stick_drives_joyaxis_locked"),
+            extract_function("src/input.c", "raw_buttons_drive_joypad_locked"),
+            extract_function("src/input.c", "update_raw_joybutton"),
             extract_function("src/input.c", "ensure_gamepad_config_defaults_locked"),
             extract_function("src/input.c", "remap_abxy_slot"),
             extract_function("src/input.c", "is_movie_skip_action"),
@@ -2139,7 +2142,7 @@ static struct android_fallback_pad android_pad;
 static struct gamepad_config gp_cfg;
 static bool phys_slot_latched[NR_PAD_SLOTS], phys_slot_prev_raw[NR_PAD_SLOTS], phys_slot_movie_suppressed[NR_PAD_SLOTS];
 static bool prev_mapped_joybtn[NR_PAD_SLOTS];
-static bool prev_mapped_joyaxis_active = false, prev_raw_joyaxis_suppressed = false;
+static bool prev_mapped_joyaxis_active = false, prev_raw_joyaxis_suppressed = false, prev_raw_joybtns_suppressed = false;
 static bool phys_pad_had_any_down = false;
 static uint32_t phys_slot_wheel_tick[NR_PAD_SLOTS];
 static uint32_t stick_wheel_tick = 0;
