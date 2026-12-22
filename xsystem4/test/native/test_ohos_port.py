@@ -1833,8 +1833,8 @@ int main(void) {{
             )
             self.assertIn("HitTestMode.Default", src, f"{rel} should keep HitTestMode.Default")
 
-    def test_ohos_floating_menu_restart_below_modifier_and_long_press_reorder(self):
-        """Verify OHOS exposes quick restart right below Modifier and supports long-press menu reordering."""
+    def test_ohos_floating_menu_restart_below_quicksave_and_long_press_reorder(self):
+        """Verify quick restart placement and long-press menu reordering."""
         napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
         self.assertIn('resolve_sym<void_fn>(handle, "modifier_api_restart_game")', napi_src)
         self.assertIn('napi_value NapiRestartGame(', napi_src)
@@ -1854,12 +1854,16 @@ int main(void) {{
         self.assertIn("public setFloatingMenuOrder(order: string[]): void", settings_src)
 
         overlay_src = (OVERLAY_DIR / "InGameOverlay.ets").read_text(encoding="utf-8")
-        # Default order puts restart right below modifier and close right below restart
         m_def = re.search(r"private defaultMenuIds\(\): string\[\](.*?)\n  \}", overlay_src, re.S)
         self.assertIsNotNone(m_def)
-        def_body = m_def.group(1)
+        def_body = " ".join(m_def.group(1).split())
+        self.assertIn(
+            "if (this.engine === 'xsystem4') { ids.push('quicksave'); ids.push('restart'); }",
+            def_body,
+        )
+        # System 3.5 has no quick save, so restart stays after the optional modifier.
         idx_mod = def_body.index("ids.push('modifier')")
-        idx_restart = def_body.index("ids.push('restart')")
+        idx_restart = def_body.index("if (this.engine === 'xsystem35') { ids.push('restart'); }")
         idx_close = def_body.index("ids.push('close')")
         idx_display = def_body.index("ids.push('display')")
         self.assertLess(idx_mod, idx_restart)

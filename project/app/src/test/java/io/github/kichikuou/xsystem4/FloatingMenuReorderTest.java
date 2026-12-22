@@ -65,7 +65,7 @@ public class FloatingMenuReorderTest {
     }
 
     @Test
-    public void defaultOrderPlacesQuickRestartAndQuickCloseRightBelowAudioOrModifier() {
+    public void defaultOrderPlacesQuickRestartRightBelowQuickSave() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = controller.get();
             FloatingModifierOverlay overlay = new FloatingModifierOverlay(host);
@@ -78,14 +78,16 @@ public class FloatingMenuReorderTest {
             assertTrue(dlg.isShowing());
             List<String> labels = readMenuLabels(dlg);
 
-            int audioIdx = findLabelIndex(labels, "独立混音器", "Audio Mixer", "オーディオミキサー");
+            int saveIdx = findLabelIndex(labels, "即时存档", "Quick Save / Load", "クイックセーブ");
             int restartIdx = findLabelIndex(labels, "快速重启游戏", "Quick Restart Game", "ゲームをリスタート");
+            int audioIdx = findLabelIndex(labels, "独立混音器", "Audio Mixer", "オーディオミキサー");
             int closeIdx = findLabelIndex(labels, "快速关闭游戏", "Quick Close Game", "ゲームを終了");
             int fontIdx = findLabelIndex(labels, "字体大小", "Font Size", "文字サイズ");
 
-            assertTrue("Expected Audio Mixer in " + labels, audioIdx >= 0);
-            assertEquals("Quick Restart must sit right after Audio Mixer / modifier block", audioIdx + 1, restartIdx);
-            assertEquals("Quick Close must sit right after Quick Restart", restartIdx + 1, closeIdx);
+            assertTrue("Expected Quick Save in " + labels, saveIdx >= 0);
+            assertEquals("Quick Restart must sit right after Quick Save", saveIdx + 1, restartIdx);
+            assertEquals("Audio Mixer must follow Quick Restart", restartIdx + 1, audioIdx);
+            assertEquals("Quick Close must stay after Audio Mixer when no modifiers are shown", audioIdx + 1, closeIdx);
             assertTrue("Quick Close must appear before Font Size", closeIdx < fontIdx);
 
             // Reorder-mode buttons are hidden in normal mode
@@ -213,7 +215,7 @@ public class FloatingMenuReorderTest {
 
         // Applying merged order back to System 4 restores "quicksave" in its preserved slot
         // and appends any newly introduced items cleanly at the end.
-        List<String> sys4Defaults = Arrays.asList("speed", "quicksave", "audio", "quick_restart", "quick_close", "brand_new");
+        List<String> sys4Defaults = Arrays.asList("speed", "quicksave", "quick_restart", "audio", "quick_close", "brand_new");
         List<String> applied = GameModifierBridge.INSTANCE.applyFloatingMenuOrder(sys4Defaults, merged, s -> s);
         assertEquals(
                 Arrays.asList("quick_close", "quicksave", "audio", "speed", "quick_restart", "brand_new"),

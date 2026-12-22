@@ -407,13 +407,14 @@ export struct InGameOverlay {
       ids.push('speed');
       if (this.engine === 'xsystem4') {
         ids.push('quicksave');
+        ids.push('restart');
       }
       ids.push('audio');
     }
     if (this.showModifierEntry) {
       ids.push('modifier');
     }
-    if (this.engine !== 'system3') {
+    if (this.engine === 'xsystem35') {
       ids.push('restart');
     }
     ids.push('close');
