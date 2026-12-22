@@ -283,10 +283,12 @@ int main(void)
         locks = source[source.index("enum { CTRL_SKIP"):source.index("static const int font_steps")]
         options = re.search(r"^static size_t options[^\n]*\n\{\n.*?^\}", source, re.M | re.S).group()
         with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "SDL.h").write_text(
+                "typedef struct SDL_Surface SDL_Surface; typedef struct SDL_Renderer SDL_Renderer;\n")
             executable = Path(tmp) / "test"
             subprocess.run(
                 ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(ENGINE / "include"),
-                 "-x", "c", "-", "-o", str(executable)],
+                 "-I", tmp, "-I", str(HUB), "-x", "c", "-", "-o", str(executable)],
                 input=r"""
 #include <assert.h>
 #include <stdio.h>
@@ -294,8 +296,7 @@ int main(void)
 #include "modifier_api.h"
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_strlcpy(out, in, size) snprintf(out, size, "%s", in)
-#define SWITCH_MENU_ROWS 16
-typedef struct { const char *label; int action; bool adjustable; char value[24]; bool confirm; bool close_after; } SwitchMenuRow;
+#include "runtime_menu.h"
 static bool supported;
 bool modifier_api_has_streamer_mode(void) { return supported; }
 bool modifier_api_get_ctrl_skip(void) { return false; }
@@ -314,7 +315,8 @@ static const LiveLocks *current_locks(void) { return supported_locks; }
 """ + options + r"""
 int main(void)
 {
-    SwitchMenuRow rows[12];
+    setenv("ALICEHUB_LANG", "en", 1);
+    SwitchMenuRow rows[SWITCH_MENU_ROWS];
     assert(options(NULL, true, rows) == 11);
     for (int i = 0; i < 11; i++)
         assert(rows[i].action == LOCK_BASE + i);
@@ -930,6 +932,9 @@ int main()
             )
             subprocess.run([str(sys3_exe)], cwd=root, check=True)
 
+            menu_source = (HUB / "runtime_menu.c").read_text()
+            menu_actions = re.search(r"enum \{\s+MENU_RESUME.*?\};", menu_source, re.S).group()
+            build_rows = re.search(r"^static size_t build_rows\(.*?^\}", menu_source, re.M | re.S).group()
             exe = root / "test_high_risk_flags"
             subprocess.run(
                 ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
@@ -955,6 +960,7 @@ int main()
 #include <string.h>
 #include <sys/stat.h>
 
+""" + menu_actions + build_rows + r"""
 static const SwitchMenu *captured_menu;
 static const char *s4_game = "";
 static int s4_mask = 0;
@@ -1149,6 +1155,25 @@ int main(void)
     for (size_t i = 0; i < 5; ++i)
         assert(!base[i].confirm);
     assert(base[5].confirm && base[6].confirm);
+    {
+        SwitchMenuRow main_rows[SWITCH_MENU_ROWS];
+        size_t n = build_rows(s4, NULL, SWITCH_MENU_PAGE_MAIN, main_rows, SWITCH_MENU_LANG_EN);
+        const int expected[] = {MENU_RESUME, MENU_CAPTURE, base[0].action, base[1].action,
+                                MENU_QUICKSAVE, base[5].action, MENU_AUDIO_MIXER,
+                                base[2].action, base[3].action, base[4].action, base[6].action};
+        assert(n == SDL_arraysize(expected));
+        for (size_t i = 0; i < n; ++i)
+            assert(main_rows[i].action == expected[i]);
+        assert(main_rows[5].confirm && main_rows[5].close_after);
+
+        SwitchMenu no_pages = *s4;
+        no_pages.quicksave_slots = NULL;
+        no_pages.page_options = NULL;
+        n = build_rows(&no_pages, NULL, SWITCH_MENU_PAGE_MAIN, main_rows, SWITCH_MENU_LANG_EN);
+        assert(n == bn + 2);
+        for (size_t i = 0; i < bn; ++i)
+            assert(main_rows[2 + i].action == base[i].action);
+    }
     assert(!strcmp(base[1].label, "Game speed") && base[1].adjustable && !strcmp(base[1].value, "100%"));
     assert(!strcmp(base[4].label, "Image upscaling") && base[4].adjustable && !strcmp(base[4].value, "Default"));
     {

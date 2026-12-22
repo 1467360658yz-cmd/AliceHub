@@ -1008,7 +1008,9 @@ class FloatingModifierOverlay(private val activity: Activity) {
                 )
             }
         }
+        val quickSaveIndex = menuEntries.indexOfFirst { it.id == "quicksave" }
         menuEntries.add(
+            if (quickSaveIndex >= 0) quickSaveIndex + 1 else menuEntries.size,
             OverlayMenuItem("quick_restart", tr("快速重启游戏…", "ゲームをリスタート…", "Quick Restart Game…")) {
                 dialogBuilder()
                     .setTitle(R.string.game_reset_title)

@@ -396,6 +396,26 @@ Kirigami.ScrollablePage {
         }
         PerfHud { Layout.fillWidth: true; perf: page.session ? page.session.perf : ({}) ; visible: !!page.session && page.session.perf.fps !== undefined }
 
+        Kirigami.FormLayout {
+            Layout.fillWidth: true
+            enabled: !!page.session && page.session.connected
+
+            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("速度与跳过", "Speed & skip", "速度とスキップ"); visible: page.supportsSpeedSkip }
+            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); visible: page.supportsSpeedSkip; checked: !!page.session && page.session.ctrlSkip; onToggled: if (page.session) page.session.setCtrlSkip(checked) }
+            QQC2.Button { Kirigami.FormData.label: I18n.tr("过场动画", "Movie", "ムービー"); visible: page.sys4; text: I18n.tr("跳过当前动画", "Skip current movie", "再生中のムービーをスキップ")
+                icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: if (page.session) page.session.skipMovie() }
+            RowLayout {
+                Kirigami.FormData.label: I18n.tr("游戏速度", "Game speed", "ゲーム速度")
+                visible: page.supportsSpeedSkip
+                QQC2.Slider { id: speed; from: 50; to: 500; stepSize: 10; value: page.session ? page.session.speed : 100; implicitWidth: Kirigami.Units.gridUnit * 14
+                    onMoved: speedTimer.restart() }
+                QQC2.Label { text: Math.round(speed.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
+                Repeater { model: [100, 200, 300, 500]
+                    QQC2.Button { required property int modelData; text: modelData + "%"; flat: true; onClicked: if (page.session) page.session.setSpeed(modelData) } }
+                Timer { id: speedTimer; interval: 250; onTriggered: if (page.session) page.session.setSpeed(Math.round(speed.value)) }
+            }
+        }
+
         // ---- quick save (System 4, 10 slots)
         Kirigami.AbstractCard {
             Layout.fillWidth: true
@@ -520,6 +540,14 @@ Kirigami.ScrollablePage {
             }
         }
 
+        QQC2.Button {
+            Layout.fillWidth: true
+            text: I18n.tr("重新开始游戏…", "Restart game…", "ゲームを再起動…")
+            icon.name: "view-refresh"
+            enabled: !!page.session && page.session.connected && !page.quickSaveBusy
+            onClicked: restartDialog.open()
+        }
+
         // ---- independent audio mixer (System 4 & System 3.5)
         Kirigami.AbstractCard {
             Layout.fillWidth: true
@@ -585,21 +613,6 @@ Kirigami.ScrollablePage {
         Kirigami.FormLayout {
             Layout.fillWidth: true
             enabled: !!page.session && page.session.connected
-
-            Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("速度与跳过", "Speed & skip", "速度とスキップ"); visible: page.supportsSpeedSkip }
-            RowLayout {
-                Kirigami.FormData.label: I18n.tr("游戏速度", "Game speed", "ゲーム速度")
-                visible: page.supportsSpeedSkip
-                QQC2.Slider { id: speed; from: 50; to: 500; stepSize: 10; value: page.session ? page.session.speed : 100; implicitWidth: Kirigami.Units.gridUnit * 14
-                    onMoved: speedTimer.restart() }
-                QQC2.Label { text: Math.round(speed.value) + "%"; Layout.preferredWidth: Kirigami.Units.gridUnit * 3 }
-                Repeater { model: [100, 200, 300, 500]
-                    QQC2.Button { required property int modelData; text: modelData + "%"; flat: true; onClicked: if (page.session) page.session.setSpeed(modelData) } }
-                Timer { id: speedTimer; interval: 250; onTriggered: if (page.session) page.session.setSpeed(Math.round(speed.value)) }
-            }
-            QQC2.Switch { Kirigami.FormData.label: I18n.tr("Ctrl 快进", "Ctrl skip", "Ctrl スキップ"); visible: page.supportsSpeedSkip; checked: !!page.session && page.session.ctrlSkip; onToggled: if (page.session) page.session.setCtrlSkip(checked) }
-            QQC2.Button { Kirigami.FormData.label: I18n.tr("过场动画", "Movie", "ムービー"); visible: page.sys4; text: I18n.tr("跳过当前动画", "Skip current movie", "再生中のムービーをスキップ")
-                icon.name: "media-skip-forward"; enabled: !!page.session && page.session.movieActive; onClicked: if (page.session) page.session.skipMovie() }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("锁定", "Locks", "ロック"); visible: (page.def.locks || []).length > 0 }
             ColumnLayout {
@@ -961,7 +974,6 @@ Kirigami.ScrollablePage {
             enabled: !!page.session
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("其他", "Other", "その他") }
-            QQC2.Button { text: I18n.tr("重新开始游戏…", "Restart game…", "ゲームを再起動…"); icon.name: "view-refresh"; enabled: !!page.session && page.session.connected; onClicked: restartDialog.open() }
             QQC2.Button { text: I18n.tr("快速关闭游戏…", "Quick Close Game…", "ゲームを終了…"); icon.name: "application-exit"; enabled: !!page.session; onClicked: closeGameDialog.open() }
         }
     }
@@ -993,7 +1005,7 @@ Kirigami.ScrollablePage {
         title: I18n.tr("重新开始游戏", "Restart game", "ゲームを再起動")
         subtitle: I18n.tr("未保存的进度将丢失。", "Unsaved progress will be lost.", "未保存の進行状況は失われます。")
         standardButtons: Kirigami.Dialog.Ok | Kirigami.Dialog.Cancel
-        onAccepted: { if (page.session) page.session.restartGame() }
+        onAccepted: { if (page.session && page.session.connected && !page.quickSaveBusy) page.session.restartGame() }
     }
     Kirigami.PromptDialog {
         id: closeGameDialog

@@ -198,6 +198,28 @@ struct ModifierView: View {
                 Section {
                     HubSectionHeader(title: "局内修改器", subtitle: game.map { localized($0.name) } ?? localized("当前游戏"), symbol: "slider.horizontal.3")
                 }.listRowBackground(HubTheme.surface)
+#if !os(macOS)
+                if engine == .system4 || engine == .system35 {
+                    speedAndSkipSection
+                }
+#endif
+                if engine == .system4 && quickSaveList.supported { quickSaveSection }
+                Section {
+                    Button(role: .destructive) {
+                        pendingConfirmation = PendingModifierConfirmation(
+                            title: localized("快速重启游戏"),
+                            message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
+                            perform: {
+                                ModifierBridge.restartGame(engine: engine)
+                                dismiss()
+                            }
+                        )
+                    } label: {
+                        Label("快速重启游戏", systemImage: "arrow.counterclockwise")
+                    }
+                    .disabled(quickSaveBusy)
+                }
+                if audioMixer.supported { audioMixerSection }
                 Section {
 #if os(iOS)
                     Button {
@@ -253,18 +275,6 @@ struct ModifierView: View {
 #endif
                     Button(role: .destructive) {
                         pendingConfirmation = PendingModifierConfirmation(
-                            title: localized("快速重启游戏"),
-                            message: localized("要重新开始当前游戏吗？未保存的进度将会丢失。"),
-                            perform: {
-                                ModifierBridge.restartGame(engine: engine)
-                                dismiss()
-                            }
-                        )
-                    } label: {
-                        Label("快速重启游戏", systemImage: "arrow.counterclockwise")
-                    }
-                    Button(role: .destructive) {
-                        pendingConfirmation = PendingModifierConfirmation(
                             title: localized("快速关闭游戏"),
                             message: localized("要关闭当前游戏吗？未保存的进度将会丢失。"),
                             perform: {
@@ -276,19 +286,12 @@ struct ModifierView: View {
                         Label("快速关闭游戏", systemImage: "xmark.circle")
                     }
                 } header: { Text("操作") }
-#if !os(macOS)
-                if engine == .system4 || engine == .system35 {
-                    speedAndSkipSection
-                }
-#endif
                 if (engine == .system4 || engine == .system35), let gameID = ModifierBridge.displayScaleGame {
                     Section {
                         GameDisplayScaleRows(gameID: gameID, includeScrollbar: engine == .system4) { scale in editScale(gameID, scale) }
                         upscalerPicker(for: gameID)
                     } header: { Text("显示") }
                 }
-                if engine == .system4 && quickSaveList.supported { quickSaveSection }
-                if audioMixer.supported { audioMixerSection }
                 if let game {
                     if game.id == "rance10" { streamerSection }
                     if game.supportsCheatCodes { cheatCodeSection }
