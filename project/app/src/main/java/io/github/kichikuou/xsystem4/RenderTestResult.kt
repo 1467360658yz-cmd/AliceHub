@@ -1,80 +1,63 @@
 package io.github.kichikuou.xsystem4
 
-import android.content.Intent
-
-/** A complete measurement. Only primitive extras cross the SDL process boundary. */
-class RenderTestResult(
+/** One phase. All rates are based on successful swaps, never on UI callbacks. */
+class RenderTestResult private constructor(
     val height: Int,
     val sprites: Int,
     val targetFps: Int,
-    val averageFps: Double,
-    val minFps: Double,
-    val p95Ms: Double,
-    val p99Ms: Double,
     val nativeMb: Long,
     val javaMb: Long,
     val refreshHz: Float,
-    val frameTimesMs: FloatArray
+    val intervalsUs: IntArray
 ) {
-    fun toIntent() = Intent()
-        .putExtra(System4RenderActivity.EXTRA_HEIGHT, height)
-        .putExtra(System4RenderActivity.EXTRA_SPRITES, sprites)
-        .putExtra("targetFps", targetFps)
-        .putExtra("averageFps", averageFps)
-        .putExtra("minFps", minFps)
-        .putExtra("p95Ms", p95Ms)
-        .putExtra("p99Ms", p99Ms)
-        .putExtra("nativeMb", nativeMb)
-        .putExtra("javaMb", javaMb)
-        .putExtra("refreshHz", refreshHz)
-        .putExtra("frameTimesMs", frameTimesMs)
+    val elapsedUs = intervalsUs.sumOf { it.toLong() }
+    val averageFps = intervalsUs.size * 1_000_000.0 / elapsedUs
+    val frameTimesMs = FloatArray(intervalsUs.size) { intervalsUs[it] / 1000f }
+    val minFps: Double
+    val p50Ms: Double
+    val p95Ms: Double
+    val p99Ms: Double
+    val maxMs: Double
+    val low1Fps: Double
+    // Use an exact rational threshold, avoiding e.g. 16667 us being flagged as a hitch at 60 Hz.
+    val lateFrames = intervalsUs.count { it * targetFps.toLong() > 1_500_000L }
+    val latePercent = 100.0 * lateFrames / intervalsUs.size
+    val stalls = intervalsUs.count { it >= 50_000 }
+
+    init {
+        // Count swaps in (0, 1s], (1s, 2s], ... including empty seconds, excluding the partial tail.
+        val perSecond = IntArray((elapsedUs / 1_000_000L).toInt())
+        var at = 0L
+        for (interval in intervalsUs) {
+            at += interval
+            val index = ((at - 1) / 1_000_000L).toInt()
+            if (index < perSecond.size) perSecond[index]++
+        }
+        minFps = perSecond.minOrNull()!!.toDouble()
+        val sorted = intervalsUs.sortedArray()
+        p50Ms = percentileMs(sorted, 50)
+        p95Ms = percentileMs(sorted, 95)
+        p99Ms = percentileMs(sorted, 99)
+        maxMs = sorted.last() / 1000.0
+        val slowCount = (sorted.size + 99) / 100
+        var slowUs = 0L
+        for (i in sorted.size - slowCount until sorted.size) slowUs += sorted[i]
+        low1Fps = 1_000_000.0 * slowCount / slowUs
+    }
 
     companion object {
-        @JvmStatic
-        fun fromIntent(data: Intent?): RenderTestResult? {
-            val times = data?.getFloatArrayExtra("frameTimesMs") ?: return null
-            if (times.isEmpty()) return null
-            return RenderTestResult(
-                data.getIntExtra(System4RenderActivity.EXTRA_HEIGHT, 0),
-                data.getIntExtra(System4RenderActivity.EXTRA_SPRITES, 0),
-                data.getIntExtra("targetFps", 0),
-                data.getDoubleExtra("averageFps", 0.0),
-                data.getDoubleExtra("minFps", 0.0),
-                data.getDoubleExtra("p95Ms", 0.0),
-                data.getDoubleExtra("p99Ms", 0.0),
-                data.getLongExtra("nativeMb", 0),
-                data.getLongExtra("javaMb", 0),
-                data.getFloatExtra("refreshHz", 0f),
-                times
-            )
-        }
+        // Same nearest-rank rule as frame_stats.h.
+        internal fun percentileMs(sorted: IntArray, p: Int) =
+            sorted[(sorted.size * p - 1) / 100] / 1000.0
 
         @JvmStatic
         fun fromSamples(
             height: Int, sprites: Int, targetFps: Int, nativeMb: Long, javaMb: Long,
             refreshHz: Float, intervalsUs: IntArray
         ): RenderTestResult? {
-            // Count actual presentations in (0, 1s], (1s, 2s], ... . Include empty
-            // seconds during a stall, but never count the partial tail as a full second.
-            if (intervalsUs.any { it <= 0 }) return null
-            val elapsed = intervalsUs.sumOf { it.toLong() }
-            val seconds = (elapsed / 1_000_000L).toInt()
-            if (seconds == 0) return null
-            val perSecond = IntArray(seconds)
-            var presentedAt = 0L
-            for (interval in intervalsUs) {
-                presentedAt += interval
-                val index = ((presentedAt - 1) / 1_000_000L).toInt()
-                if (index < seconds) perSecond[index]++
-            }
-            val sorted = intervalsUs.sortedArray()
-            // Same nearest-rank rule as frame_stats.h, over the full measurement.
-            fun percentile(p: Int) = sorted[(sorted.size * p - 1) / 100] / 1000.0
-            return RenderTestResult(
-                height, sprites, targetFps, intervalsUs.size * 1_000_000.0 / elapsed,
-                perSecond.minOrNull()!!.toDouble(), percentile(95), percentile(99), nativeMb, javaMb,
-                refreshHz, FloatArray(intervalsUs.size) { intervalsUs[it] / 1000f }
-            )
+            if (targetFps <= 0 || intervalsUs.any { it <= 0 } ||
+                intervalsUs.sumOf { it.toLong() } !in 1_000_000L..60_000_000L) return null
+            return RenderTestResult(height, sprites, targetFps, nativeMb, javaMb, refreshHz, intervalsUs)
         }
     }
 }

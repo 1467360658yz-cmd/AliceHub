@@ -179,12 +179,11 @@
     <string name="dev_extra_args_dialog_hint">Space-separated flags passed to the engine, e.g. --msgskip-delay 50.</string>
     <string name="dev_btn_clear_args">Clear</string>
     <string name="dev_section_tools">Runtime &amp; Tools</string>
-    <string name="dev_render_test_title">System 4 render test</string>
-    <string name="dev_render_test_desc">Measure frame rate and frame times at different sprite counts and resolutions</string>
-    <string name="dev_render_test_scene">Moonlit Torii</string>
-    <string name="dev_render_test_duration">2 s warm-up  ·  15 s measurement</string>
-    <string name="dev_render_test_count">%1$d sprites</string>
-    <string name="dev_render_test_hint">The built-in scene runs in a separate process. No game files needed.</string>
+    <string name="dev_render_test_title">System 4 render benchmark</string>
+    <string name="dev_render_test_desc">Compare frame pacing and draw costs under sustained load</string>
+    <string name="dev_render_test_scene">System 4 · Five workloads</string>
+    <string name="dev_render_test_duration">About 60 s · 2 s warm-up and 10 s per phase</string>
+    <string name="dev_render_test_count">%1$d base sprites</string>
     <string name="dev_render_test_settings">Target %1$d FPS  ·  VSync %2$s</string>
     <string name="dev_render_test_resolution">Render resolution</string>
     <string name="dev_render_test_load">Scene load</string>
@@ -194,17 +193,42 @@
     <string name="dev_render_test_start">Start test</string>
     <string name="dev_render_test_interrupted">The test did not finish. Run it again to get a new result.</string>
     <string name="dev_render_test_result">Last result</string>
-    <string name="dev_render_test_profile">%1$dp · %2$d sprites · Target %3$d FPS</string>
+    <string name="dev_render_test_profile">%1$dp · %2$d base sprites · Target %3$d FPS</string>
     <string name="dev_render_test_average">Average</string>
-    <string name="dev_render_test_minimum">Lowest 1-second average</string>
-    <string name="dev_render_test_frame_time">Frame time (ms)</string>
-    <string name="dev_render_test_memory">Memory · Native %1$d MB · Java %2$d MB</string>
-    <string name="dev_render_test_refresh">Display refresh rate · %1$.1f Hz</string>
+    <string name="dev_render_test_minimum">1% low FPS</string>
+    <string name="dev_render_test_frame_time">Successful swap intervals (ms)</string>
+    <string name="dev_render_test_memory">Sampled peak · Native %1$d MiB · Java %2$d MiB</string>
+    <string name="dev_render_test_refresh">Sampled refresh %1$.1f–%2$.1f Hz</string>
     <string name="dev_render_test_720p" translatable="false">720p</string>
     <string name="dev_render_test_1080p" translatable="false">1080p</string>
     <string name="dev_render_test_1440p" translatable="false">1440p</string>
     <string name="dev_render_test_fps" translatable="false">%1$.1f FPS</string>
     <string name="dev_render_test_percentiles" translatable="false">P95 %1$.2f ms · P99 %2$.2f ms</string>
+    <string name="bench_base">Baseline</string>
+    <string name="bench_draw">Draw calls</string>
+    <string name="bench_blend">Blending</string>
+    <string name="bench_upload">Uploads</string>
+    <string name="bench_repeat">Repeat</string>
+    <string name="bench_row">%1$s　%2$.1f FPS · P95 %3$.2f ms</string>
+    <string name="bench_worst">Highest slow-frame rate · %1$s (%2$.1f%%)</string>
+    <string name="bench_smooth">No phase exceeded 1.5× the target interval</string>
+    <string name="bench_drift">Repeat vs baseline · P95 %1$+.2f ms</string>
+    <string name="bench_variable">Refresh changed or unavailable. History comparison skipped.</string>
+    <string name="bench_above_display">Target FPS exceeds display Hz. Slow-frame rates may be inflated.</string>
+    <string name="bench_workload">%1$d sprites · %2$d frames · %3$.2f s</string>
+    <string name="bench_layers">\n%1$d extra full-screen layers per frame</string>
+    <string name="bench_bytes">\n%1$d KiB of RGBA uploads per frame</string>
+    <string name="bench_tail">P50 %1$.2f ms · Max %2$.2f ms\nLowest full second %3$.0f FPS</string>
+    <string name="bench_late">Slow (&gt; %1$.2f ms) · %2$d frames · %3$.1f%%\nFrames ≥ 50 ms · %4$d</string>
+    <string name="bench_draw_cost">Scene submission P95 %1$.2f ms\nSwap incl. pacing P95 %2$.2f ms</string>
+    <string name="bench_cpu">Draw thread CPU P95 %1$.2f ms</string>
+    <string name="bench_gpu">Scene GPU P95 %1$.2f ms (%2$d frames)</string>
+    <string name="bench_no_gpu">GPU timing unavailable or under 90% coverage</string>
+    <string name="bench_retries">Failed swaps included in intervals · %1$d</string>
+    <string name="bench_compare">Prior matched run (%1$s) P95 %2$.2f ms · Δ %3$+.2f ms</string>
+    <string name="bench_export">Export frame data (JSON)</string>
+    <string name="bench_saved">Benchmark data exported</string>
+    <string name="bench_progress">%1$d/5 %2$s · %3$s</string>
     <string name="dev_env_label_app">Version</string>
     <string name="dev_env_label_device">Device</string>
     <string name="dev_env_label_ram">Memory</string>

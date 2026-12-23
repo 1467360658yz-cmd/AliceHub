@@ -26,10 +26,12 @@ class System4RenderActivity : SDLActivity() {
     private var sprites = 96
     private var hud: DeveloperDebugHud? = null
     private var progress: RenderTestProgressView? = null
-    private var firstFrameMs = -1L
+    private class PhaseStart(val index: Int, val timestamp: Long)
+    @Volatile private var phaseStart: PhaseStart? = null
     @Volatile private var nativeMb = 0L
     @Volatile private var javaMb = 0L
-    @Volatile private var refreshHz = 0f
+    @Volatile private var minHz = 0f
+    @Volatile private var maxHz = 0f
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppSettings.wrapThemeContext(newBase))
@@ -77,29 +79,37 @@ class System4RenderActivity : SDLActivity() {
         override fun run() {
             val bar = progress ?: return
             if (isFinishing || isDestroyed) return
-            if (DeveloperDebugHud.readNativeRenderedFrameCount() > 0L) {
-                val now = SystemClock.elapsedRealtime()
-                if (firstFrameMs < 0L) firstFrameMs = now
-                // Only the overlay uses this clock. Native swap timestamps drive the result.
-                bar.setElapsedMs(now - firstFrameMs)
-                refreshHz = bar.display?.refreshRate ?: 0f
-                nativeMb = Debug.getNativeHeapAllocatedSize() / MB
+            phaseStart?.let { phase ->
+                val elapsed = (SystemClock.elapsedRealtime() - phase.timestamp)
+                    .coerceIn(0L, RenderBenchmark.PHASE_MS - 1)
+                bar.setElapsedMs(phase.index * RenderBenchmark.PHASE_MS + elapsed)
+                val hz = bar.display?.refreshRate ?: 0f
+                if (elapsed >= RenderBenchmark.WARMUP_MS && hz > 0f) {
+                    maxHz = maxOf(maxHz, hz)
+                    minHz = if (minHz == 0f) hz else minOf(minHz, hz)
+                }
+                nativeMb = maxOf(nativeMb, Debug.getNativeHeapAllocatedSize() / MB)
                 val runtime = Runtime.getRuntime()
-                javaMb = (runtime.totalMemory() - runtime.freeMemory()) / MB
+                javaMb = maxOf(javaMb, (runtime.totalMemory() - runtime.freeMemory()) / MB)
             }
             bar.postDelayed(this, 250)
         }
     }
 
+    // Only five native notifications. The UI clock never determines a measurement boundary.
+    @Suppress("unused")
+    fun onRenderTestPhase(index: Int) {
+        phaseStart = PhaseStart(index, SystemClock.elapsedRealtime())
+    }
+
     // Called synchronously from SDL_main. SDLMain calls finish() as soon as nativeRunMain
     // returns, so setResult must not be posted to the UI queue.
     @Suppress("unused")
-    fun onRenderTestComplete(intervalsUs: IntArray) {
+    fun onRenderTestComplete(trace: IntArray, renderer: String) {
         if (isFinishing || isDestroyed) return
-        val result = RenderTestResult.fromSamples(
-            height, sprites, config.targetFps, nativeMb, javaMb, refreshHz, intervalsUs
-        ) ?: return
-        setResult(RESULT_OK, result.toIntent())
+        setResult(RESULT_OK, RenderBenchmark.pack(
+            height, sprites, config, nativeMb, javaMb, minHz, maxHz, renderer, trace
+        ))
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

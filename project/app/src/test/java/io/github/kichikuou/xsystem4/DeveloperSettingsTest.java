@@ -372,22 +372,26 @@ public class DeveloperSettingsTest {
             activity.findViewById(R.id.render_test_stress).performClick();
             assertRenderLoad(activity, R.id.render_test_stress, 384);
             int request = startRenderTest(activity, 1440, 384);
-            RenderTestResult result = new RenderTestResult(1440, 384, 90, 86.4, 73.0,
-                    14.25, 20.5, 123L, 45L, 120f, new float[]{11f, 12f, 15f, 20.5f});
-            activity.onActivityResult(request, Activity.RESULT_OK, result.toIntent());
+            Intent result = RenderBenchmarkTest.fixture();
+            activity.onActivityResult(request, Activity.RESULT_OK, result);
             assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_result).getVisibility());
             assertEquals(View.GONE, activity.findViewById(R.id.render_test_interrupted).getVisibility());
             assertTrue(activity.findViewById(R.id.render_test_chart) instanceof FrameTimeChart);
-            assertEquals(activity.getString(R.string.dev_render_test_fps, 86.4),
+            assertEquals(activity.getString(R.string.dev_render_test_fps, 100.0),
                     activity.<TextView>findViewById(R.id.render_test_average).getText().toString());
-            assertEquals(activity.getString(R.string.dev_render_test_fps, 73.0),
+            assertEquals(activity.getString(R.string.dev_render_test_fps, 100.0),
                     activity.<TextView>findViewById(R.id.render_test_minimum).getText().toString());
-            assertEquals(activity.getString(R.string.dev_render_test_percentiles, 14.25, 20.5),
+            assertEquals(activity.getString(R.string.dev_render_test_percentiles, 10.0, 10.0),
                     activity.<TextView>findViewById(R.id.render_test_percentiles).getText().toString());
 
+            ViewGroup phases = activity.findViewById(R.id.bench_phases);
+            assertEquals(5, phases.getChildCount());
+            phases.getChildAt(3).performClick();
+            assertTrue(activity.<TextView>findViewById(R.id.bench_workload).getText().toString().contains("4096"));
             activity.findViewById(R.id.render_test_light).performClick();
             controller.recreate();
             activity = controller.get();
+            assertTrue(activity.<TextView>findViewById(R.id.bench_workload).getText().toString().contains("4096"));
             assertRenderLoad(activity, R.id.render_test_light, 24);
             assertTrue(activity.findViewById(R.id.render_test_1440p).isSelected());
             assertEquals(View.VISIBLE, activity.findViewById(R.id.render_test_result).getVisibility());

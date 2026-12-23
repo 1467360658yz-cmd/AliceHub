@@ -140,15 +140,17 @@ static int android_clean_return(int code)
 	return code;
 }
 
-// One SDL invocation per process. Keep samples on the render thread and cross
-// JNI only once, before SDLMain automatically finishes the calling Activity.
-static jint render_samples[4096]; // 15 seconds at the highest cap (120 FPS) plus headroom
-static unsigned render_sample_count;
+// One SDL invocation per process. Only phase changes cross JNI during the run.
+struct render_ui {
+	JNIEnv *env;
+	jobject activity;
+	jmethodID phase;
+};
 
-static void record_render_sample(int64_t us)
+static void notify_render_phase(void *userdata, int phase)
 {
-	if (render_sample_count < SDL_arraysize(render_samples))
-		render_samples[render_sample_count++] = (jint)us;
+	struct render_ui *ui = userdata;
+	(*ui->env)->CallVoidMethod(ui->env, ui->activity, ui->phase, (jint)phase);
 }
 
 static int android_render_test(const char *resolution, const char *load)
@@ -164,16 +166,25 @@ static int android_render_test(const char *resolution, const char *load)
 	if (!env || !activity)
 		return 1;
 	jclass cls = (*env)->GetObjectClass(env, activity);
-	jmethodID done = (*env)->GetMethodID(env, cls, "onRenderTestComplete", "([I)V");
-	if (!done || render_test_run(height, sprites, record_render_sample) != 0 ||
-	    !render_sample_count || render_sample_count == SDL_arraysize(render_samples))
+	jmethodID phase = (*env)->GetMethodID(env, cls, "onRenderTestPhase", "(I)V");
+	if (!phase)
 		return 1;
-	jintArray times = (*env)->NewIntArray(env, render_sample_count);
-	if (!times)
+	jmethodID done = (*env)->GetMethodID(env, cls, "onRenderTestComplete", "([ILjava/lang/String;)V");
+	struct render_ui ui = { env, activity, phase };
+	static struct render_report report;
+	if (!done || render_test_run(height, sprites, &report, notify_render_phase, &ui) ||
+	    (*env)->ExceptionCheck(env) || !report.count)
 		return 1;
-	(*env)->SetIntArrayRegion(env, times, 0, render_sample_count, render_samples);
-	(*env)->CallVoidMethod(env, activity, done, times);
-	return 0;
+	jsize size = report.count * FIELDS;
+	jintArray trace = (*env)->NewIntArray(env, size);
+	if (!trace)
+		return 1;
+	(*env)->SetIntArrayRegion(env, trace, 0, size, report.samples);
+	jstring renderer = (*env)->NewStringUTF(env, report.renderer);
+	if (!renderer)
+		return 1;
+	(*env)->CallVoidMethod(env, activity, done, trace, renderer);
+	return (*env)->ExceptionCheck(env) ? 1 : 0;
 }
 
 static SDL_LogOutputFunction android_prev_sdl_log_fn = NULL;

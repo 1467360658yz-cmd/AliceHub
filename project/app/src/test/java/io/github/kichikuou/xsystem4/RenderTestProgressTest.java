@@ -23,13 +23,15 @@ import static org.junit.Assert.assertTrue;
 @Config(sdk = 34)
 public class RenderTestProgressTest {
     @Test public void startsAtFirstFrameAndRoundsRemainingTimeUp() {
-        check(-1L, R.string.render_progress_preparing, 17);
-        check(0L, R.string.render_progress_warmup, 17);
-        check(999L, R.string.render_progress_warmup, 17);
-        check(1_999L, R.string.render_progress_warmup, 16);
-        check(2_000L, R.string.render_progress_measuring, 15);
-        check(16_999L, R.string.render_progress_measuring, 1);
-        check(17_000L, R.string.render_progress_finishing, 0);
+        check(-1L, R.string.render_progress_preparing, 60);
+        check(0L, R.string.render_progress_warmup, 60);
+        check(999L, R.string.render_progress_warmup, 60);
+        check(1_999L, R.string.render_progress_warmup, 59);
+        check(2_000L, R.string.render_progress_measuring, 58);
+        check(12_000L, R.string.render_progress_warmup, 48);
+        check(50_000L, R.string.render_progress_measuring, 10);
+        check(59_999L, R.string.render_progress_measuring, 1);
+        check(60_000L, R.string.render_progress_finishing, 0);
         check(Long.MAX_VALUE, R.string.render_progress_finishing, 0);
     }
 
@@ -48,21 +50,21 @@ public class RenderTestProgressTest {
 
     @Test public void talkBackGetsLocalizedStageAndRemainingTime() {
         RenderTestProgressView english = new RenderTestProgressView(localized(Locale.US, 1f));
-        assertEquals("Preparing, 17 seconds left", english.getContentDescription());
+        assertEquals("Preparing, 60 seconds left", english.getContentDescription());
         assertNull(english.createAccessibilityNodeInfo().getRangeInfo());
-        english.setElapsedMs(16_250L);
-        assertEquals("Measuring, 1 second left", english.getContentDescription());
+        english.setElapsedMs(59_250L);
+        assertEquals("5/5 Repeat · Measuring, 1 second left", english.getContentDescription());
         AccessibilityNodeInfo info = english.createAccessibilityNodeInfo();
         assertEquals("android.widget.ProgressBar", info.getClassName());
-        assertEquals(16_250f, info.getRangeInfo().getCurrent(), 0f);
-        assertEquals(17_000f, info.getRangeInfo().getMax(), 0f);
+        assertEquals(59_250f, info.getRangeInfo().getCurrent(), 0f);
+        assertEquals(60_000f, info.getRangeInfo().getMax(), 0f);
 
         RenderTestProgressView chinese = new RenderTestProgressView(localized(Locale.CHINA, 1f));
         chinese.setElapsedMs(1_500L);
-        assertEquals("预热中, 剩余 16 秒", chinese.getContentDescription());
+        assertEquals("1/5 基线 · 预热中, 剩余 59 秒", chinese.getContentDescription());
         RenderTestProgressView japanese = new RenderTestProgressView(localized(Locale.JAPAN, 1f));
         japanese.setElapsedMs(8_000L);
-        assertEquals("計測中, 残り 9 秒", japanese.getContentDescription());
+        assertEquals("1/5 基準 · 計測中, 残り 52 秒", japanese.getContentDescription());
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -77,7 +79,7 @@ public class RenderTestProgressTest {
         assertTrue(view.getMeasuredHeight() > singleLineHeight);
         assertTrue(view.getMeasuredWidth() <= narrow);
         view.layout(0, 0, view.getMeasuredWidth(), view.getMeasuredHeight());
-        for (long t = 0; t <= 18_000L; t += 250) {
+        for (long t = 0; t <= 61_000L; t += 250) {
             view.setElapsedMs(t);
             assertFalse(view.isLayoutRequested());
         }

@@ -2,6 +2,8 @@
 #include "render_test.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "gfx/gfx.h"
@@ -11,13 +13,13 @@
 #define RENDER_TEST_WARMUP_MS 2000
 #endif
 #ifndef RENDER_TEST_DURATION_MS
-#define RENDER_TEST_DURATION_MS 15000
+#define RENDER_TEST_DURATION_MS 10000
 #endif
 
 // Fixed artwork and particle seeds across resolutions. The main framebuffer
 // and all quad coverage scale with the selected logical resolution.
 enum { W = 1600, H = 900, MARGIN = 96, LAND = W + 2 * MARGIN, LAKE = 616, TILE = 96 };
-enum { SKY, MOUNTAINS, SHRINE, FIRE, PETAL, TEXTURE_COUNT };
+enum { SKY, MOUNTAINS, SHRINE, FIRE, PETAL, MIST, TEXTURE_COUNT };
 
 static float noise(uint32_t n)
 {
@@ -256,63 +258,196 @@ static bool interrupted(void)
 	return !SDL_GL_GetCurrentContext();
 }
 
-static int measure(Texture *textures, int count, void (*on_sample)(int64_t))
+// The same translucent layer is present in every scene. Overdraw adds more
+// passes, while the streaming phase changes only the upload, not draw count.
+struct workload {
+	Texture textures[TEXTURE_COUNT];
+	Color *mist;
+	int side, layers, count;
+};
+
+static bool prepare_mist(struct workload *w)
+{
+	int pixels = w->side * w->side;
+	w->mist = malloc(2 * pixels * sizeof(Color));
+	if (!w->mist)
+		return false;
+	for (int i = 0; i < pixels; i++) {
+		float x = (i % w->side) / (float)w->side;
+		float y = (i / w->side) / (float)w->side;
+		int a = 7 + 4 * sinf(x * 14.f + 2 * sinf(y * 9.f)) + 3 * noise(i);
+		w->mist[i] = COLOR(178, 160, 232, a);
+		w->mist[pixels + i] = COLOR(183, 156, 229, a);
+	}
+	gfx_init_texture_with_pixels(&w->textures[MIST], w->side, w->side, w->mist);
+	return w->textures[MIST].handle && glGetError() == GL_NO_ERROR;
+}
+
+static void render_workload(struct workload *w, int stage, float seconds, unsigned frame)
+{
+	Texture *mist = &w->textures[MIST];
+	if (stage == UPLOAD)
+		gfx_update_texture_with_pixels(mist, w->mist + (frame % 2) * w->side * w->side);
+	draw_scene(w->textures, stage == DRAW_CALLS ? w->count * 8 : w->count, seconds);
+	draw(mist, W / 2, H / 2, W, H, 0);
+	if (stage == OVERDRAW) {
+		for (int i = 0; i < w->layers; i++)
+			draw(mist, W / 2 + 24 * sinf(seconds + i), H / 2, W + 48, H, 0);
+	}
+}
+
+static int64_t read_us(clockid_t clock)
+{
+	struct timespec t;
+	if (clock_gettime(clock, &t))
+		return -1;
+	return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+// EXT_disjoint_timer_query is optional. Never block waiting for a result,
+// reuse a pending query, or substitute CPU wall time for missing GPU samples.
+enum { TIMER_SLOTS = 8, TIME_ELAPSED_EXT = 0x88bf, GPU_DISJOINT_EXT = 0x8fbb };
+struct gpu_timer {
+	void (*get64)(GLuint, GLenum, GLuint64 *);
+	GLuint ids[TIMER_SLOTS];
+	int32_t *dest[TIMER_SLOTS];
+	int next;
+};
+
+static void timer_init(struct gpu_timer *timer)
+{
+	if (!SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query"))
+		return;
+	timer->get64 = SDL_GL_GetProcAddress("glGetQueryObjectui64vEXT");
+	if (!timer->get64)
+		return;
+	glGenQueries(TIMER_SLOTS, timer->ids);
+	GLint disjoint;
+	glGetIntegerv(GPU_DISJOINT_EXT, &disjoint);
+	if (glGetError() != GL_NO_ERROR)
+		timer->get64 = NULL;
+}
+
+static bool timer_collect(struct gpu_timer *timer, int i)
+{
+	GLint disjoint = 0;
+	glGetIntegerv(GPU_DISJOINT_EXT, &disjoint);
+	if (disjoint)
+		memset(timer->dest, 0, sizeof(timer->dest));
+	if (timer->dest[i]) {
+		GLuint ready = 0;
+		glGetQueryObjectuiv(timer->ids[i], GL_QUERY_RESULT_AVAILABLE, &ready);
+		if (!ready)
+			return false;
+		GLuint64 ns = 0;
+		timer->get64(timer->ids[i], GL_QUERY_RESULT, &ns);
+		glGetIntegerv(GPU_DISJOINT_EXT, &disjoint);
+		if (disjoint)
+			memset(timer->dest, 0, sizeof(timer->dest));
+		else if (ns >= 1000 && ns / 1000 <= INT32_MAX)
+			*timer->dest[i] = ns / 1000;
+		timer->dest[i] = NULL;
+	}
+	return true;
+}
+
+static int timer_begin(struct gpu_timer *timer)
+{
+	int i = timer->next;
+	if (!timer->get64 || !timer_collect(timer, i))
+		return -1;
+	glBeginQuery(TIME_ELAPSED_EXT, timer->ids[i]);
+	timer->next = (i + 1) % TIMER_SLOTS;
+	return i;
+}
+
+static int measure_phase(struct workload *w, int stage, struct render_report *report,
+			 struct gpu_timer *timer, void (*on_phase)(void *, int), void *userdata)
 {
 	const uint32_t generation = gfx_main_surface()->ctx_gen;
 	int64_t first = -1, start = -1, previous = -1;
-#ifndef __ANDROID__
-	uint64_t origin = SDL_GetPerformanceCounter(), frequency = SDL_GetPerformanceFrequency();
-#endif
 	Uint32 begin = SDL_GetTicks(), last_ok = begin;
+	unsigned frame = 0;
+	int retries = 0;
+	if (stage == REPEAT) // Restore the exact initial layer after streaming.
+		gfx_update_texture_with_pixels(&w->textures[MIST], w->mist);
 	while (!interrupted()) {
 		Uint32 tick = SDL_GetTicks();
 		if (tick - begin > RENDER_TEST_WARMUP_MS + RENDER_TEST_DURATION_MS + 5000)
 			break;
-		draw_scene(textures, count, (tick - begin) / 1000.f);
-		// A GL reset can invalidate the artwork during a draw. Never score
-		// the faster, empty frames that would follow a failed texture remap.
+		int query = timer_begin(timer);
+		int64_t cpu = read_us(CLOCK_THREAD_CPUTIME_ID);
+		int64_t before = read_us(CLOCK_MONOTONIC);
+		render_workload(w, stage, (tick - begin) / 1000.f, frame++);
+		int64_t drawn = read_us(CLOCK_MONOTONIC);
+		int64_t cpu_end = read_us(CLOCK_THREAD_CPUTIME_ID);
+		if (query >= 0)
+			glEndQuery(TIME_ELAPSED_EXT);
 		for (int i = 0; i < TEXTURE_COUNT; i++) {
-			if (!textures[i].handle)
+			if (!w->textures[i].handle)
 				return 1;
 		}
-		gfx_swap();
-		// A context rebuild invalidates both the workload and the validated target.
-		if (gfx_main_surface()->ctx_gen != generation)
+		if (glGetError() != GL_NO_ERROR)
 			return 1;
-#ifdef __ANDROID__
-		// Use the HUD's presentation timestamp, before any post-swap pacing wait.
-		int64_t now = gfx_android_last_swap_ns() / 1000;
-#else
-		int64_t now = (SDL_GetPerformanceCounter() - origin) * 1000000 / frequency;
-#endif
+		int64_t swap_start = read_us(CLOCK_MONOTONIC);
+		gfx_swap();
+		int64_t swap_end = read_us(CLOCK_MONOTONIC);
+		if (gfx_main_surface()->ctx_gen != generation || !SDL_GL_GetCurrentContext() ||
+		    before < 0 || drawn < before || swap_start < drawn || swap_end < swap_start)
+			return 1;
 		gfx_mark_frame_presented();
 		if (!gfx_consume_frame_presented()) {
 			if (SDL_GetTicks() - last_ok > 2000)
 				break;
+			retries++;
 			SDL_Delay(8);
 			continue;
 		}
 		last_ok = SDL_GetTicks();
-		if (first < 0)
+#ifdef __ANDROID__
+		// The actual swap-return clock excludes the following limiter sleep.
+		int64_t now = gfx_android_last_swap_ns() / 1000;
+#else
+		int64_t now = swap_end;
+#endif
+		if (now <= previous || now <= 0)
+			break;
+		if (first < 0) {
 			first = now;
+			if (on_phase)
+				on_phase(userdata, stage);
+		}
 		if (start < 0) {
 			if (now - first >= RENDER_TEST_WARMUP_MS * 1000LL)
 				start = now;
 		} else {
-			if (now <= previous)
-				break;
-			on_sample(now - previous);
+			if (report->count >= RENDER_MAX_FRAMES || now - previous > INT32_MAX ||
+			    drawn - before > INT32_MAX || swap_end - swap_start > INT32_MAX)
+				return 1;
+			int32_t *row = report->samples + report->count++ * FIELDS;
+			row[PHASE] = stage;
+			row[INTERVAL_US] = now - previous;
+			row[DRAW_US] = drawn - before;
+			row[THREAD_US] = cpu >= 0 && cpu_end >= cpu && cpu_end - cpu <= INT32_MAX
+				? cpu_end - cpu : -1;
+			row[SWAP_US] = swap_end - swap_start;
+			row[GPU_US] = -1;
+			row[RETRIES] = retries;
+			if (query >= 0)
+				timer->dest[query] = &row[GPU_US];
 			if (now - start >= RENDER_TEST_DURATION_MS * 1000LL)
-				return interrupted() ? 1 : 0;
+				return interrupted() || glGetError() != GL_NO_ERROR;
 		}
 		previous = now;
+		retries = 0;
 	}
 	return 1;
 }
 
-int render_test_run(int height, int sprite_count, void (*on_sample)(int64_t interval_us))
+int render_test_run(int height, int sprite_count, struct render_report *report,
+		    void (*on_phase)(void *, int), void *userdata)
 {
-	if (!on_sample || (height != 720 && height != 1080 && height != 1440)
+	if (!report || (height != 720 && height != 1080 && height != 1440)
 			|| (sprite_count != 24 && sprite_count != 96 && sprite_count != 384))
 		return 1;
 
@@ -320,25 +455,50 @@ int render_test_run(int height, int sprite_count, void (*on_sample)(int64_t inte
 	config.game_dir = ".";
 	config.view_width = height * 16 / 9;
 	config.view_height = height;
+	report->count = 0;
 	if (gfx_init() != 0 || !SDL_GL_GetCurrentContext())
 		return 1;
 
-	Texture textures[TEXTURE_COUNT] = {0};
+	struct workload w = {
+		.count = sprite_count,
+		.side = sprite_count == 24 ? 256 : sprite_count == 96 ? 512 : 1024,
+		.layers = sprite_count == 24 ? 4 : sprite_count == 96 ? 12 : 24,
+	};
 	int result = 1;
-	// gfx_init leaves the offscreen scene target bound. A nonzero texture name
-	// alone does not guarantee that the GPU allocated the requested resolution.
+	struct gpu_timer timer = {0};
+	const uint32_t generation = gfx_main_surface()->ctx_gen;
+	const char *renderer = (const char *)glGetString(GL_RENDERER);
+	snprintf(report->renderer, sizeof(report->renderer), "%s", renderer ? renderer : "Unknown");
+	// gfx_init leaves the offscreen scene target bound.
 	GLint target = 0;
 	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
 	if (target && glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
-	    make_textures(textures))
-		result = measure(textures, sprite_count, on_sample);
+	    make_textures(w.textures) && prepare_mist(&w)) {
+		timer_init(&timer);
+		for (int phase = 0; phase < PHASE_COUNT; phase++) {
+			result = measure_phase(&w, phase, report, &timer, on_phase, userdata);
+			if (result)
+				break;
+		}
+	}
+	free(w.mist);
 	if (SDL_GL_GetCurrentContext()) {
+		if (timer.ids[0] && gfx_main_surface()->ctx_gen == generation) {
+			// There is no next frame after the repeat phase. Poll once, outside
+			// the measured window, without waiting for unfinished GPU work.
+			if (!result && timer.get64) {
+				for (int i = 0; i < TIMER_SLOTS; i++)
+					timer_collect(&timer, (timer.next + i) % TIMER_SLOTS);
+			}
+			glDeleteQueries(TIMER_SLOTS, timer.ids);
+		}
 		for (int i = 0; i < TEXTURE_COUNT; i++)
-			gfx_delete_texture(&textures[i]);
+			gfx_delete_texture(&w.textures[i]);
 #ifdef __ANDROID__
-		// Desktop gfx_init registers gfx_fini with atexit.
 		gfx_fini();
 #endif
 	}
+	if (result)
+		report->count = 0;
 	return result;
 }

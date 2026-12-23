@@ -8,17 +8,16 @@ import android.util.TypedValue
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.ceil
+import io.github.kichikuou.xsystem4.RenderBenchmark.Companion.PHASE_MS
+import io.github.kichikuou.xsystem4.RenderBenchmark.Companion.TOTAL_MS
+import io.github.kichikuou.xsystem4.RenderBenchmark.Companion.WARMUP_MS
 
 /** Static between the render activity's existing quarter-second memory samples. */
 class RenderTestProgressView(context: Context) : View(context) {
     companion object {
-        // Mirrors the default warm-up and sample windows in render_test.c.
-        private const val WARMUP_MS = 2_000L
-        private const val TOTAL_MS = WARMUP_MS + 15_000L
-
         @JvmStatic fun stageAt(elapsedMs: Long): Int = when {
             elapsedMs < 0 -> R.string.render_progress_preparing
-            elapsedMs < WARMUP_MS -> R.string.render_progress_warmup
+            elapsedMs < TOTAL_MS && elapsedMs % PHASE_MS < WARMUP_MS -> R.string.render_progress_warmup
             elapsedMs < TOTAL_MS -> R.string.render_progress_measuring
             else -> R.string.render_progress_finishing
         }
@@ -36,9 +35,17 @@ class RenderTestProgressView(context: Context) : View(context) {
     }
     private val inset = 17f * dp
     private val lineHeight = ceil(text.descent() - text.ascent())
-    private val minLabelWidth = listOf(-1L, 0L, WARMUP_MS, TOTAL_MS).maxOf {
-        text.measureText(context.getString(stageAt(it)))
-    } + text.measureText(remainingLabel(17)) + 36f * dp
+    private fun stageLabel(ms: Long): String {
+        val label = context.getString(stageAt(ms))
+        if (ms !in 0L until TOTAL_MS) return label
+        val index = (ms / PHASE_MS).toInt()
+        return context.getString(R.string.bench_progress, index + 1,
+            context.getString(RenderBenchmark.labels[index]), label)
+    }
+
+    private val minLabelWidth = (listOf(-1L, TOTAL_MS) + RenderBenchmark.labels.indices.flatMap {
+        listOf(it * PHASE_MS, it * PHASE_MS + WARMUP_MS)
+    }).maxOf { text.measureText(stageLabel(it)) } + text.measureText(remainingLabel(secondsLeft(0))) + 36f * dp
     private var stacked = false
     private var elapsed = -2L
     private var stage = ""
@@ -56,7 +63,7 @@ class RenderTestProgressView(context: Context) : View(context) {
         val next = elapsedMs.coerceIn(-1L, TOTAL_MS)
         if (next == elapsed) return
         if (elapsed < -1L || stageAt(next) != stageAt(elapsed) || secondsLeft(next) != secondsLeft(elapsed)) {
-            stage = context.getString(stageAt(next))
+            stage = stageLabel(next)
             remaining = remainingLabel(secondsLeft(next))
             contentDescription = "$stage, $remaining"
         }
@@ -105,10 +112,12 @@ class RenderTestProgressView(context: Context) : View(context) {
         canvas.drawText(remaining, width - inset, baseline + if (stacked) lineHeight else 0f, text)
 
         val gap = 4f * dp
-        val split = inset + (width - 2 * inset - gap) * WARMUP_MS / TOTAL_MS
-        drawSegment(canvas, inset, split, elapsed.toFloat() / WARMUP_MS, 0xFFFFD3E6.toInt())
-        drawSegment(canvas, split + gap, width - inset,
-            (elapsed - WARMUP_MS).toFloat() / (TOTAL_MS - WARMUP_MS), 0xFFFFACD0.toInt())
+        val segment = (width - 2 * inset - gap * 4) / 5
+        for (i in 0 until 5) {
+            val start = inset + i * (segment + gap)
+            drawSegment(canvas, start, start + segment,
+                (elapsed - i * PHASE_MS).toFloat() / PHASE_MS, 0xFFFFACD0.toInt())
+        }
     }
 
     private fun drawSegment(canvas: Canvas, start: Float, end: Float, fraction: Float, color: Int) {
