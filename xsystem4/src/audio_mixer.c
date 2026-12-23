@@ -1963,7 +1963,8 @@ void mixer_handle_device_removed(uint32_t dev)
 	if (audio_device != 0 && dev == (uint32_t)audio_device) {
 		SDL_CloseAudioDevice(audio_device);
 		audio_device = 0;
-		open_default_audio_device();
+		if (!app_backgrounded)
+			open_default_audio_device();
 	}
 #endif
 }

@@ -198,6 +198,7 @@ using sdl_peep_events_fn = int (*)(SDL_Event *, int, int, Uint32, Uint32);
 using sdl3_push_event_fn = bool (*)(void *);
 using sdl3_get_pointer_pos_fn = void (*)(int *, int *);
 using sdl3_is_video_active_fn = bool (*)(void);
+using sdl3_notify_audio_fg_fn = void (*)(void);
 
 /* Ref-counted engine session referencing a resident dlopen handle so concurrent
  * NAPI / async-worker callers finish cleanly before session teardown completes. */
@@ -650,6 +651,7 @@ struct CachedSdlSymbols {
     sdl3_push_event_fn sdl3_push_event = nullptr;
     sdl3_get_pointer_pos_fn sdl3_get_pointer_pos = nullptr;
     sdl3_is_video_active_fn sdl3_is_video_active = nullptr;
+    sdl3_notify_audio_fg_fn sdl3_notify_audio_fg = nullptr;
 };
 
 std::mutex g_sdl_sym_mutex;
@@ -703,6 +705,8 @@ bool ensure_sdl3_push_symbol()
         g_sdl_syms.sdl3_is_video_active =
             reinterpret_cast<sdl3_is_video_active_fn>(dlsym(RTLD_DEFAULT, "SDL_OpenHarmonyIsVideoActive"));
     }
+    g_sdl_syms.sdl3_notify_audio_fg =
+        reinterpret_cast<sdl3_notify_audio_fg_fn>(dlsym(h, "SDL_OpenHarmonyNotifyAudioForeground"));
     g_sdl3_syms_ready.store(true, std::memory_order_release);
     return g_sdl_syms.sdl3_push_event != nullptr;
 }
@@ -1927,8 +1931,12 @@ napi_value NapiNotifyBackground(napi_env env, napi_callback_info info)
             }
         }
     }
-    if (kind != EngineKind::None)
+    if (kind != EngineKind::None) {
         push_sdl2_lifecycle_event(in_bg);
+        if (!in_bg && ensure_sdl3_push_symbol() && g_sdl_syms.sdl3_notify_audio_fg) {
+            g_sdl_syms.sdl3_notify_audio_fg();
+        }
+    }
 
     return make_undefined(env);
 }

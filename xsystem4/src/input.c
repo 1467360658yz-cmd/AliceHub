@@ -3978,6 +3978,7 @@ static void on_app_did_enter_foreground(bool *returned_foreground)
 	gfx_trace_resume("app.foreground");
 	movie_on_background(false);
 	mixer_set_app_backgrounded(false);
+	mixer_set_window_focus(true);
 	mixer_retry_audio_device();
 	if (!gfx_android_consume_lifecycle_event(SDL_APP_DIDENTERFOREGROUND))
 		gfx_android_on_foreground();
@@ -4438,6 +4439,16 @@ void handle_window_events(void)
 				gfx_restore_window();
 				did_swap = true;
 			}
+			break;
+#if defined(ALICEHUB_IOS) || defined(__ANDROID__) || defined(ALICEHUB_OHOS)
+		case SDL_AUDIODEVICEADDED:
+			if (!e.adevice.iscapture)
+				mixer_retry_audio_device();
+			break;
+#endif
+		case SDL_AUDIODEVICEREMOVED:
+			if (!e.adevice.iscapture)
+				mixer_handle_device_removed(e.adevice.which);
 			break;
 		default:
 #ifdef __ANDROID__

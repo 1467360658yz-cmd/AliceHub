@@ -53,6 +53,16 @@ cmake_minimum_required(VERSION 3.16)
 #      SDL_QuitVideo() never races GamePage.restoreWindowState()'s setWindowKeepScreenOn(false).
 #    - Implement OHAUDIO_UnblockWaitDevice so SDL_CloseAudioDevice() wakes immediately instead of
 #      stalling up to 100 ms in SDL_WaitSemaphoreTimeout().
+# 9. Fix HarmonyOS NEXT silent audio after long backgrounding or audio focus interruptions:
+#    - Drive OHAudio pause/resume on the audio thread from SDL_OpenHarmonySetBackgroundState()
+#      (and SDL_OpenHarmonyNotifyAudioForeground()) via lock-free atomics + semaphore wakeups,
+#      pausing/flushing OH_AudioRenderer on background instead of streaming silence to audioservice.
+#    - Fix RecoverOHAudioDevice() missing OH_AudioRenderer_Start() on recreated streams, preserve
+#      mixbuf/semaphore across recovery, retry transient post-freeze failures with NORMAL latency
+#      fallback, and defer background errors until foreground return.
+#    - Register optional OH_AudioRenderer interrupt & output-device-change callbacks and add a
+#      post-resume / foreground stall watchdog using OH_AudioRenderer_GetCurrentState() + callback
+#      progress tracking so silently paused, stopped, reclaimed, or zombie FAST streams recover.
 
 if(NOT DEFINED SOURCE_DIR OR NOT EXISTS "${SOURCE_DIR}")
   message(FATAL_ERROR "SOURCE_DIR must point to the extracted SDL3 source tree")
@@ -1773,7 +1783,7 @@ sdl3_patch_exact("${sdl_root_cmake}" "Fix 6: Link native_window for OH_NativeWin
 # 2. include/SDL3/SDL_system.h & src/dynapi/SDL_dynapi.sym (Fix 2 public export)
 # ---------------------------------------------------------------------------
 set(sdl_system_h "${SOURCE_DIR}/include/SDL3/SDL_system.h")
-sdl3_patch_exact_or_upgrade2("${sdl_system_h}" "Fix 2+8+9: Declare OpenHarmony surface/lifecycle/pointer/video-active helpers in SDL_system.h"
+sdl3_patch_exact_or_upgrade3("${sdl_system_h}" "Fix 2+8+9+10: Declare OpenHarmony surface/lifecycle/pointer/video-active/audio-fg helpers in SDL_system.h"
 [=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
 
 #endif /* SDL_PLATFORM_OPENHARMONY */]=]
@@ -1795,10 +1805,19 @@ extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
 extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void);
 extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);
 
+#endif /* SDL_PLATFORM_OPENHARMONY */]=]
+[=[extern SDL_DECLSPEC bool SDLCALL SDL_RequestOpenHarmonyPermission(const char *permission, SDL_RequestOpenHarmonyPermissionCallback cb, void *userdata);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonySetSurfaceCallbacks(void (*on_created)(void), void (*on_destroyed)(void));
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyNotifyAudioForeground(void);
+
 #endif /* SDL_PLATFORM_OPENHARMONY */]=])
 
 set(sdl_dynapi_sym "${SOURCE_DIR}/src/dynapi/SDL_dynapi.sym")
-sdl3_patch_exact_or_upgrade2("${sdl_dynapi_sym}" "Fix 2+8+9: Export OpenHarmony surface/lifecycle/pointer/video-active helpers in SDL_dynapi.sym"
+sdl3_patch_exact_or_upgrade3("${sdl_dynapi_sym}" "Fix 2+8+9+10: Export OpenHarmony surface/lifecycle/pointer/video-active/audio-fg helpers in SDL_dynapi.sym"
 [=[    # extra symbols go here (don't modify this line)]=]
 [=[    SDL_OpenHarmonySetSurfaceCallbacks;
     # extra symbols go here (don't modify this line)]=]
@@ -1812,13 +1831,20 @@ sdl3_patch_exact_or_upgrade2("${sdl_dynapi_sym}" "Fix 2+8+9: Export OpenHarmony 
     SDL_OpenHarmonyHasValidSurface;
     SDL_OpenHarmonyIsVideoActive;
     SDL_OpenHarmonyGetLastPointerPosition;
+    # extra symbols go here (don't modify this line)]=]
+[=[    SDL_OpenHarmonySetSurfaceCallbacks;
+    SDL_OpenHarmonyIsInBackground;
+    SDL_OpenHarmonyHasValidSurface;
+    SDL_OpenHarmonyIsVideoActive;
+    SDL_OpenHarmonyGetLastPointerPosition;
+    SDL_OpenHarmonyNotifyAudioForeground;
     # extra symbols go here (don't modify this line)]=])
 
 # ---------------------------------------------------------------------------
 # 3. src/video/openharmony/SDL_openharmonyvideo.h & .c (Fix 4 + Fix 5)
 # ---------------------------------------------------------------------------
 set(ohos_video_h "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.h")
-sdl3_patch_exact_or_upgrade3("${ohos_video_h}" "Fix 5+6+8+9: Declare OpenHarmony activity mutex, surface state, deferred resize/theme & video-active helpers"
+sdl3_patch_exact_or_upgrade4("${ohos_video_h}" "Fix 5+6+8+9+10: Declare OpenHarmony activity mutex, surface state, deferred resize/theme, video-active & audio-fg helpers"
 [=[// Get the app's current native window.
 extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);]=]
 [=[// Get the app's current native window.
@@ -1870,17 +1896,41 @@ extern void SDL_OpenHarmonyQueueSystemTheme(SDL_SystemTheme theme);
 extern bool SDL_OpenHarmonyConsumePendingResizeLocked(int *w, int *h);
 extern bool SDL_OpenHarmonyConsumePendingThemeLocked(SDL_SystemTheme *theme);
 extern void SDL_OpenHarmonySetLastPointerPosition(int x, int y);
-extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);]=])
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);]=]
+[=[// Get the app's current native window.
+extern void SDL_OpenHarmonyGetNativeWindowPointers(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyGetNativeWindowPointersLocked(void **xcomponent, void **window);
+extern void SDL_OpenHarmonyLockActivityMutex(void);
+extern void SDL_OpenHarmonyUnlockActivityMutex(void);
+extern void SDL_OpenHarmonySetBackgroundState(bool in_background);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyHasValidSurface(void);
+extern SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsVideoActive(void);
+extern bool SDL_OpenHarmonyConsumeSurfaceChanged(void);
+extern bool SDL_OpenHarmonyVideoSurfaceDestroyedMatched(void *component, void *window);
+extern void SDL_OpenHarmonyQueueSystemTheme(SDL_SystemTheme theme);
+extern bool SDL_OpenHarmonyConsumePendingResizeLocked(int *w, int *h);
+extern bool SDL_OpenHarmonyConsumePendingThemeLocked(SDL_SystemTheme *theme);
+extern void SDL_OpenHarmonySetLastPointerPosition(int x, int y);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyGetLastPointerPosition(int *x, int *y);
+extern SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyNotifyAudioForeground(void);]=])
 
 set(ohos_video_c "${SOURCE_DIR}/src/video/openharmony/SDL_openharmonyvideo.c")
-sdl3_patch_exact_or_upgrade("${ohos_video_c}" "Fix 5+6: Include pthread.h and external_window.h in SDL_openharmonyvideo.c"
+sdl3_patch_exact_or_upgrade2("${ohos_video_c}" "Fix 5+6+10: Include pthread.h, external_window.h & SDL_ohaudio.h in SDL_openharmonyvideo.c"
 [=[#include <window_manager/oh_display_manager.h>]=]
 [=[#include <pthread.h>
 #include <window_manager/oh_display_manager.h>]=]
 [=[#include <pthread.h>
 #include <native_window/external_window.h>
-#include <window_manager/oh_display_manager.h>]=])
+#include <window_manager/oh_display_manager.h>]=]
+[=[#include <pthread.h>
+#include <native_window/external_window.h>
+#include <window_manager/oh_display_manager.h>
+#include "../../audio/ohaudio/SDL_ohaudio.h"]=])
 
+file(READ "${ohos_video_c}" _ohos_video_c_pre)
+string(FIND "${_ohos_video_c_pre}" "SDL_OpenHarmonyNotifyAudioForeground" _ohos_video_has_fix10)
+if(_ohos_video_has_fix10 EQUAL -1)
 sdl3_patch_exact_or_upgrade4("${ohos_video_c}" "Fix 4+5+6+7+8: Atomic/mutex-guarded surface/background state, pointer tracking, OHNativeWindow refcount & deferred resize on surface create"
 [=[static OH_NativeXComponent *native_xcomponent = NULL;
 static void *native_window = NULL;
@@ -2701,6 +2751,33 @@ void SDL_OpenHarmonyVideoSurfaceCreated(void *component, void *window)
         OH_NativeWindow_NativeObjectUnreference(old_window);
     }
 }]=])
+endif()
+
+sdl3_patch_exact("${ohos_video_c}" "Fix 10: Notify OHAudio on background/foreground state transitions"
+[=[void SDL_OpenHarmonySetBackgroundState(bool in_background)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    __atomic_store_n(&ohos_in_background, in_background, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&ohos_activity_mutex);
+}
+
+SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void)]=]
+[=[void SDL_OpenHarmonySetBackgroundState(bool in_background)
+{
+    pthread_mutex_lock(&ohos_activity_mutex);
+    __atomic_store_n(&ohos_in_background, in_background, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&ohos_activity_mutex);
+    OHAUDIO_NotifyBackgroundState(in_background);
+}
+
+SDL_DECLSPEC void SDLCALL SDL_OpenHarmonyNotifyAudioForeground(void)
+{
+    if (!__atomic_load_n(&ohos_in_background, __ATOMIC_ACQUIRE)) {
+        OHAUDIO_NotifyForegroundCheck();
+    }
+}
+
+SDL_DECLSPEC bool SDLCALL SDL_OpenHarmonyIsInBackground(void)]=])
 
 sdl3_patch_exact("${ohos_video_c}" "Fix 8: Fix OPENHARMONY_SuspendScreenSaver polarity and skip when !SDL_OpenHarmonyTakesOverAbility"
 [=[static bool OPENHARMONY_SuspendScreenSaver(SDL_VideoDevice *_this)
@@ -5625,11 +5702,984 @@ void OPENHARMONY_PumpEvents(SDL_VideoDevice *_this)
 }]=])
 
 # ---------------------------------------------------------------------------
-# 7. src/audio/ohaudio/SDL_ohaudio.c (Fix 5+6: fresh NORMAL builder fallback, Start check & zero-frame guard)
+# 7. src/audio/ohaudio/SDL_ohaudio.{h,c} & SDL_ohaudiofuncs.h
+#    (Fix 5+6+8+9: background pause/resume, interrupt & route-change handling,
+#     RecoverOHAudioDevice Start + retry/NORMAL fallback & stall watchdog)
 # ---------------------------------------------------------------------------
+set(ohos_audio_h "${SOURCE_DIR}/src/audio/ohaudio/SDL_ohaudio.h")
+set(ohos_audio_funcs_h "${SOURCE_DIR}/src/audio/ohaudio/SDL_ohaudiofuncs.h")
 set(ohos_audio_c "${SOURCE_DIR}/src/audio/ohaudio/SDL_ohaudio.c")
 
-sdl3_patch_exact_or_upgrade("${ohos_audio_c}" "Fix 5+6: OHAudio fresh NORMAL-latency builder fallback and zero-frame divide-by-zero guard"
+sdl3_patch_exact("${ohos_audio_h}" "Fix 9: Declare OHAUDIO_NotifyBackgroundState & OHAUDIO_NotifyForegroundCheck"
+[=[extern void OHAUDIO_ResumeDevices(void);
+extern void OHAUDIO_PauseDevices(void);
+
+#else
+
+#define OHAUDIO_ResumeDevices()
+#define OHAUDIO_PauseDevices()]=]
+[=[extern void OHAUDIO_ResumeDevices(void);
+extern void OHAUDIO_PauseDevices(void);
+extern void OHAUDIO_NotifyBackgroundState(bool in_background);
+extern void OHAUDIO_NotifyForegroundCheck(void);
+
+#else
+
+#define OHAUDIO_ResumeDevices()
+#define OHAUDIO_PauseDevices()
+#define OHAUDIO_NotifyBackgroundState(in_bg) ((void)(in_bg))
+#define OHAUDIO_NotifyForegroundCheck()]=])
+
+sdl3_patch_exact("${ohos_audio_funcs_h}" "Fix 9: Load optional OHAudio state, flush, interrupt and output-device-change APIs"
+[=[SDL_PROC(OH_AudioStream_Result, OH_AudioCapturer_GetFrameSizeInCallback, (OH_AudioCapturer* capturer, int32_t* frameSize))
+
+#undef SDL_PROC]=]
+[=[SDL_PROC(OH_AudioStream_Result, OH_AudioCapturer_GetFrameSizeInCallback, (OH_AudioCapturer* capturer, int32_t* frameSize))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioRenderer_GetCurrentState, (OH_AudioRenderer* renderer, OH_AudioStream_State* state))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioRenderer_Flush, (OH_AudioRenderer* renderer))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioCapturer_GetCurrentState, (OH_AudioCapturer* capturer, OH_AudioStream_State* state))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioCapturer_Flush, (OH_AudioCapturer* capturer))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioStreamBuilder_SetRendererInterruptCallback, (OH_AudioStreamBuilder* builder, OH_AudioRenderer_OnInterruptCallback callback, void* userData))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioStreamBuilder_SetCapturerInterruptCallback, (OH_AudioStreamBuilder* builder, OH_AudioCapturer_OnInterruptCallback callback, void* userData))
+SDL_PROC_OPTIONAL(OH_AudioStream_Result, OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback, (OH_AudioStreamBuilder* builder, OH_AudioRenderer_OutputDeviceChangeCallback callback, void* userData))
+
+#undef SDL_PROC]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Add pthread include, recovery state fields and lock-free wake list to SDL_ohaudio.c"
+[=[#include <ohaudio/native_audiorenderer.h>
+#include <ohaudio/native_audiostreambuilder.h>
+
+struct SDL_PrivateAudioData
+{
+    union {
+        OH_AudioRenderer *renderer;
+        OH_AudioCapturer *capturer;
+    } stream;
+
+    int num_buffers;
+    Uint8 *mixbuf;          // Raw mixing buffer
+    size_t mixbuf_bytes;    // num_buffers * device->buffer_size
+    size_t callback_offset;
+    size_t callback_bytes;
+    size_t processed_offset;
+    size_t processed_bytes;
+    SDL_Semaphore *semaphore;
+    SDL_AtomicInt error_callback_triggered;
+};]=]
+[=[#include <pthread.h>
+#include <ohaudio/native_audiorenderer.h>
+#include <ohaudio/native_audiostreambuilder.h>
+
+struct SDL_PrivateAudioData
+{
+    union {
+        OH_AudioRenderer *renderer;
+        OH_AudioCapturer *capturer;
+    } stream;
+
+    int num_buffers;
+    Uint8 *mixbuf;          // Raw mixing buffer
+    size_t mixbuf_bytes;    // num_buffers * device->buffer_size
+    size_t callback_offset;
+    size_t callback_bytes;
+    size_t processed_offset;
+    size_t processed_bytes;
+    SDL_Semaphore *semaphore;
+    SDL_AtomicInt error_callback_triggered;
+
+    // Background / interrupt / stall recovery state (atomics shared with callbacks;
+    // non-atomic fields owned exclusively by the audio device thread).
+    SDL_AtomicInt callback_seq;
+    SDL_AtomicInt interrupted_by_system;
+    SDL_AtomicInt interrupt_resume_pending;
+    SDL_AtomicInt output_device_changed;
+    bool stream_paused_for_bg;
+    bool awaiting_callback_after_resume;
+    bool force_normal_latency;
+    int seen_fg_epoch;
+    int resume_callback_seq;
+    int stall_callback_seq;
+    int recovery_attempts;
+    Uint64 resume_ticks;
+    Uint64 stall_start_ticks;
+    Uint64 next_recovery_ticks;
+
+    // Wake list protected by ohaudio_wake_mutex (independent of current_audio locks).
+    struct SDL_PrivateAudioData *wake_next;
+    bool wake_registered;
+};
+
+static pthread_mutex_t ohaudio_wake_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct SDL_PrivateAudioData *ohaudio_active_list = NULL;
+static SDL_AtomicInt ohaudio_app_in_background;
+static SDL_AtomicInt ohaudio_external_paused;
+static SDL_AtomicInt ohaudio_foreground_epoch;
+
+static void OHAUDIO_RegisterWakeDevice(struct SDL_PrivateAudioData *hidden)
+{
+    if (!hidden) {
+        return;
+    }
+    pthread_mutex_lock(&ohaudio_wake_mutex);
+    if (!hidden->wake_registered) {
+        hidden->wake_next = ohaudio_active_list;
+        ohaudio_active_list = hidden;
+        hidden->wake_registered = true;
+    }
+    pthread_mutex_unlock(&ohaudio_wake_mutex);
+}
+
+static void OHAUDIO_UnregisterWakeDevice(struct SDL_PrivateAudioData *hidden)
+{
+    if (!hidden) {
+        return;
+    }
+    pthread_mutex_lock(&ohaudio_wake_mutex);
+    if (hidden->wake_registered) {
+        struct SDL_PrivateAudioData **pp = &ohaudio_active_list;
+        while (*pp) {
+            if (*pp == hidden) {
+                *pp = hidden->wake_next;
+                break;
+            }
+            pp = &(*pp)->wake_next;
+        }
+        hidden->wake_next = NULL;
+        hidden->wake_registered = false;
+    }
+    pthread_mutex_unlock(&ohaudio_wake_mutex);
+}
+
+static void OHAUDIO_WakeAllDevices(void)
+{
+    pthread_mutex_lock(&ohaudio_wake_mutex);
+    for (struct SDL_PrivateAudioData *h = ohaudio_active_list; h != NULL; h = h->wake_next) {
+        if (h->semaphore) {
+            SDL_SignalSemaphore(h->semaphore);
+        }
+    }
+    pthread_mutex_unlock(&ohaudio_wake_mutex);
+}
+
+static bool OHAUDIO_WantPaused(void)
+{
+    return (SDL_GetAtomicInt(&ohaudio_app_in_background) != 0) ||
+           (SDL_GetAtomicInt(&ohaudio_external_paused) != 0);
+}
+
+static void OHAUDIO_ArmResumeWatchdog(struct SDL_PrivateAudioData *hidden)
+{
+    const int seq = SDL_GetAtomicInt(&hidden->callback_seq);
+    hidden->resume_callback_seq = seq;
+    hidden->resume_ticks = SDL_GetTicks();
+    hidden->awaiting_callback_after_resume = true;
+    hidden->stall_callback_seq = seq;
+    hidden->stall_start_ticks = 0;
+}]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Add interrupt & output-device-change callbacks and atomic ring-buffer progress tracking"
+[=[static void ErrorCallbackRenderer(OH_AudioRenderer *renderer, void *userData, OH_AudioStream_Result error)
+{
+    ErrorCallback(userData, error);
+}
+
+static void ReadDataCallback(OH_AudioCapturer *capturer, void *userData, void *audioData, int32_t numBytes)
+{
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
+    const size_t callback_bytes = (size_t) numBytes;
+    const Uint8 *input = (const Uint8 *)audioData;
+    const size_t available_bytes = hidden->mixbuf_bytes - (hidden->callback_bytes - hidden->processed_bytes);
+    const size_t size = SDL_min(available_bytes, callback_bytes);
+    const size_t offset = hidden->callback_offset;
+    const size_t end = (offset + size) % hidden->mixbuf_bytes;
+    const size_t old_buffer_offset = (offset % device->buffer_size);
+
+    SDL_assert(size <= hidden->mixbuf_bytes);
+    (void) framesize;  // only used in macros that bubble out of release code, etc.
+
+    //LOGI("Recorded %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->callback_bytes / framesize, hidden->processed_bytes / framesize);
+
+    if (offset <= end) {
+        SDL_memcpy(&hidden->mixbuf[offset], input, size);
+    } else {
+        size_t partial = (hidden->mixbuf_bytes - offset);
+        SDL_memcpy(&hidden->mixbuf[offset], &input[0], partial);
+        SDL_memcpy(&hidden->mixbuf[0], &input[partial], end);
+    }
+
+    SDL_MemoryBarrierRelease();  // the other half of this is in OHAUDIO_RecordDevice().
+    hidden->callback_offset = end;
+    hidden->callback_bytes += size;
+
+    if (size < callback_bytes) {
+        LOGI("Audio recording overflow, dropped %zu frames", (callback_bytes - size) / framesize);
+    }
+
+    // tell the audio thread to pull this data in.
+    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    while (completed_buffers > 0) {
+        // Trigger audio processing
+        SDL_SignalSemaphore(hidden->semaphore);
+        --completed_buffers;
+    }
+}
+
+static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer, void *userData, void *audioData, int32_t numBytes)
+{
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
+    const size_t callback_bytes = (size_t) numBytes;
+    Uint8 *output = (Uint8 *)audioData;
+    const size_t available_bytes = (hidden->processed_bytes - hidden->callback_bytes);
+    const size_t size = SDL_min(available_bytes, callback_bytes);
+    const size_t offset = hidden->callback_offset;
+    const size_t end = (offset + size) % hidden->mixbuf_bytes;
+    const size_t old_buffer_offset = (offset % device->buffer_size);
+
+    SDL_assert(size <= hidden->mixbuf_bytes);
+    (void) framesize;  // only used in macros that bubble out of release code, etc.
+
+    //LOGI("Playing %zu frames, %zu available, %zu max (%zu written, %zu read)", callback_bytes / framesize, available_bytes / framesize, hidden->mixbuf_bytes / framesize, hidden->processed_bytes / framesize, hidden->callback_bytes / framesize);
+
+    SDL_MemoryBarrierAcquire();  // the other half of this is in OHAUDIO_PlayDevice().
+    if (offset <= end) {
+        SDL_memcpy(output, &hidden->mixbuf[offset], size);
+    } else {
+        size_t partial = (hidden->mixbuf_bytes - offset);
+        SDL_memcpy(&output[0], &hidden->mixbuf[offset], partial);
+        SDL_memcpy(&output[partial], &hidden->mixbuf[0], end);
+    }
+    hidden->callback_offset = end;
+    hidden->callback_bytes += size;
+
+    if (size < callback_bytes) {
+        LOGI("Audio playback underflow, missed %zu frames", (callback_bytes - size) / framesize);
+        SDL_memset(&output[size], device->silence_value, (callback_bytes - size));
+    }
+
+    // tell the audio thread to generate more data, so we're ready to memcpy it when this callback runs again.
+    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    while (completed_buffers > 0) {
+        // Trigger audio processing
+        SDL_SignalSemaphore(hidden->semaphore);
+        --completed_buffers;
+    }
+
+    return AUDIO_DATA_CALLBACK_RESULT_VALID;
+}]=]
+[=[static void ErrorCallbackRenderer(OH_AudioRenderer *renderer, void *userData, OH_AudioStream_Result error)
+{
+    (void) renderer;
+    ErrorCallback(userData, error);
+}
+
+static void HandleInterruptEvent(void *userData, OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint)
+{
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    if (!device || !device->hidden) {
+        return;
+    }
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (type == AUDIOSTREAM_INTERRUPT_FORCE &&
+        (hint == AUDIOSTREAM_INTERRUPT_HINT_PAUSE || hint == AUDIOSTREAM_INTERRUPT_HINT_STOP)) {
+        SDL_SetAtomicInt(&hidden->interrupted_by_system, 1);
+        SDL_SetAtomicInt(&hidden->interrupt_resume_pending, 0);
+    } else if (hint == AUDIOSTREAM_INTERRUPT_HINT_RESUME) {
+        SDL_SetAtomicInt(&hidden->interrupted_by_system, 0);
+        SDL_SetAtomicInt(&hidden->interrupt_resume_pending, 1);
+        if (hidden->semaphore) {
+            SDL_SignalSemaphore(hidden->semaphore);
+        }
+    }
+}
+
+static void InterruptCallbackRenderer(OH_AudioRenderer *renderer, void *userData,
+                                      OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint)
+{
+    (void) renderer;
+    HandleInterruptEvent(userData, type, hint);
+}
+
+static void InterruptCallbackCapturer(OH_AudioCapturer *capturer, void *userData,
+                                      OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint)
+{
+    (void) capturer;
+    HandleInterruptEvent(userData, type, hint);
+}
+
+static void OutputDeviceChangeCallbackRenderer(OH_AudioRenderer *renderer, void *userData,
+                                               OH_AudioStream_DeviceChangeReason reason)
+{
+    (void) renderer;
+    (void) reason;
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    if (!device || !device->hidden) {
+        return;
+    }
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    SDL_SetAtomicInt(&hidden->output_device_changed, 1);
+    if (hidden->semaphore) {
+        SDL_SignalSemaphore(hidden->semaphore);
+    }
+}
+
+static void ReadDataCallback(OH_AudioCapturer *capturer, void *userData, void *audioData, int32_t numBytes)
+{
+    (void) capturer;
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
+    const size_t callback_bytes = (numBytes > 0) ? (size_t) numBytes : 0;
+    const Uint8 *input = (const Uint8 *)audioData;
+    const size_t proc_bytes = __atomic_load_n(&hidden->processed_bytes, __ATOMIC_ACQUIRE);
+    const size_t cur_cb_bytes = hidden->callback_bytes;
+    const size_t used_bytes = cur_cb_bytes - proc_bytes;
+    const size_t available_bytes = (used_bytes < hidden->mixbuf_bytes) ? (hidden->mixbuf_bytes - used_bytes) : 0;
+    const size_t size = SDL_min(available_bytes, callback_bytes);
+    const size_t offset = hidden->callback_offset;
+    const size_t end = (offset + size) % hidden->mixbuf_bytes;
+    const size_t old_buffer_offset = (offset % device->buffer_size);
+
+    SDL_assert(size <= hidden->mixbuf_bytes);
+    (void) framesize;  // only used in macros that bubble out of release code, etc.
+
+    SDL_AddAtomicInt(&hidden->callback_seq, 1);
+
+    if (offset <= end) {
+        SDL_memcpy(&hidden->mixbuf[offset], input, size);
+    } else {
+        size_t partial = (hidden->mixbuf_bytes - offset);
+        SDL_memcpy(&hidden->mixbuf[offset], &input[0], partial);
+        SDL_memcpy(&hidden->mixbuf[0], &input[partial], end);
+    }
+
+    hidden->callback_offset = end;
+    __atomic_store_n(&hidden->callback_bytes, cur_cb_bytes + size, __ATOMIC_RELEASE);
+
+    if (size < callback_bytes) {
+        LOGI("Audio recording overflow, dropped %zu frames", (callback_bytes - size) / framesize);
+    }
+
+    // tell the audio thread to pull this data in.
+    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    while (completed_buffers > 0) {
+        // Trigger audio processing
+        SDL_SignalSemaphore(hidden->semaphore);
+        --completed_buffers;
+    }
+}
+
+static OH_AudioData_Callback_Result WriteDataCallback(OH_AudioRenderer *renderer, void *userData, void *audioData, int32_t numBytes)
+{
+    (void) renderer;
+    SDL_AudioDevice *device = (SDL_AudioDevice *) userData;
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    const size_t framesize = SDL_AUDIO_FRAMESIZE(device->spec);
+    const size_t callback_bytes = (numBytes > 0) ? (size_t) numBytes : 0;
+    Uint8 *output = (Uint8 *)audioData;
+    const size_t proc_bytes = __atomic_load_n(&hidden->processed_bytes, __ATOMIC_ACQUIRE);
+    const size_t cur_cb_bytes = hidden->callback_bytes;
+    const size_t available_bytes = (proc_bytes >= cur_cb_bytes) ? (proc_bytes - cur_cb_bytes) : 0;
+    const size_t size = SDL_min(SDL_min(available_bytes, callback_bytes), hidden->mixbuf_bytes);
+    const size_t offset = hidden->callback_offset;
+    const size_t end = (offset + size) % hidden->mixbuf_bytes;
+    const size_t old_buffer_offset = (offset % device->buffer_size);
+
+    SDL_assert(size <= hidden->mixbuf_bytes);
+    (void) framesize;  // only used in macros that bubble out of release code, etc.
+
+    SDL_AddAtomicInt(&hidden->callback_seq, 1);
+
+    if (offset <= end) {
+        SDL_memcpy(output, &hidden->mixbuf[offset], size);
+    } else {
+        size_t partial = (hidden->mixbuf_bytes - offset);
+        SDL_memcpy(&output[0], &hidden->mixbuf[offset], partial);
+        SDL_memcpy(&output[partial], &hidden->mixbuf[0], end);
+    }
+    hidden->callback_offset = end;
+    __atomic_store_n(&hidden->callback_bytes, cur_cb_bytes + size, __ATOMIC_RELEASE);
+
+    if (size < callback_bytes) {
+        LOGI("Audio playback underflow, missed %zu frames", (callback_bytes - size) / framesize);
+        SDL_memset(&output[size], device->silence_value, (callback_bytes - size));
+    }
+
+    // tell the audio thread to generate more data, so we're ready to memcpy it when this callback runs again.
+    size_t completed_buffers = (old_buffer_offset + size) / device->buffer_size;
+    while (completed_buffers > 0) {
+        // Trigger audio processing
+        SDL_SignalSemaphore(hidden->semaphore);
+        --completed_buffers;
+    }
+
+    return AUDIO_DATA_CALLBACK_RESULT_VALID;
+}]=])
+
+sdl3_patch_exact_or_upgrade("${ohos_audio_c}" "Fix 8+9: Audio-thread pause/resume, interrupt/stall watchdog & OHAUDIO_UnblockWaitDevice"
+[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
+{
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
+        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
+            return true;  // semaphore was signaled, let's go!
+        }
+        // Still waiting on the semaphore (or the system), check other things then wait again.
+    }
+    return true;
+}]=]
+[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
+{
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
+        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
+            return true;  // semaphore was signaled, let's go!
+        }
+        // Still waiting on the semaphore (or the system), check other things then wait again.
+    }
+    return true;
+}
+
+static void OHAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    if (device && device->hidden && device->hidden->semaphore) {
+        SDL_SignalSemaphore(device->hidden->semaphore);
+    }
+}]=]
+[=[static void OHAUDIO_EnsureStreamPaused(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (hidden->stream_paused_for_bg) {
+        return;
+    }
+    hidden->stream_paused_for_bg = true;
+    hidden->awaiting_callback_after_resume = false;
+    hidden->stall_start_ticks = 0;
+
+    if (device->recording) {
+        if (hidden->stream.capturer) {
+            OH_AudioStream_State st = AUDIOSTREAM_STATE_RUNNING;
+            bool should_pause = true;
+            if (ctx.OH_AudioCapturer_GetCurrentState &&
+                ctx.OH_AudioCapturer_GetCurrentState(hidden->stream.capturer, &st) == AUDIOSTREAM_SUCCESS) {
+                should_pause = (st == AUDIOSTREAM_STATE_RUNNING);
+            }
+            if (should_pause) {
+                OH_AudioStream_Result res = ctx.OH_AudioCapturer_Pause(hidden->stream.capturer);
+                if (res != AUDIOSTREAM_SUCCESS) {
+                    LOGI("SDL Failed OH_AudioCapturer_Pause %d %s", (int) res, AudioStreamResultToString(res));
+                }
+            }
+        }
+    } else {
+        if (hidden->stream.renderer) {
+            OH_AudioStream_State st = AUDIOSTREAM_STATE_RUNNING;
+            bool has_state = false;
+            if (ctx.OH_AudioRenderer_GetCurrentState &&
+                ctx.OH_AudioRenderer_GetCurrentState(hidden->stream.renderer, &st) == AUDIOSTREAM_SUCCESS) {
+                has_state = true;
+            }
+            if (!has_state || st == AUDIOSTREAM_STATE_RUNNING) {
+                OH_AudioStream_Result res = ctx.OH_AudioRenderer_Pause(hidden->stream.renderer);
+                if (res != AUDIOSTREAM_SUCCESS) {
+                    LOGI("SDL Failed OH_AudioRenderer_Pause %d %s", (int) res, AudioStreamResultToString(res));
+                }
+            }
+            if (ctx.OH_AudioRenderer_Flush &&
+                (!has_state || st == AUDIOSTREAM_STATE_RUNNING || st == AUDIOSTREAM_STATE_PAUSED || st == AUDIOSTREAM_STATE_STOPPED)) {
+                (void) ctx.OH_AudioRenderer_Flush(hidden->stream.renderer);
+            }
+        }
+    }
+}
+
+static void OHAUDIO_TryResumeStream(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    hidden->stream_paused_for_bg = false;
+    SDL_SetAtomicInt(&hidden->interrupted_by_system, 0);
+    SDL_SetAtomicInt(&hidden->interrupt_resume_pending, 0);
+    SDL_SetAtomicInt(&hidden->output_device_changed, 0);
+
+    if (SDL_GetAtomicInt(&hidden->error_callback_triggered) != 0) {
+        hidden->next_recovery_ticks = 0;
+        return;
+    }
+
+    if (device->recording) {
+        if (!hidden->stream.capturer) {
+            SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+            hidden->next_recovery_ticks = 0;
+            return;
+        }
+        OH_AudioStream_State st = AUDIOSTREAM_STATE_PAUSED;
+        if (ctx.OH_AudioCapturer_GetCurrentState) {
+            if (ctx.OH_AudioCapturer_GetCurrentState(hidden->stream.capturer, &st) != AUDIOSTREAM_SUCCESS ||
+                st == AUDIOSTREAM_STATE_RELEASED || st == AUDIOSTREAM_STATE_INVALID || st == AUDIOSTREAM_STATE_NEW) {
+                SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+                hidden->next_recovery_ticks = 0;
+                return;
+            }
+        }
+        if (st != AUDIOSTREAM_STATE_RUNNING) {
+            OH_AudioStream_Result res = ctx.OH_AudioCapturer_Start(hidden->stream.capturer);
+            if (res != AUDIOSTREAM_SUCCESS) {
+                LOGI("SDL Failed OH_AudioCapturer_Start on resume %d %s", (int) res, AudioStreamResultToString(res));
+                SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) res);
+                hidden->next_recovery_ticks = 0;
+                return;
+            }
+        }
+        return;
+    }
+
+    if (!hidden->stream.renderer) {
+        SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+        hidden->next_recovery_ticks = 0;
+        return;
+    }
+
+    OH_AudioStream_State st = AUDIOSTREAM_STATE_PAUSED;
+    if (ctx.OH_AudioRenderer_GetCurrentState) {
+        if (ctx.OH_AudioRenderer_GetCurrentState(hidden->stream.renderer, &st) != AUDIOSTREAM_SUCCESS ||
+            st == AUDIOSTREAM_STATE_RELEASED || st == AUDIOSTREAM_STATE_INVALID || st == AUDIOSTREAM_STATE_NEW) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: renderer state %d on resume, scheduling rebuild", (int) st);
+            SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+            hidden->next_recovery_ticks = 0;
+            return;
+        }
+    }
+
+    if (st != AUDIOSTREAM_STATE_RUNNING) {
+        OH_AudioStream_Result res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);
+        if (res != AUDIOSTREAM_SUCCESS) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: OH_AudioRenderer_Start failed on resume (%d: %s), scheduling rebuild",
+                        (int) res, AudioStreamResultToString(res));
+            SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) res);
+            hidden->next_recovery_ticks = 0;
+            return;
+        }
+        if (ctx.OH_AudioRenderer_GetCurrentState &&
+            ctx.OH_AudioRenderer_GetCurrentState(hidden->stream.renderer, &st) == AUDIOSTREAM_SUCCESS &&
+            st != AUDIOSTREAM_STATE_RUNNING) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: renderer stayed in state %d after Start, scheduling rebuild", (int) st);
+            SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+            hidden->next_recovery_ticks = 0;
+            return;
+        }
+    }
+    OHAUDIO_ArmResumeWatchdog(hidden);
+}
+
+static bool OHAUDIO_HasBufferRoom(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    const size_t cb_bytes = __atomic_load_n(&hidden->callback_bytes, __ATOMIC_ACQUIRE);
+    if (device->recording) {
+        return (cb_bytes - hidden->processed_bytes) >= (size_t) device->buffer_size;
+    }
+    if (hidden->mixbuf_bytes < (size_t) device->buffer_size) {
+        return false;
+    }
+    const size_t queued = hidden->processed_bytes - cb_bytes;
+    return queued <= (hidden->mixbuf_bytes - (size_t) device->buffer_size);
+}
+
+static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    while (!SDL_GetAtomicInt(&device->shutdown)) {
+        if (OHAUDIO_WantPaused()) {
+            OHAUDIO_EnsureStreamPaused(device);
+            (void) SDL_WaitSemaphoreTimeout(hidden->semaphore, 100);
+            continue;
+        }
+
+        const int cur_fg_epoch = SDL_GetAtomicInt(&ohaudio_foreground_epoch);
+        if (hidden->stream_paused_for_bg || cur_fg_epoch != hidden->seen_fg_epoch) {
+            hidden->seen_fg_epoch = cur_fg_epoch;
+            hidden->recovery_attempts = 0;
+            OHAUDIO_TryResumeStream(device);
+        } else if (SDL_CompareAndSwapAtomicInt(&hidden->interrupt_resume_pending, 1, 0)) {
+            hidden->recovery_attempts = 0;
+            OHAUDIO_TryResumeStream(device);
+        } else if (!device->recording && SDL_CompareAndSwapAtomicInt(&hidden->output_device_changed, 1, 0)) {
+            if (!SDL_GetAtomicInt(&hidden->interrupted_by_system)) {
+                OHAUDIO_TryResumeStream(device);
+            }
+        }
+
+        if (!device->recording) {
+            const int cur_seq = SDL_GetAtomicInt(&hidden->callback_seq);
+            const Uint64 now = SDL_GetTicks();
+
+            if (hidden->awaiting_callback_after_resume) {
+                if (cur_seq != hidden->resume_callback_seq) {
+                    hidden->awaiting_callback_after_resume = false;
+                    hidden->recovery_attempts = 0;
+                    hidden->stall_callback_seq = cur_seq;
+                    hidden->stall_start_ticks = 0;
+                } else if (SDL_GetAtomicInt(&hidden->interrupted_by_system)) {
+                    hidden->awaiting_callback_after_resume = false;
+                } else if (SDL_GetAtomicInt(&hidden->error_callback_triggered) == 0 &&
+                           now >= hidden->resume_ticks && (now - hidden->resume_ticks) >= 600) {
+                    hidden->awaiting_callback_after_resume = false;
+                    hidden->force_normal_latency = true;
+                    SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: no WriteDataCallback 600ms after resume, rebuilding stream");
+                    SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_SYSTEM);
+                    hidden->next_recovery_ticks = 0;
+                }
+            } else if (SDL_GetAtomicInt(&hidden->error_callback_triggered) == 0) {
+                if (cur_seq != hidden->stall_callback_seq) {
+                    hidden->stall_callback_seq = cur_seq;
+                    hidden->stall_start_ticks = 0;
+                    hidden->recovery_attempts = 0;
+                } else if (SDL_GetAtomicInt(&hidden->interrupted_by_system)) {
+                    hidden->stall_start_ticks = 0;
+                } else if (hidden->stall_start_ticks == 0) {
+                    hidden->stall_start_ticks = now;
+                } else if (now >= hidden->stall_start_ticks && (now - hidden->stall_start_ticks) >= 1500) {
+                    hidden->stall_start_ticks = 0;
+                    OH_AudioStream_State st = AUDIOSTREAM_STATE_RUNNING;
+                    const bool state_ok = (hidden->stream.renderer != NULL) &&
+                        (!ctx.OH_AudioRenderer_GetCurrentState ||
+                         ctx.OH_AudioRenderer_GetCurrentState(hidden->stream.renderer, &st) == AUDIOSTREAM_SUCCESS);
+                    if (!state_ok || st == AUDIOSTREAM_STATE_RELEASED || st == AUDIOSTREAM_STATE_INVALID ||
+                        st == AUDIOSTREAM_STATE_NEW || st == AUDIOSTREAM_STATE_RUNNING) {
+                        hidden->force_normal_latency = true;
+                        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: foreground stream stalled (state=%d), rebuilding stream", (int) st);
+                        SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_SYSTEM);
+                        hidden->next_recovery_ticks = 0;
+                    } else if (hidden->recovery_attempts < 5) {
+                        OH_AudioStream_Result res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);
+                        if (res == AUDIOSTREAM_SUCCESS) {
+                            hidden->recovery_attempts++;
+                            OHAUDIO_ArmResumeWatchdog(hidden);
+                        } else {
+                            hidden->force_normal_latency = true;
+                            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: stalled renderer Start failed (%d: %s), rebuilding stream",
+                                        (int) res, AudioStreamResultToString(res));
+                            SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) res);
+                            hidden->next_recovery_ticks = 0;
+                        }
+                    } else {
+                        SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) AUDIOSTREAM_ERROR_ILLEGAL_STATE);
+                        hidden->next_recovery_ticks = 0;
+                    }
+                }
+            }
+        }
+
+        if (SDL_GetAtomicInt(&hidden->error_callback_triggered) != 0) {
+            if (device->recording) {
+                return true;
+            }
+            const Uint64 now = SDL_GetTicks();
+            if (hidden->next_recovery_ticks == 0 || now >= hidden->next_recovery_ticks) {
+                return true;
+            }
+            (void) SDL_WaitSemaphoreTimeout(hidden->semaphore, 100);
+            continue;
+        }
+
+        if (OHAUDIO_HasBufferRoom(device)) {
+            (void) SDL_TryWaitSemaphore(hidden->semaphore);
+            return true;
+        }
+
+        (void) SDL_WaitSemaphoreTimeout(hidden->semaphore, 100);
+    }
+    return true;
+}
+
+static void OHAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
+{
+    if (device && device->hidden && device->hidden->semaphore) {
+        SDL_SignalSemaphore(device->hidden->semaphore);
+    }
+}]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Start recreated renderer in RecoverOHAudioDevice, preserve mixbuf/semaphore & add retry backoff"
+[=[static bool RecoverOHAudioDevice(SDL_AudioDevice *device)
+{
+    SDL_assert(!device->recording);  // !!! FIXME: we (currently) only do this for playback devices. This is true in AAudio, too.
+
+    // attempt to build a new stream, in case there's a new default device.
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+    ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+    hidden->stream.renderer = NULL;
+
+    SDL_aligned_free(hidden->mixbuf);
+    hidden->mixbuf = NULL;
+
+    SDL_DestroySemaphore(hidden->semaphore);
+    hidden->semaphore = NULL;
+
+    const int prev_sample_frames = device->sample_frames;
+    SDL_AudioSpec prevspec;
+    SDL_copyp(&prevspec, &device->spec);
+
+    if (!BuildOHAudioStream(device)) {
+        // Restore the buffer sizes that match the allocated buffers, so we don't crash
+        device->sample_frames = prev_sample_frames;
+        SDL_copyp(&device->spec, &prevspec);
+        SDL_UpdatedAudioDeviceFormat(device);
+        return false;  // oh well, we tried.
+    }
+
+    // we don't know the new device spec until we open the new device, so we saved off the old one and force it back
+    // so SDL_AudioDeviceFormatChanged can set up all the important state if necessary and then set it back to the new spec.
+    const int new_sample_frames = device->sample_frames;
+    SDL_AudioSpec newspec;
+    SDL_copyp(&newspec, &device->spec);
+
+    device->sample_frames = prev_sample_frames;
+    SDL_copyp(&device->spec, &prevspec);
+    if (!SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, new_sample_frames)) {
+        return false;  // ugh
+    }
+    return true;
+}
+
+static bool OHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    // WriteDataCallback picks up our work and unblocks OHAUDIO_WaitDevice. But make sure we didn't fail here.
+    const OH_AudioStream_Result err = (OH_AudioStream_Result) SDL_GetAtomicInt(&hidden->error_callback_triggered);
+    if (err) {
+        SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "ohaudio: Audio device triggered error %d (%s)", (int) err, AudioStreamResultToString(err));
+        if (!RecoverOHAudioDevice(device)) {
+            return false;  // oh well, we went down hard.
+        }
+    } else {
+        SDL_MemoryBarrierRelease();
+        hidden->processed_offset = (hidden->processed_offset + buflen) % hidden->mixbuf_bytes;
+        hidden->processed_bytes += buflen;
+    }
+    return true;
+}
+
+static int OHAUDIO_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    // ReadDataCallback picks up our work and unblocks OHAUDIO_WaitDevice. But make sure we didn't fail here.
+    if (SDL_GetAtomicInt(&hidden->error_callback_triggered)) {
+        SDL_SetAtomicInt(&hidden->error_callback_triggered, 0);
+        return -1;
+    }
+
+    SDL_assert(buflen == device->buffer_size);  // If this isn't true, we need to change semaphore trigger logic and account for wrapping copies here
+    SDL_MemoryBarrierAcquire();
+    SDL_memcpy(buffer, &hidden->mixbuf[hidden->processed_offset], buflen);
+    hidden->processed_offset = (hidden->processed_offset + buflen) % hidden->mixbuf_bytes;
+    hidden->processed_bytes += buflen;
+    return buflen;
+}
+
+static void OHAUDIO_CloseDevice(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    if (hidden) {
+        if ((device->recording) && (hidden->stream.capturer)) {
+            ctx.OH_AudioCapturer_Stop(hidden->stream.capturer);
+            ctx.OH_AudioCapturer_Release(hidden->stream.capturer);
+        } else if ((!device->recording) && (hidden->stream.renderer)) {
+            ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+            // !!! FIXME: do we have to wait for the state to change to make sure all buffered audio has played, or will close do this (or will the system do this after the close)?
+            // !!! FIXME: also, will this definitely wait for a running data callback to finish, and then stop the callback from firing again?
+            ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+        }
+
+        if (hidden->semaphore) {
+            SDL_DestroySemaphore(hidden->semaphore);
+        }
+
+        SDL_aligned_free(hidden->mixbuf);
+        SDL_free(hidden);
+        device->hidden = NULL;
+    }
+}]=]
+[=[static bool RecoverOHAudioDevice(SDL_AudioDevice *device)
+{
+    SDL_assert(!device->recording);  // !!! FIXME: we (currently) only do this for playback devices. This is true in AAudio, too.
+
+    // attempt to build a new stream, in case there's a new default device or the OS reclaimed our stream.
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (hidden->stream.renderer) {
+        ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+        ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+        hidden->stream.renderer = NULL;
+    }
+
+    // Keep old_mixbuf alive until BuildOHAudioStream succeeds so GetDeviceBuf never dereferences NULL on retry.
+    Uint8 *old_mixbuf = hidden->mixbuf;
+    const size_t old_mixbuf_bytes = hidden->mixbuf_bytes;
+    hidden->mixbuf = NULL;
+    hidden->mixbuf_bytes = 0;
+
+    // Keep hidden->semaphore alive (drained/reset in BuildOHAudioStream) so concurrent wakeups never UAF it.
+    const int prev_sample_frames = device->sample_frames;
+    SDL_AudioSpec prevspec;
+    SDL_copyp(&prevspec, &device->spec);
+
+    if (!BuildOHAudioStream(device)) {
+        // Restore the buffer sizes and previous mixbuf so we don't crash while retrying or tearing down.
+        device->sample_frames = prev_sample_frames;
+        SDL_copyp(&device->spec, &prevspec);
+        SDL_UpdatedAudioDeviceFormat(device);
+        hidden->mixbuf = old_mixbuf;
+        hidden->mixbuf_bytes = old_mixbuf_bytes;
+        hidden->callback_offset = 0;
+        __atomic_store_n(&hidden->callback_bytes, 0, __ATOMIC_RELEASE);
+        hidden->processed_offset = 0;
+        __atomic_store_n(&hidden->processed_bytes, 0, __ATOMIC_RELEASE);
+        return false;  // oh well, we tried.
+    }
+
+    SDL_aligned_free(old_mixbuf);
+
+    // we don't know the new device spec until we open the new device, so we saved off the old one and force it back
+    // so SDL_AudioDeviceFormatChanged can set up all the important state if necessary and then set it back to the new spec.
+    const int new_sample_frames = device->sample_frames;
+    SDL_AudioSpec newspec;
+    SDL_copyp(&newspec, &device->spec);
+
+    device->sample_frames = prev_sample_frames;
+    SDL_copyp(&device->spec, &prevspec);
+    if (!SDL_AudioDeviceFormatChangedAlreadyLocked(device, &newspec, new_sample_frames)) {
+        if (hidden->stream.renderer) {
+            ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+            ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+            hidden->stream.renderer = NULL;
+        }
+        hidden->recovery_attempts = 5;  // fatal format/allocation error
+        return false;  // ugh
+    }
+
+    // Upstream SDL_ohaudio.c forgot to start the newly rebuilt renderer (Start was only in OHAUDIO_ThreadInit)!
+    OH_AudioStream_Result start_res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);
+    if (start_res != AUDIOSTREAM_SUCCESS) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: OH_AudioRenderer_Start failed in RecoverOHAudioDevice (%d: %s)",
+                    (int) start_res, AudioStreamResultToString(start_res));
+        ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+        ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+        hidden->stream.renderer = NULL;
+        return false;
+    }
+
+    SDL_SetAtomicInt(&hidden->interrupted_by_system, 0);
+    SDL_SetAtomicInt(&hidden->interrupt_resume_pending, 0);
+    SDL_SetAtomicInt(&hidden->output_device_changed, 0);
+    return true;
+}
+
+static bool OHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
+{
+    (void) buffer;
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    // Defer recovery and audio commits while backgrounded; WaitDevice parks until foreground.
+    if (OHAUDIO_WantPaused()) {
+        return true;
+    }
+
+    // WriteDataCallback picks up our work and unblocks OHAUDIO_WaitDevice. But make sure we didn't fail here.
+    const OH_AudioStream_Result err = (OH_AudioStream_Result) SDL_GetAtomicInt(&hidden->error_callback_triggered);
+    if (err) {
+        if (hidden->recovery_attempts >= 5) {
+            SDL_LogError(SDL_LOG_CATEGORY_AUDIO, "ohaudio: Audio device failed after %d recovery attempts (last error %d: %s)",
+                         hidden->recovery_attempts, (int) err, AudioStreamResultToString(err));
+            if (hidden->stream.renderer) {
+                ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+                ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+                hidden->stream.renderer = NULL;
+            }
+            return false;  // oh well, we went down hard.
+        }
+        hidden->recovery_attempts++;
+        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "ohaudio: Audio device triggered error %d (%s), recovery attempt %d/5",
+                    (int) err, AudioStreamResultToString(err), hidden->recovery_attempts);
+        if (!RecoverOHAudioDevice(device)) {
+            if (hidden->recovery_attempts < 5 && !SDL_GetAtomicInt(&device->shutdown)) {
+                hidden->force_normal_latency = true;
+                SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) err);
+                hidden->next_recovery_ticks = SDL_GetTicks() + 300;
+                return true;
+            }
+            return false;  // oh well, we went down hard.
+        }
+        hidden->next_recovery_ticks = 0;
+        OHAUDIO_ArmResumeWatchdog(hidden);
+    } else if (hidden->mixbuf_bytes > 0) {
+        hidden->processed_offset = (hidden->processed_offset + (size_t) buflen) % hidden->mixbuf_bytes;
+        __atomic_store_n(&hidden->processed_bytes, hidden->processed_bytes + (size_t) buflen, __ATOMIC_RELEASE);
+    }
+    return true;
+}
+
+static int OHAUDIO_RecordDevice(SDL_AudioDevice *device, void *buffer, int buflen)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    // ReadDataCallback picks up our work and unblocks OHAUDIO_WaitDevice. But make sure we didn't fail here.
+    if (SDL_GetAtomicInt(&hidden->error_callback_triggered)) {
+        SDL_SetAtomicInt(&hidden->error_callback_triggered, 0);
+        return -1;
+    }
+
+    SDL_assert(buflen == device->buffer_size);  // If this isn't true, we need to change semaphore trigger logic and account for wrapping copies here
+    SDL_MemoryBarrierAcquire();
+    SDL_memcpy(buffer, &hidden->mixbuf[hidden->processed_offset], buflen);
+    hidden->processed_offset = (hidden->processed_offset + (size_t) buflen) % hidden->mixbuf_bytes;
+    __atomic_store_n(&hidden->processed_bytes, hidden->processed_bytes + (size_t) buflen, __ATOMIC_RELEASE);
+    return buflen;
+}
+
+static void OHAUDIO_CloseDevice(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+
+    if (hidden) {
+        OHAUDIO_UnregisterWakeDevice(hidden);
+
+        if ((device->recording) && (hidden->stream.capturer)) {
+            ctx.OH_AudioCapturer_Stop(hidden->stream.capturer);
+            ctx.OH_AudioCapturer_Release(hidden->stream.capturer);
+            hidden->stream.capturer = NULL;
+        } else if ((!device->recording) && (hidden->stream.renderer)) {
+            ctx.OH_AudioRenderer_Stop(hidden->stream.renderer);
+            // !!! FIXME: do we have to wait for the state to change to make sure all buffered audio has played, or will close do this (or will the system do this after the close)?
+            // !!! FIXME: also, will this definitely wait for a running data callback to finish, and then stop the callback from firing again?
+            ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+            hidden->stream.renderer = NULL;
+        }
+
+        if (hidden->semaphore) {
+            SDL_DestroySemaphore(hidden->semaphore);
+            hidden->semaphore = NULL;
+        }
+
+        SDL_aligned_free(hidden->mixbuf);
+        hidden->mixbuf = NULL;
+        SDL_free(hidden);
+        device->hidden = NULL;
+    }
+}]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Honor force_normal_latency in BuildOHAudioStream"
+[=[    ctx.OH_AudioStreamBuilder_SetFrameSizeInCallback(builder, device->sample_frames);
+    ctx.OH_AudioStreamBuilder_SetLatencyMode(builder, AUDIOSTREAM_LATENCY_MODE_FAST);]=]
+[=[    ctx.OH_AudioStreamBuilder_SetFrameSizeInCallback(builder, device->sample_frames);
+    ctx.OH_AudioStreamBuilder_SetLatencyMode(builder, hidden->force_normal_latency ? AUDIOSTREAM_LATENCY_MODE_NORMAL : AUDIOSTREAM_LATENCY_MODE_FAST);]=])
+
+sdl3_patch_exact_or_upgrade2("${ohos_audio_c}" "Fix 5+6+9: OHAudio fresh NORMAL-latency builder fallback, interrupt/device-change callbacks & zero-frame guard"
 [=[    if (device->recording) {
         // try to use a microphone that is for recording external audio, otherwise you might end up with one used for telephone calls right when holding the device near your face.
         ctx.OH_AudioStreamBuilder_SetCapturerInfo(builder, AUDIOSTREAM_SOURCE_TYPE_CAMCORDER);
@@ -5816,9 +6866,289 @@ sdl3_patch_exact_or_upgrade("${ohos_audio_c}" "Fix 5+6: OHAudio fresh NORMAL-lat
 
     device->sample_frames = (int) sample_frames;
     device->spec.freq = (int) freq;
+    device->spec.channels = (int) channels;]=]
+[=[    if (device->recording) {
+        // try to use a microphone that is for recording external audio, otherwise you might end up with one used for telephone calls right when holding the device near your face.
+        ctx.OH_AudioStreamBuilder_SetCapturerInfo(builder, AUDIOSTREAM_SOURCE_TYPE_CAMCORDER);
+        ctx.OH_AudioStreamBuilder_SetCapturerReadDataCallback(builder, ReadDataCallback, device);
+        if (ctx.OH_AudioStreamBuilder_SetCapturerInterruptCallback) {
+            ctx.OH_AudioStreamBuilder_SetCapturerInterruptCallback(builder, InterruptCallbackCapturer, device);
+        }
+        ctx.OH_AudioStreamBuilder_SetCapturerErrorCallback(builder, ErrorCallbackCapturer, device);
+        res = ctx.OH_AudioStreamBuilder_GenerateCapturer(builder, &hidden->stream.capturer);
+    } else {
+        SetOptionalStreamUsage(builder);
+        ctx.OH_AudioStreamBuilder_SetRendererErrorCallback(builder, ErrorCallbackRenderer, device);
+        ctx.OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, WriteDataCallback, device);
+        if (ctx.OH_AudioStreamBuilder_SetRendererInterruptCallback) {
+            ctx.OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, InterruptCallbackRenderer, device);
+        }
+        if (ctx.OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback) {
+            ctx.OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(builder, OutputDeviceChangeCallbackRenderer, device);
+        }
+        res = ctx.OH_AudioStreamBuilder_GenerateRenderer(builder, &hidden->stream.renderer);
+    }
+
+    ctx.OH_AudioStreamBuilder_Destroy(builder);
+    builder = NULL;
+
+    if (res != AUDIOSTREAM_SUCCESS) {
+        // Recreate a fresh builder with NORMAL latency and let OHAudio choose its native
+        // callback frame size (some HarmonyOS devices reject FAST mode or custom frame sizes).
+        OH_AudioStreamBuilder *fallback_builder = NULL;
+        OH_AudioStream_Result create_res = ctx.OH_AudioStreamBuilder_Create(&fallback_builder, recording ? AUDIOSTREAM_TYPE_CAPTURER : AUDIOSTREAM_TYPE_RENDERER);
+        if (create_res == AUDIOSTREAM_SUCCESS && fallback_builder) {
+            ctx.OH_AudioStreamBuilder_SetSampleFormat(fallback_builder, format);
+            ctx.OH_AudioStreamBuilder_SetSamplingRate(fallback_builder, device->spec.freq);
+            ctx.OH_AudioStreamBuilder_SetChannelCount(fallback_builder, device->spec.channels);
+            ctx.OH_AudioStreamBuilder_SetLatencyMode(fallback_builder, AUDIOSTREAM_LATENCY_MODE_NORMAL);
+            ctx.OH_AudioStreamBuilder_SetChannelLayout(fallback_builder, sdl_layout_map[device->spec.channels-1]);
+            if (device->recording) {
+                ctx.OH_AudioStreamBuilder_SetCapturerInfo(fallback_builder, AUDIOSTREAM_SOURCE_TYPE_CAMCORDER);
+                ctx.OH_AudioStreamBuilder_SetCapturerReadDataCallback(fallback_builder, ReadDataCallback, device);
+                if (ctx.OH_AudioStreamBuilder_SetCapturerInterruptCallback) {
+                    ctx.OH_AudioStreamBuilder_SetCapturerInterruptCallback(fallback_builder, InterruptCallbackCapturer, device);
+                }
+                ctx.OH_AudioStreamBuilder_SetCapturerErrorCallback(fallback_builder, ErrorCallbackCapturer, device);
+                res = ctx.OH_AudioStreamBuilder_GenerateCapturer(fallback_builder, &hidden->stream.capturer);
+            } else {
+                SetOptionalStreamUsage(fallback_builder);
+                ctx.OH_AudioStreamBuilder_SetRendererErrorCallback(fallback_builder, ErrorCallbackRenderer, device);
+                ctx.OH_AudioStreamBuilder_SetRendererWriteDataCallback(fallback_builder, WriteDataCallback, device);
+                if (ctx.OH_AudioStreamBuilder_SetRendererInterruptCallback) {
+                    ctx.OH_AudioStreamBuilder_SetRendererInterruptCallback(fallback_builder, InterruptCallbackRenderer, device);
+                }
+                if (ctx.OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback) {
+                    ctx.OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(fallback_builder, OutputDeviceChangeCallbackRenderer, device);
+                }
+                res = ctx.OH_AudioStreamBuilder_GenerateRenderer(fallback_builder, &hidden->stream.renderer);
+            }
+            ctx.OH_AudioStreamBuilder_Destroy(fallback_builder);
+        }
+    }
+
+    if (res != AUDIOSTREAM_SUCCESS) {
+        LOGI("SDL Failed OH_AudioStreamBuilder_Generate%s %d %s", streamtypestr, res, AudioStreamResultToString(res));
+        return SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+    }
+
+    // !!! FIXME: it's not clear to me if OHAudio streams will promise you the format you requested, converting if necessary, if Generate(Renderer|Capturer) succeeded.
+    // !!! FIXME:  AAudio goes and queries to see what it _actually_ got from the stream, so we'll do that too.
+
+    // I assume all of these succeed...why would it fail to tell you the sampling rate of the stream, etc?
+    int32_t sample_frames = 0, freq = 0, channels = 0;
+    if (device->recording) {
+        ctx.OH_AudioCapturer_GetFrameSizeInCallback(hidden->stream.capturer, &sample_frames);
+        ctx.OH_AudioCapturer_GetSamplingRate(hidden->stream.capturer, &freq);
+        ctx.OH_AudioCapturer_GetChannelCount(hidden->stream.capturer, &channels);
+        ctx.OH_AudioCapturer_GetSampleFormat(hidden->stream.capturer, &format);
+    } else {
+        ctx.OH_AudioRenderer_GetFrameSizeInCallback(hidden->stream.renderer, &sample_frames);
+        ctx.OH_AudioRenderer_GetSamplingRate(hidden->stream.renderer, &freq);
+        ctx.OH_AudioRenderer_GetChannelCount(hidden->stream.renderer, &channels);
+        ctx.OH_AudioRenderer_GetSampleFormat(hidden->stream.renderer, &format);
+    }
+
+    if (sample_frames <= 0) {
+        sample_frames = (device->sample_frames > 0) ? device->sample_frames : 1024;
+    }
+    if (freq <= 0) {
+        freq = (device->spec.freq > 0) ? device->spec.freq : 48000;
+    }
+    if (channels <= 0) {
+        channels = (device->spec.channels > 0) ? device->spec.channels : 2;
+    }
+
+    device->sample_frames = (int) sample_frames;
+    device->spec.freq = (int) freq;
     device->spec.channels = (int) channels;]=])
 
-sdl3_patch_exact("${ohos_audio_c}" "Fix 6: Check OH_AudioRenderer/Capturer_Start return code in OHAUDIO_ThreadInit"
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Reuse semaphore safely in BuildOHAudioStream and release stream on alloc/format error"
+[=[    } else {
+        return SDL_SetError("Got unexpected audio format %d from OH_Audio%s_GetSampleFormat", (int) format, streamtypestr);
+    }
+
+    SDL_UpdatedAudioDeviceFormat(device);
+
+    // Allocate a triple buffered mixing buffer
+    // Two buffers can be in the process of being filled while the third is being read
+    hidden->num_buffers = 3;
+    hidden->mixbuf_bytes = (hidden->num_buffers * device->buffer_size);
+    hidden->mixbuf = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), hidden->mixbuf_bytes);
+    if (!hidden->mixbuf) {
+        return false;
+    }
+    hidden->callback_offset = 0;
+    hidden->callback_bytes = 0;
+    hidden->processed_offset = 0;
+    hidden->processed_bytes = 0;
+
+    hidden->semaphore = SDL_CreateSemaphore(recording ? 0 : hidden->num_buffers - 1);
+    if (!hidden->semaphore) {
+        LOGI("SDL Failed SDL_CreateSemaphore %s recording:%d", SDL_GetError(), recording);
+        return false;
+    }]=]
+[=[    } else {
+        if (device->recording && hidden->stream.capturer) {
+            ctx.OH_AudioCapturer_Release(hidden->stream.capturer);
+            hidden->stream.capturer = NULL;
+        } else if (!device->recording && hidden->stream.renderer) {
+            ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+            hidden->stream.renderer = NULL;
+        }
+        return SDL_SetError("Got unexpected audio format %d from OH_Audio%s_GetSampleFormat", (int) format, streamtypestr);
+    }
+
+    SDL_UpdatedAudioDeviceFormat(device);
+
+    // Allocate a triple buffered mixing buffer
+    // Two buffers can be in the process of being filled while the third is being read
+    hidden->num_buffers = 3;
+    hidden->mixbuf_bytes = (hidden->num_buffers * device->buffer_size);
+    hidden->mixbuf = (Uint8 *)SDL_aligned_alloc(SDL_GetSIMDAlignment(), hidden->mixbuf_bytes);
+    if (!hidden->mixbuf) {
+        if (device->recording && hidden->stream.capturer) {
+            ctx.OH_AudioCapturer_Release(hidden->stream.capturer);
+            hidden->stream.capturer = NULL;
+        } else if (!device->recording && hidden->stream.renderer) {
+            ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+            hidden->stream.renderer = NULL;
+        }
+        return false;
+    }
+    SDL_memset(hidden->mixbuf, device->silence_value, hidden->mixbuf_bytes);
+    hidden->callback_offset = 0;
+    __atomic_store_n(&hidden->callback_bytes, 0, __ATOMIC_RELEASE);
+    hidden->processed_offset = 0;
+    __atomic_store_n(&hidden->processed_bytes, 0, __ATOMIC_RELEASE);
+
+    const int initial_permits = recording ? 0 : (hidden->num_buffers - 1);
+    if (!hidden->semaphore) {
+        hidden->semaphore = SDL_CreateSemaphore(initial_permits);
+        if (!hidden->semaphore) {
+            LOGI("SDL Failed SDL_CreateSemaphore %s recording:%d", SDL_GetError(), recording);
+            if (device->recording && hidden->stream.capturer) {
+                ctx.OH_AudioCapturer_Release(hidden->stream.capturer);
+                hidden->stream.capturer = NULL;
+            } else if (!device->recording && hidden->stream.renderer) {
+                ctx.OH_AudioRenderer_Release(hidden->stream.renderer);
+                hidden->stream.renderer = NULL;
+            }
+            SDL_aligned_free(hidden->mixbuf);
+            hidden->mixbuf = NULL;
+            hidden->mixbuf_bytes = 0;
+            return false;
+        }
+    } else {
+        while (SDL_TryWaitSemaphore(hidden->semaphore)) {
+            // drain stale permits from previous stream
+        }
+        for (int i = 0; i < initial_permits; i++) {
+            SDL_SignalSemaphore(hidden->semaphore);
+        }
+    }]=])
+
+sdl3_patch_exact("${ohos_audio_c}" "Fix 9: Register wake device in OHAUDIO_OpenDevice and make Pause/Resume/Notify lock-free"
+[=[    return BuildOHAudioStream(device);
+}
+
+static bool PauseOneDevice(void *userdata, SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = (struct SDL_PrivateAudioData *)device->hidden;
+    if (hidden) {
+        if (hidden->stream.renderer) {  // this is a union, so a valid capture stream will still have a non-NULL `renderer`.
+            OH_AudioStream_Result res;
+            if (device->recording) {
+                res = ctx.OH_AudioCapturer_Pause(hidden->stream.capturer);
+            } else {
+                res = ctx.OH_AudioRenderer_Pause(hidden->stream.renderer);
+            }
+
+            if (res != AUDIOSTREAM_SUCCESS) {
+                LOGI("SDL Failed OH_Audio%s_Pause %d", device->recording ? "Capturer" : "Renderer", res);
+                SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+            }
+        }
+    }
+    return false;  // keep enumerating.
+}
+
+// Pause (block) all non already paused audio devices by taking their mixer lock
+void OHAUDIO_PauseDevices(void)
+{
+    if (ctx.handle) {  // OHAudio driver is used?
+        (void) SDL_FindPhysicalAudioDeviceByCallback(PauseOneDevice, NULL);
+    }
+}
+
+// Resume (unblock) all non already paused audio devices by releasing their mixer lock
+static bool ResumeOneDevice(void *userdata, SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *hidden = device->hidden;
+    if (hidden) {
+        OH_AudioStream_Result res = AUDIOSTREAM_SUCCESS;
+        if (device->recording && hidden->stream.capturer) {
+            res = ctx.OH_AudioCapturer_Start(hidden->stream.capturer);
+        } else if (!device->recording && hidden->stream.renderer) {
+            res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);
+        }
+
+        if (res != AUDIOSTREAM_SUCCESS) {
+            LOGI("SDL Failed OH_Audio%s_Start %d", device->recording ? "Capturer" : "Renderer", res);
+            SDL_SetError("%s : %s", SDL_FUNCTION, AudioStreamResultToString(res));
+        }
+    }
+    return false;  // keep enumerating.
+}
+
+void OHAUDIO_ResumeDevices(void)
+{
+    if (ctx.handle) {  // AAUDIO driver is used?
+        (void) SDL_FindPhysicalAudioDeviceByCallback(ResumeOneDevice, NULL);
+    }
+}]=]
+[=[    if (!BuildOHAudioStream(device)) {
+        return false;
+    }
+
+    device->hidden->seen_fg_epoch = SDL_GetAtomicInt(&ohaudio_foreground_epoch);
+    OHAUDIO_RegisterWakeDevice(device->hidden);
+    return true;
+}
+
+void OHAUDIO_NotifyBackgroundState(bool in_background)
+{
+    SDL_SetAtomicInt(&ohaudio_app_in_background, in_background ? 1 : 0);
+    if (!in_background) {
+        SDL_AddAtomicInt(&ohaudio_foreground_epoch, 1);
+    }
+    OHAUDIO_WakeAllDevices();
+}
+
+void OHAUDIO_NotifyForegroundCheck(void)
+{
+    if (!SDL_GetAtomicInt(&ohaudio_app_in_background)) {
+        SDL_AddAtomicInt(&ohaudio_foreground_epoch, 1);
+        OHAUDIO_WakeAllDevices();
+    }
+}
+
+// Pause all OHAudio devices asynchronously on their own audio threads.
+void OHAUDIO_PauseDevices(void)
+{
+    SDL_SetAtomicInt(&ohaudio_external_paused, 1);
+    OHAUDIO_WakeAllDevices();
+}
+
+// Resume all OHAudio devices asynchronously on their own audio threads.
+void OHAUDIO_ResumeDevices(void)
+{
+    SDL_SetAtomicInt(&ohaudio_external_paused, 0);
+    SDL_AddAtomicInt(&ohaudio_foreground_epoch, 1);
+    OHAUDIO_WakeAllDevices();
+}]=])
+
+sdl3_patch_exact_or_upgrade("${ohos_audio_c}" "Fix 6+9: Respect background state & check Start return code in OHAUDIO_ThreadInit"
 [=[    if (device->recording) {
         ctx.OH_AudioCapturer_Start(device->hidden->stream.capturer);
     } else {
@@ -5833,43 +7163,33 @@ sdl3_patch_exact("${ohos_audio_c}" "Fix 6: Check OH_AudioRenderer/Capturer_Start
     if (res != AUDIOSTREAM_SUCCESS) {
         LOGI("SDL Failed OH_Audio%s_Start %d %s", device->recording ? "Capturer" : "Renderer", res, AudioStreamResultToString(res));
         SDL_SetAtomicInt(&device->hidden->error_callback_triggered, (int) res);
+    }]=]
+[=[    if (OHAUDIO_WantPaused()) {
+        device->hidden->stream_paused_for_bg = true;
+        return;
+    }
+    OH_AudioStream_Result res;
+    if (device->recording) {
+        res = ctx.OH_AudioCapturer_Start(device->hidden->stream.capturer);
+    } else {
+        res = ctx.OH_AudioRenderer_Start(device->hidden->stream.renderer);
+    }
+    if (res != AUDIOSTREAM_SUCCESS) {
+        LOGI("SDL Failed OH_Audio%s_Start %d %s", device->recording ? "Capturer" : "Renderer", res, AudioStreamResultToString(res));
+        device->hidden->force_normal_latency = true;
+        SDL_SetAtomicInt(&device->hidden->error_callback_triggered, (int) res);
+    } else if (!device->recording) {
+        OHAUDIO_ArmResumeWatchdog(device->hidden);
     }]=])
 
-sdl3_patch_exact("${ohos_audio_c}" "Fix 8: Add OHAUDIO_UnblockWaitDevice to avoid 100ms stall on audio close"
-[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
-{
-    while (!SDL_GetAtomicInt(&device->shutdown)) {
-        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
-        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
-            return true;  // semaphore was signaled, let's go!
-        }
-        // Still waiting on the semaphore (or the system), check other things then wait again.
-    }
-    return true;
-}]=]
-[=[static bool OHAUDIO_WaitDevice(SDL_AudioDevice *device)
-{
-    while (!SDL_GetAtomicInt(&device->shutdown)) {
-        // this semaphore won't fire when the app is in the background (OHAUDIO_PauseDevices was called).
-        if (SDL_WaitSemaphoreTimeout(device->hidden->semaphore, 100)) {
-            return true;  // semaphore was signaled, let's go!
-        }
-        // Still waiting on the semaphore (or the system), check other things then wait again.
-    }
-    return true;
-}
-
-static void OHAUDIO_UnblockWaitDevice(SDL_AudioDevice *device)
-{
-    if (device && device->hidden && device->hidden->semaphore) {
-        SDL_SignalSemaphore(device->hidden->semaphore);
-    }
-}]=])
-
-sdl3_patch_exact("${ohos_audio_c}" "Fix 8: Register OHAUDIO_UnblockWaitDevice in OHAUDIO_Init"
+sdl3_patch_exact_or_upgrade("${ohos_audio_c}" "Fix 8+9: Reset external pause state and register OHAUDIO_UnblockWaitDevice in OHAUDIO_Init"
 [=[    impl->WaitDevice = OHAUDIO_WaitDevice;
     impl->PlayDevice = OHAUDIO_PlayDevice;]=]
 [=[    impl->WaitDevice = OHAUDIO_WaitDevice;
+    impl->UnblockWaitDevice = OHAUDIO_UnblockWaitDevice;
+    impl->PlayDevice = OHAUDIO_PlayDevice;]=]
+[=[    SDL_SetAtomicInt(&ohaudio_external_paused, 0);
+    impl->WaitDevice = OHAUDIO_WaitDevice;
     impl->UnblockWaitDevice = OHAUDIO_UnblockWaitDevice;
     impl->PlayDevice = OHAUDIO_PlayDevice;]=])
 

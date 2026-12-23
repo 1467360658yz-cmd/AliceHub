@@ -1833,6 +1833,52 @@ int main(void) {{
             )
             self.assertIn("HitTestMode.Default", src, f"{rel} should keep HitTestMode.Default")
 
+    def test_ohos_background_audio_recovery_and_engine_reopen_guards(self) -> None:
+        """Verify OHOS OHAudio pauses on background, starts rebuilt renderers, handles interrupts/stalls, and engines defer background reopens."""
+        sdl3_patch = (OHOS_DIR / "patch-sdl3-ohos.cmake").read_text(encoding="utf-8")
+        for token in (
+            "SDL_OpenHarmonyNotifyAudioForeground",
+            "OHAUDIO_NotifyBackgroundState(in_background);",
+            "OHAUDIO_NotifyForegroundCheck();",
+            "OH_AudioRenderer_GetCurrentState",
+            "OH_AudioRenderer_Flush",
+            "OH_AudioStreamBuilder_SetRendererInterruptCallback",
+            "OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback",
+            "InterruptCallbackRenderer",
+            "OutputDeviceChangeCallbackRenderer",
+            "OHAUDIO_EnsureStreamPaused",
+            "OHAUDIO_TryResumeStream",
+            "OHAUDIO_ArmResumeWatchdog",
+            "OH_AudioStream_Result start_res = ctx.OH_AudioRenderer_Start(hidden->stream.renderer);",
+            "OHAUDIO_RegisterWakeDevice",
+            "OHAUDIO_UnregisterWakeDevice",
+        ):
+            self.assertIn(token, sdl3_patch, f"patch-sdl3-ohos.cmake missing {token}")
+
+        napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("SDL_OpenHarmonyNotifyAudioForeground", napi_src)
+        self.assertIn("g_sdl_syms.sdl3_notify_audio_fg()", napi_src)
+
+        x4_input = (REPO_ROOT / "xsystem4/src/input.c").read_text(encoding="utf-8")
+        m_fg = re.search(r"static void on_app_did_enter_foreground\b(.*?)^\}", x4_input, re.S | re.M)
+        self.assertIsNotNone(m_fg)
+        self.assertIn("mixer_set_app_backgrounded(false);", m_fg.group(1))
+        self.assertIn("mixer_set_window_focus(true);", m_fg.group(1))
+        m_hwe = re.search(r"void handle_window_events\(void\)(.*?)^void handle_events_once_per_ms", x4_input, re.S | re.M)
+        self.assertIsNotNone(m_hwe)
+        self.assertIn("case SDL_AUDIODEVICEREMOVED:", m_hwe.group(1))
+        self.assertIn("mixer_handle_device_removed(e.adevice.which);", m_hwe.group(1))
+
+        x4_mixer = (REPO_ROOT / "xsystem4/src/audio_mixer.c").read_text(encoding="utf-8")
+        m_rem = re.search(r"void mixer_handle_device_removed\b(.*?)^\}", x4_mixer, re.S | re.M)
+        self.assertIsNotNone(m_rem)
+        self.assertIn("if (!app_backgrounded)", m_rem.group(1))
+
+        sys3_cmake = (REPO_ROOT / "cmake/system3/CMakeLists.txt").read_text(encoding="utf-8")
+        m_s3_rem = re.search(r"void system3_handle_audio_device_removed\b(.*?)^\}", sys3_cmake, re.S | re.M)
+        self.assertIsNotNone(m_s3_rem)
+        self.assertIn("if (!g_audio_paused)", m_s3_rem.group(1))
+
     def test_ohos_floating_menu_restart_below_quicksave_and_long_press_reorder(self):
         """Verify quick restart placement and long-press menu reordering."""
         napi_src = (OHOS_DIR / "cpp/alicehub_ohos_napi.cpp").read_text(encoding="utf-8")

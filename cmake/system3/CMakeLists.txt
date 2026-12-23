@@ -1530,7 +1530,8 @@ void system3_handle_audio_device_removed(uint32_t dev)
 	if (g_device && dev == static_cast<uint32_t>(g_device)) {
 		SDL_CloseAudioDevice(g_device);
 		g_device = 0;
-		system3_open_audio_device();
+		if (!g_audio_paused)
+			system3_open_audio_device();
 	}
 }
 
