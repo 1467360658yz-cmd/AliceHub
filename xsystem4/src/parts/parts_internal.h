@@ -770,6 +770,7 @@ struct parts_context {
 	uint64_t text_layout_gen;
 	bool full_tree_dirty;
 	int activity_unlinked_binds;
+	uint32_t ui_transition_gen;
 };
 extern struct parts_context *parts_current;
 extern uint64_t parts_render_gen;
@@ -797,6 +798,12 @@ static inline void parts_text_layout_dirty(void)
 {
 	if (parts_current)
 		parts_current->text_layout_gen++;
+}
+
+static inline void parts_mark_ui_transition(void)
+{
+	if (parts_current)
+		parts_current->ui_transition_gen++;
 }
 
 static inline uint64_t parts_get_text_layout_gen(void)

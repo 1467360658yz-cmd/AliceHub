@@ -5331,6 +5331,7 @@ int PE_AddController(int index)
 		ctrl_stack.input_roots[pos] = 0;
 		parts_get_layout_box(parts_get(id))->layout_type = PARTS_LAYOUT_FREE;
 		ctrl_stack_reindex();
+		parts_mark_ui_transition();
 		return id;
 	}
 	if (index != -1)
@@ -5343,6 +5344,7 @@ int PE_AddController(int index)
 
 	int no = ctrl_stack.nr_controllers++;
 	ctrl_stack.active = no;
+	parts_mark_ui_transition();
 	return no;
 }
 
@@ -5422,6 +5424,7 @@ void PE_RemoveController(struct page **erase_number_list, int index)
 		else if (ctrl_stack.active != PARTS_CONTROLLER_SYSTEM_OVERLAY && ctrl_stack.active > pos)
 			ctrl_stack.active--;
 		ctrl_stack_reindex();
+		parts_mark_ui_transition();
 		return;
 	}
 	if (index != -1)
@@ -5450,6 +5453,7 @@ void PE_RemoveController(struct page **erase_number_list, int index)
 	} else {
 		ctrl_stack.active = ctrl_stack.nr_controllers - 1;
 	}
+	parts_mark_ui_transition();
 }
 
 void PE_MoveController(int id, int index)

@@ -237,6 +237,8 @@ static int click_down_parts = 0;
 static int click_down_repeat_ms = 0;
 static bool click_down_repeating = false;
 static int clicked_parts = 0;
+static int last_clicked_parts_no = 0;
+static bool last_clicked_parts_gone = false;
 static bool click_fired_this_frame = false;
 static bool parts_hold_active = false;
 static Point parts_prev_pos = {0, 0};
@@ -304,6 +306,7 @@ static void parts_engine_dirty(void) { engine_dirty_count++; }
 static void parts_set_state(struct parts *p, int st) { p->state = st; }
 static void parts_set_posf(struct parts *p, SDL_FPoint pos) { p->local.pos = pos; p->x = (int)pos.x; p->y = (int)pos.y; }
 static void parts_input_reset_part(struct parts *p) { if (drag_parts == p) drag_parts = NULL; }
+static void parts_check_touch_hover_transition(void) {}
 static bool parts_needs_mouse_hittest(struct parts *p) { (void)p; return true; }
 static bool parts_hittest(struct parts *p, int st, Point pos)
 {

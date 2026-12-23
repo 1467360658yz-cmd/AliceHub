@@ -53,6 +53,12 @@ static bool whole_mclick_down = false;
 static int clicked_parts = 0;
 // the current (partially) clicked parts number
 static int click_down_parts = 0;
+static int last_clicked_parts_no = 0;
+static bool last_clicked_parts_gone = false;
+static bool parts_last_input_ctrl_valid = false;
+static int parts_last_input_ctrl_index = 0;
+static int parts_last_input_ctrl_id = 0;
+static uint32_t parts_last_ui_transition_gen = 0;
 static int click_down_repeat_ms = 0;
 static bool click_down_repeating = false;
 static bool parts_hold_active = false;
@@ -471,6 +477,10 @@ void parts_input_reset_part(struct parts *parts)
 		click_down_repeat_ms = 0;
 		click_down_repeating = false;
 	}
+	if (last_clicked_parts_no == parts->no) {
+		last_clicked_parts_no = 0;
+		last_clicked_parts_gone = true;
+	}
 }
 
 static void reset_transient_pointer_state(void)
@@ -483,6 +493,9 @@ static void reset_transient_pointer_state(void)
 	whole_mclick_down = false;
 	clicked_parts = 0;
 	click_down_parts = 0;
+	last_clicked_parts_no = 0;
+	last_clicked_parts_gone = false;
+	parts_last_input_ctrl_valid = false;
 	click_touch_press_id = 0;
 	press_hold_ms = 0;
 	click_fired_this_frame = false;
@@ -520,6 +533,7 @@ void parts_input_load_state(struct iarray_reader *r, int version)
 	// Games disable input before loading, then rely on the restored state.
 	PE_SetEnableInput(version >= 34 ? !!iarray_read(r) : true);
 	reset_transient_pointer_state();
+	input_clear_idle_touch_hover();
 }
 
 void parts_input_load_legacy_state(void)
@@ -551,6 +565,7 @@ void parts_input_load_legacy_state(void)
 	// for the load transition.
 	PE_SetEnableInput(true);
 	reset_transient_pointer_state();
+	input_clear_idle_touch_hover();
 }
 
 void parts_input_load_native_depth(int depth)
@@ -564,6 +579,7 @@ void parts_input_load_native_depth(int depth)
 	// transition.
 	PE_SetEnableInput(true);
 	reset_transient_pointer_state();
+	input_clear_idle_touch_hover();
 }
 
 static bool parts_is_descendant_of(struct parts *child, struct parts *ancestor)
@@ -804,6 +820,7 @@ void PE_SetEnableInput(bool enable)
 	if (parts_input_enabled == enable)
 		return;
 	parts_input_enabled = enable;
+	input_clear_idle_touch_hover();
 	if (!enable) {
 		reset_transient_pointer_state();
 		struct parts *p;
@@ -883,12 +900,68 @@ static void update_touch_click_capture(bool cur_clicking)
 		click_touch_press_id = input_get_touch_press_id();
 }
 
+static uint32_t parts_current_ui_transition_gen(void)
+{
+	return parts_current ? parts_current->ui_transition_gen : 0;
+}
+
+static int parts_current_controller_id(void)
+{
+	if (ctrl_stack.active == PARTS_CONTROLLER_SYSTEM_OVERLAY)
+		return ctrl_stack.overlay_id ? ctrl_stack.overlay_id : PARTS_CONTROLLER_SYSTEM_OVERLAY;
+	if (parts_v2 && ctrl_stack.active >= 0 && ctrl_stack.active < ctrl_stack.nr_controllers
+			&& ctrl_stack.ids[ctrl_stack.active] > 0)
+		return ctrl_stack.ids[ctrl_stack.active];
+	return ctrl_stack.active;
+}
+
+static void parts_check_touch_hover_transition(void)
+{
+	bool transition = false;
+	int cur_ctrl_index = ctrl_stack.active;
+	int cur_ctrl_id = parts_current_controller_id();
+	uint32_t cur_ui_gen = parts_current_ui_transition_gen();
+
+	if (parts_last_input_ctrl_valid) {
+		if (cur_ctrl_index != parts_last_input_ctrl_index
+				|| cur_ctrl_id != parts_last_input_ctrl_id
+				|| cur_ui_gen != parts_last_ui_transition_gen) {
+			transition = true;
+		}
+	}
+	parts_last_input_ctrl_index = cur_ctrl_index;
+	parts_last_input_ctrl_id = cur_ctrl_id;
+	parts_last_ui_transition_gen = cur_ui_gen;
+	parts_last_input_ctrl_valid = true;
+
+	if (last_clicked_parts_gone) {
+		last_clicked_parts_gone = false;
+		transition = true;
+	} else if (last_clicked_parts_no > 0 && !prev_clicking) {
+		struct parts *clicked = parts_try_get(last_clicked_parts_no);
+		if (!clicked || !clicked->enable_input
+				|| (clicked->widget && !clicked->widget->enabled)
+				|| !parts_is_visible(clicked)
+				|| (parts_v2 && clicked->controller_no != ctrl_stack.active)) {
+			last_clicked_parts_no = 0;
+			transition = true;
+		}
+	}
+
+	if (transition) {
+		last_clicked_parts_no = 0;
+		last_clicked_parts_gone = false;
+		input_clear_idle_touch_hover();
+	}
+}
+
 void PE_UpdateInputState(int passed_time)
 {
 	Point cur_pos;
 	click_fired_this_frame = false;
 	parts_hold_active = false;
 	input_parts_poll_begin(parts_began_click && parts_input_enabled);
+	parts_check_touch_hover_transition();
 	mouse_get_pos(&cur_pos.x, &cur_pos.y);
 	if (!parts_input_enabled) {
 		text_box_set_focus(NULL);
@@ -906,6 +979,10 @@ void PE_UpdateInputState(int passed_time)
 
 	bool hover_consumed = false;
 	bool click_consumed = false;
+	if (parts_began_click && cur_clicking && !prev_clicking) {
+		last_clicked_parts_no = 0;
+		last_clicked_parts_gone = false;
+	}
 	if (parts_v2 && parts_began_click && cur_clicking && !prev_clicking) {
 		if (swipe_inertia && swipe_parts) {
 			parts_msg_push(swipe_parts, PARTS_MSG_SWIPE_END, "");
@@ -1171,6 +1248,10 @@ void PE_UpdateInputState(int passed_time)
 				if (parts_began_click && click_miss_sound_name && click_miss_sound_name->size)
 					kiwi_play_system_sound(click_miss_sound_name);
 			}
+			if (click_fired_this_frame && click_down_parts > 0) {
+				last_clicked_parts_no = click_down_parts;
+				last_clicked_parts_gone = false;
+			}
 			click_down_parts = 0;
 		}
 	}
@@ -1388,15 +1469,20 @@ void PE_BeginInput(void)
 		parts_clear_focus(-1);
 	}
 	parts_began_click = true;
+	input_clear_idle_touch_hover();
 }
 
 void PE_EndInput(void)
 {
+	bool was_began = parts_began_click;
+	int prev_depth = input_depth;
 	if (parts_v2) {
 		if (input_depth > 0) input_depth--;
 		if (input_depth > 0) parts_clear_focus(-1);
 		parts_began_click = input_depth > 0;
 	} else parts_began_click = false;
+	if (was_began || (parts_v2 && prev_depth > 0))
+		input_clear_idle_touch_hover();
 	if (!parts_began_click) {
 		if (text_box_focus)
 			parts_set_focus(text_box_focus, false);

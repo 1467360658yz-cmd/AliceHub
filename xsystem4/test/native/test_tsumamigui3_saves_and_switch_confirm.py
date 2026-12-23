@@ -1369,6 +1369,7 @@ static void reset_transient_pointer_state(void) {
     click_touch_press_id = 0;
 }
 static void PE_SetEnableInput(bool e) { parts_input_enabled = e; }
+static void input_clear_idle_touch_hover(void) {}
 """
             + fn_native_depth + "\n" + fn_begin_input + "\n" + fn_end_input + "\n"
             + """

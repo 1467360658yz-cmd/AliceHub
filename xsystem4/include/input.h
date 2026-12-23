@@ -191,6 +191,7 @@ extern bool keyboard_focus;
 
 void input_parts_poll_begin(bool allow_press);
 void input_notify_parts_poll(bool allow_press, bool clicking);
+void input_clear_idle_touch_hover(void);
 void input_cancel_long_touch(void);
 void input_end_session(void);
 void input_reset_close_hook(void);
