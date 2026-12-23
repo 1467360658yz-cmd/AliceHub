@@ -5,6 +5,7 @@ add_library(src_lib STATIC
   ald_manager.c
   alpha_plane.c
   audio_meta.c
+  bgm_loop.c
   bmp.c
   cache.c
   cali.c
@@ -325,6 +326,7 @@ else()  # non-emscripten, non-android
     music_cdrom.c
     cdrom.bgm.c
     bgm.sdlmixer.c
+    bgm_loop.c
     )
   target_compile_options(music_cdrom_tests PRIVATE -Wno-pointer-sign -Wall)
   target_include_directories(music_cdrom_tests PRIVATE . ${SDL_INCLUDE_DIRS})

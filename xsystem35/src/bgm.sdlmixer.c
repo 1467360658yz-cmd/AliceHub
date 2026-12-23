@@ -31,6 +31,7 @@
 #include "system.h"
 #include "nact.h"
 #include "bgm.h"
+#include "bgm_loop.h"
 #include "audio_meta.h"
 #include "music_private.h"
 #include "ald_manager.h"
@@ -42,6 +43,7 @@ static int current_no;
 static int current_vol = 100;  // game-requested volume (0-100)
 static mixer_music *music;
 static dridata* dfile;
+static uint8_t *patched_data;
 static Uint32 start_time;
 
 static void apply_music_volume(int vol) {
@@ -62,14 +64,20 @@ static void free_music() {
 		mixer_music_free(music);
 		music = NULL;
 	}
+	if (patched_data) {
+		free(patched_data);
+		patched_data = NULL;
+	}
 	if (dfile) {
 		ald_freedata(dfile);
 		dfile = NULL;
 	}
 }
 
-static mixer_music *bgm_load(int no) {
+static mixer_music *bgm_load(int no, int loop_count, bool *loop_embedded) {
 	free_music();
+	if (loop_embedded)
+		*loop_embedded = false;
 
 	int ald_no = no + base_no - 1;
 	dfile = ald_getdata(dri_type, ald_no);
@@ -78,7 +86,31 @@ static mixer_music *bgm_load(int no) {
 		return NULL;
 	}
 
-	music = mixer_music_load(dfile->data, dfile->size);
+	const void *load_data = dfile->data;
+	size_t load_size = dfile->size;
+	bgi_t *bgi = (dri_type == DRIFILE_BGM) ? bgi_find(no) : NULL;
+	bgm_patched_t patched = {0};
+	if (bgm_apply_loop_points(dfile->data, dfile->size,
+	                          bgi != NULL,
+	                          bgi ? (int64_t)bgi->looptop : 0,
+	                          bgi ? (int64_t)bgi->len : 0,
+	                          loop_count,
+	                          &patched)) {
+		patched_data = patched.data;
+		load_data = patched.data;
+		load_size = patched.size;
+	}
+	if (loop_embedded)
+		*loop_embedded = patched.loop_embedded;
+
+	music = mixer_music_load(load_data, load_size);
+	if (music == NULL && patched_data != NULL) {
+		free(patched_data);
+		patched_data = NULL;
+		if (loop_embedded)
+			*loop_embedded = false;
+		music = mixer_music_load(dfile->data, dfile->size);
+	}
 	if (music == NULL) {
 		WARNING("Failed to load BGM %d: %s", ald_no, SDL_GetError());
 		free_music();
@@ -111,15 +143,15 @@ bool musbgm_play(int no, int time, int vol, int loop_count) {
 	if (current_no)
 		musbgm_stop(current_no, 0);
 
-	if (!bgm_load(no))
+	bool loop_embedded = false;
+	if (!bgm_load(no, loop_count, &loop_embedded))
 		return false;
-
-	// We don't use the loop positions in the BGI file; SDL_mixer instead
-	// understands loop positions in the WAVE's "smpl" chunk.
 
 	apply_music_volume(vol);
 	// mixer_music_play takes total play count (-1 = infinite, 1 = once, 2 = twice).
-	int loops = loop_count == 0 ? -1 : loop_count;
+	// When finite repeats are encoded inside the container (e.g. WAV smpl),
+	// play the outer stream once so the loop count is not multiplied.
+	int loops = loop_count <= 0 ? -1 : (loop_embedded ? 1 : loop_count);
 	if (!mixer_music_play(music, loops, time * 10)) {
 		free_music();
 		return false;

@@ -33,10 +33,18 @@ static int ald_getdata_calls;
 static int ald_active_allocs;
 static int mixer_active_allocs;
 static int mixer_play_calls;
+static int mixer_last_play_count;
+static size_t mixer_last_load_size;
+static uint8_t *mixer_last_load_copy;
+static bool mixer_fail_next_load;
 static int mixer_fade_out_calls;
 static int mixer_last_fade_out_ms;
 static float mixer_gain_at_fade_out = -1.0f;
 static mixer_music *active_music;
+static uint8_t *fake_ald_payload;
+static size_t fake_ald_payload_size;
+static bool fake_bgi_enabled;
+static bgi_t fake_bgi_entry;
 
 #define GAIN_HISTORY_CAP 64
 static float gain_history[GAIN_HISTORY_CAP];
@@ -80,8 +88,15 @@ dridata *ald_getdata(DRIFILETYPE type, int no) {
 		return NULL;
 	dridata *d = calloc(1, sizeof(*d));
 	ASSERT_TRUE(d != NULL);
-	d->data = calloc(1, 16);
-	d->size = 16;
+	if (fake_ald_payload && fake_ald_payload_size > 0) {
+		d->data = malloc(fake_ald_payload_size);
+		ASSERT_TRUE(d->data != NULL);
+		memcpy(d->data, fake_ald_payload, fake_ald_payload_size);
+		d->size = (int)fake_ald_payload_size;
+	} else {
+		d->data = calloc(1, 16);
+		d->size = 16;
+	}
 	ald_active_allocs++;
 	return d;
 }
@@ -100,7 +115,8 @@ bool bgi_read(const char *path) {
 }
 
 bgi_t *bgi_find(int no) {
-	(void)no;
+	if (fake_bgi_enabled && fake_bgi_entry.no == no)
+		return &fake_bgi_entry;
 	return NULL;
 }
 
@@ -109,8 +125,15 @@ void bgi_clear(void) {}
 /* --- Mixer stubs --- */
 
 mixer_music *mixer_music_load(const void *data, size_t size) {
-	(void)data;
-	(void)size;
+	if (mixer_fail_next_load) {
+		mixer_fail_next_load = false;
+		return NULL;
+	}
+	free(mixer_last_load_copy);
+	mixer_last_load_copy = size > 0 ? malloc(size) : NULL;
+	if (mixer_last_load_copy)
+		memcpy(mixer_last_load_copy, data, size);
+	mixer_last_load_size = size;
 	mixer_music *m = calloc(1, sizeof(*m));
 	ASSERT_TRUE(m != NULL);
 	m->id = ++mixer_play_calls;
@@ -129,9 +152,9 @@ void mixer_music_free(mixer_music *music) {
 }
 
 bool mixer_music_play(mixer_music *music, int play_count, int fade_in_ms) {
-	(void)play_count;
 	(void)fade_in_ms;
 	ASSERT_TRUE(music != NULL);
+	mixer_last_play_count = play_count;
 	music->playing = true;
 	active_music = music;
 	return true;
@@ -216,6 +239,15 @@ static void reset_env(int bgm_maxno) {
 	fake_bgm_maxno = bgm_maxno;
 	ald_getdata_calls = 0;
 	mixer_play_calls = 0;
+	mixer_last_play_count = 0;
+	mixer_last_load_size = 0;
+	free(mixer_last_load_copy);
+	mixer_last_load_copy = NULL;
+	mixer_fail_next_load = false;
+	fake_ald_payload = NULL;
+	fake_ald_payload_size = 0;
+	fake_bgi_enabled = false;
+	memset(&fake_bgi_entry, 0, sizeof(fake_bgi_entry));
 	mixer_fade_out_calls = 0;
 	mixer_last_fade_out_ms = -1;
 	mixer_gain_at_fade_out = -1.0f;
@@ -417,15 +449,82 @@ static void cdrom_bgm_failed_start_test(void) {
 	ASSERT_EQUAL(ald_getdata_calls, prev_calls + 1);
 }
 
+static void build_pcm16_stereo_wav(uint8_t *buf, uint32_t frames) {
+	uint32_t data_bytes = frames * 4u;
+	uint32_t riff_bytes = 36u + data_bytes;
+	memset(buf, 0, 44u + data_bytes);
+	memcpy(buf + 0, "RIFF", 4);
+	buf[4] = (uint8_t)(riff_bytes & 0xffu);
+	buf[5] = (uint8_t)((riff_bytes >> 8) & 0xffu);
+	buf[6] = (uint8_t)((riff_bytes >> 16) & 0xffu);
+	buf[7] = (uint8_t)((riff_bytes >> 24) & 0xffu);
+	memcpy(buf + 8, "WAVEfmt ", 8);
+	buf[16] = 16; // fmt chunk size
+	buf[20] = 1;  // PCM
+	buf[22] = 2;  // stereo
+	buf[24] = 0x44; buf[25] = 0xac; // 44100 Hz
+	buf[28] = 0x10; buf[29] = 0xb1; buf[30] = 0x02; // 176400 B/s
+	buf[32] = 4;  // block align
+	buf[34] = 16; // bits per sample
+	memcpy(buf + 36, "data", 4);
+	buf[40] = (uint8_t)(data_bytes & 0xffu);
+	buf[41] = (uint8_t)((data_bytes >> 8) & 0xffu);
+	buf[42] = (uint8_t)((data_bytes >> 16) & 0xffu);
+	buf[43] = (uint8_t)((data_bytes >> 24) & 0xffu);
+}
+
+static uint32_t rd32(const uint8_t *p) {
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void bgm_bgi_loop_injection_and_fallback_test(void) {
+	reset_env(10);
+	uint8_t wav[44 + 400 * 4];
+	build_pcm16_stereo_wav(wav, 400);
+	fake_ald_payload = wav;
+	fake_ald_payload_size = sizeof(wav);
+	fake_bgi_enabled = true;
+	fake_bgi_entry = (bgi_t){ .no = 3, .loopno = 0, .looptop = 100, .len = 300 };
+
+	// Infinite loop injects canonical 68-byte smpl chunk with inclusive end (299) and play_count=0.
+	ASSERT_TRUE(musbgm_play(3, 0, 100, 0));
+	ASSERT_EQUAL(mixer_last_play_count, -1);
+	ASSERT_EQUAL(mixer_last_load_size, sizeof(wav) + 68);
+	ASSERT_TRUE(memcmp(mixer_last_load_copy + sizeof(wav), "smpl", 4) == 0);
+	ASSERT_EQUAL(rd32(mixer_last_load_copy + sizeof(wav) + 52), 100u);
+	ASSERT_EQUAL(rd32(mixer_last_load_copy + sizeof(wav) + 56), 299u);
+	ASSERT_EQUAL(rd32(mixer_last_load_copy + sizeof(wav) + 64), 0u);
+
+	// Finite loop_count=2 encodes play_count=2 in smpl and plays outer stream once.
+	ASSERT_TRUE(musbgm_play(3, 0, 100, 2));
+	ASSERT_EQUAL(mixer_last_play_count, 1);
+	ASSERT_EQUAL(mixer_last_load_size, sizeof(wav) + 68);
+	ASSERT_EQUAL(rd32(mixer_last_load_copy + sizeof(wav) + 64), 2u);
+
+	// Single play (loop_count=1) skips loop injection.
+	ASSERT_TRUE(musbgm_play(3, 0, 100, 1));
+	ASSERT_EQUAL(mixer_last_play_count, 1);
+	ASSERT_EQUAL(mixer_last_load_size, sizeof(wav));
+
+	// If mixer rejects patched container, bgm_load falls back to original bytes cleanly.
+	mixer_fail_next_load = true;
+	ASSERT_TRUE(musbgm_play(3, 0, 100, 0));
+	ASSERT_EQUAL(mixer_last_play_count, -1);
+	ASSERT_EQUAL(mixer_last_load_size, sizeof(wav));
+}
+
 int main(void) {
 	cdrom_bgm_fade_without_stop_test();
 	cdrom_bgm_fade_to_zero_with_stop_test();
 	cdrom_bgm_fadestop_and_set_level_test();
 	cdrom_bgm_isolation_from_direct_musbgm_test();
 	cdrom_bgm_failed_start_test();
+	bgm_bgi_loop_injection_and_fallback_test();
 	mus_exit();
+	free(mixer_last_load_copy);
+	mixer_last_load_copy = NULL;
 	ASSERT_EQUAL(ald_active_allocs, 0);
 	ASSERT_EQUAL(mixer_active_allocs, 0);
-	puts("5 cdrom_bgm volume/fade regression cases passed");
+	puts("6 cdrom_bgm & BGI loop regression cases passed");
 	return 0;
 }

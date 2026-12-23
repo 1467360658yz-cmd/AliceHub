@@ -2352,6 +2352,245 @@ int main(void) {
         refresh_block = esc[esc.index("refresh_escalayer_cache_locked"):esc.index("static const char *game_id_str")]
         self.assertLess(refresh_block.index("detect_sco_game("), refresh_block.index("esc_cache.checked = true;"))
 
+    def test_xsystem35_bgi_ogg_and_wav_loop_injection(self):
+        """Issue #442: Rance 5D / System 3.9 BGI loop points injected cleanly into Ogg Vorbis & WAV."""
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "audio_meta.h"
+#include "bgm_loop.h"
+
+void sys_message(int lv, char *fmt, ...) { (void)lv; (void)fmt; }
+
+static uint32_t rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void wr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+static void wr64(uint8_t *p, uint64_t v) {
+    wr32(p, (uint32_t)(v & 0xffffffffu));
+    wr32(p + 4, (uint32_t)(v >> 32));
+}
+static uint32_t ogg_crc(const uint8_t *buf, size_t len) {
+    uint32_t crc = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t b = (i >= 22 && i < 26) ? 0 : buf[i];
+        crc ^= (uint32_t)b << 24;
+        for (int k = 0; k < 8; k++)
+            crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04c11db7u) : (crc << 1);
+    }
+    return crc;
+}
+
+static size_t append_ogg_page(uint8_t *dst, uint8_t flags, uint64_t granule,
+                              uint32_t serial, uint32_t seq,
+                              const uint8_t *p1, size_t l1,
+                              const uint8_t *p2, size_t l2) {
+    uint8_t *p = dst;
+    memcpy(p, "OggS", 4);
+    p[4] = 0;
+    p[5] = flags;
+    wr64(p + 6, granule);
+    wr32(p + 14, serial);
+    wr32(p + 18, seq);
+    wr32(p + 22, 0);
+    size_t n1 = l1 / 255 + 1;
+    size_t n2 = p2 ? (l2 / 255 + 1) : 0;
+    assert(n1 + n2 <= 255);
+    p[26] = (uint8_t)(n1 + n2);
+    size_t off = 27;
+    for (size_t i = 0; i < l1 / 255; i++) p[off++] = 255;
+    p[off++] = (uint8_t)(l1 % 255);
+    if (p2) {
+        for (size_t i = 0; i < l2 / 255; i++) p[off++] = 255;
+        p[off++] = (uint8_t)(l2 % 255);
+    }
+    memcpy(p + off, p1, l1); off += l1;
+    if (p2) { memcpy(p + off, p2, l2); off += l2; }
+    wr32(p + 22, ogg_crc(p, off));
+    return off;
+}
+
+static size_t build_comment_pkt(uint8_t *buf, const char *vendor, const char **comments, uint32_t n) {
+    size_t pos = 0;
+    memcpy(buf + pos, "\x03vorbis", 7); pos += 7;
+    uint32_t vlen = (uint32_t)strlen(vendor);
+    wr32(buf + pos, vlen); pos += 4;
+    memcpy(buf + pos, vendor, vlen); pos += vlen;
+    wr32(buf + pos, n); pos += 4;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t clen = (uint32_t)strlen(comments[i]);
+        wr32(buf + pos, clen); pos += 4;
+        memcpy(buf + pos, comments[i], clen); pos += clen;
+    }
+    buf[pos++] = 1; // framing bit
+    return pos;
+}
+
+static bool buf_contains_str(const uint8_t *buf, size_t len, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen > len) return false;
+    for (size_t i = 0; i <= len - nlen; i++) {
+        if (memcmp(buf + i, needle, nlen) == 0)
+            return true;
+    }
+    return false;
+}
+
+int main(void) {
+    // 1. audio_meta.c: >100 entries, 6-column format, and plaintext fallback
+    char bgi_path[] = "/tmp/test_bgi_442_XXXXXX";
+    int fd = mkstemp(bgi_path);
+    assert(fd >= 0);
+    FILE *fp = fdopen(fd, "wb");
+    assert(fp != NULL);
+    for (int i = 1; i <= 140; i++) {
+        char line[64];
+        int n = snprintf(line, sizeof(line), "%d, 0, %d, %d, 0, 100\n", i, i * 1000, i * 2000);
+        for (int k = 0; k < n; k++) {
+            unsigned char c = (unsigned char)line[k];
+            fputc((c >> 4) | ((c & 0xf) << 4), fp);
+        }
+    }
+    fclose(fp);
+    assert(bgi_read(bgi_path));
+    bgi_t *e140 = bgi_find(140);
+    assert(e140 != NULL && e140->looptop == 140000 && e140->len == 280000);
+
+    // Plaintext fallback
+    fp = fopen(bgi_path, "wb");
+    assert(fp != NULL);
+    fprintf(fp, "5, 0, 44100, 88200, -1\n");
+    fclose(fp);
+    assert(bgi_read(bgi_path));
+    bgi_t *e5 = bgi_find(5);
+    assert(e5 != NULL && e5->looptop == 44100 && e5->len == 88200);
+    audio_meta_fini();
+    unlink(bgi_path);
+
+    // 2. Ogg Vorbis: BGI loop injection, clamping past EOF, separate header pages reseq, & LOOPSTART-only repair
+    uint8_t id_pkt[30] = { 1, 'v','o','r','b','i','s' };
+    uint8_t setup_pkt[32] = { 5, 'v','o','r','b','i','s', 0x42 };
+    uint8_t audio_pkt[32] = { 0x10, 0x20, 0x30 };
+    uint8_t comment_pkt[512];
+    const char *orig_tags[] = { "TITLE=Rance5D", "LOOPSTART=1111" };
+    size_t clen = build_comment_pkt(comment_pkt, "test", orig_tags, 2);
+
+    // Build Ogg with 2 separate header pages (forcing seq renumbering of audio page 3 -> 2) + trailing ALD padding
+    uint8_t ogg[2048];
+    size_t ogg_len = 0;
+    ogg_len += append_ogg_page(ogg + ogg_len, 0x02, 0, 0x1234, 0, id_pkt, sizeof(id_pkt), NULL, 0);
+    ogg_len += append_ogg_page(ogg + ogg_len, 0x00, 0, 0x1234, 1, comment_pkt, clen, NULL, 0);
+    ogg_len += append_ogg_page(ogg + ogg_len, 0x00, 0, 0x1234, 2, setup_pkt, sizeof(setup_pkt), NULL, 0);
+    ogg_len += append_ogg_page(ogg + ogg_len, 0x04, 100000, 0x1234, 3, audio_pkt, sizeof(audio_pkt), NULL, 0);
+    memset(ogg + ogg_len, 0, 16);
+    ogg_len += 16;
+
+    bgm_patched_t patched = {0};
+    // BGI len > 100000 clamps to 100000, replaces old LOOPSTART=1111, keeps TITLE=Rance5D
+    assert(bgm_apply_loop_points(ogg, ogg_len, true, 44100, 120000, 0, &patched));
+    assert(patched.data != NULL && !patched.loop_embedded);
+    assert(buf_contains_str(patched.data, patched.size, "TITLE=Rance5D"));
+    assert(buf_contains_str(patched.data, patched.size, "LOOPSTART=44100"));
+    assert(buf_contains_str(patched.data, patched.size, "LOOPEND=100000"));
+    assert(!buf_contains_str(patched.data, patched.size, "LOOPSTART=1111"));
+    // Verify every Ogg page CRC and monotonic sequence numbers
+    size_t off = 0;
+    uint32_t expected_seq = 0;
+    while (off + 27 <= patched.size && memcmp(patched.data + off, "OggS", 4) == 0) {
+        uint8_t nseg = patched.data[off + 26];
+        size_t plen = 0;
+        for (uint8_t i = 0; i < nseg; i++) plen += patched.data[off + 27 + i];
+        size_t pg_len = 27u + nseg + plen;
+        assert(off + pg_len <= patched.size);
+        assert(rd32(patched.data + off + 18) == expected_seq++);
+        assert(rd32(patched.data + off + 22) == ogg_crc(patched.data + off, pg_len));
+        off += pg_len;
+    }
+    assert(expected_seq == 3); // page 0 (id), page 1 (comment+setup), page 2 (audio renumbered from 3!)
+    free(patched.data);
+
+    // Without BGI, LOOPSTART=1111 without LOOPEND is auto-repaired to LOOPEND=100000
+    assert(bgm_apply_loop_points(ogg, ogg_len, false, 0, 0, 0, &patched));
+    assert(buf_contains_str(patched.data, patched.size, "LOOPSTART=1111"));
+    assert(buf_contains_str(patched.data, patched.size, "LOOPEND=100000"));
+    free(patched.data);
+
+    // Single play (loop_count == 1) leaves stream untouched
+    assert(!bgm_apply_loop_points(ogg, ogg_len, true, 44100, 88200, 1, &patched));
+
+    // 3. WAV smpl out-of-bounds end repair (when !has_bgi)
+    uint8_t wav[44 + 400 * 4 + 68];
+    memset(wav, 0, sizeof(wav));
+    memcpy(wav, "RIFF", 4);
+    wr32(wav + 4, (uint32_t)(sizeof(wav) - 8));
+    memcpy(wav + 8, "WAVEfmt ", 8);
+    wr32(wav + 16, 16);
+    wav[20] = 1; wav[22] = 2; wr32(wav + 24, 44100); wr32(wav + 28, 176400);
+    wav[32] = 4; wav[34] = 16;
+    memcpy(wav + 36, "data", 4);
+    wr32(wav + 40, 400 * 4);
+    size_t smpl_off = 44 + 400 * 4;
+    memcpy(wav + smpl_off, "smpl", 4);
+    wr32(wav + smpl_off + 4, 60);
+    wr32(wav + smpl_off + 36, 1);
+    wr32(wav + smpl_off + 52, 100);
+    wr32(wav + smpl_off + 56, 400); // off-by-one == total_frames!
+    assert(bgm_apply_loop_points(wav, sizeof(wav), false, 0, 0, 0, &patched));
+    assert(!patched.loop_embedded);
+    assert(rd32(patched.data + smpl_off + 52) == 100u);
+    assert(rd32(patched.data + smpl_off + 56) == 399u);
+    assert(rd32(patched.data + smpl_off + 64) == 0u);
+    free(patched.data);
+
+    // Finite caller loop_count=3 must be preserved when repairing out-of-bounds smpl end
+    assert(bgm_apply_loop_points(wav, sizeof(wav), false, 0, 0, 3, &patched));
+    assert(patched.loop_embedded);
+    assert(rd32(patched.data + smpl_off + 52) == 100u);
+    assert(rd32(patched.data + smpl_off + 56) == 399u);
+    assert(rd32(patched.data + smpl_off + 64) == 3u);
+    free(patched.data);
+
+    // 4. WAV with an empty zero-length JUNK chunk before data still gets BGI smpl injected
+    uint8_t junk_wav[44 + 8 + 400 * 4];
+    memset(junk_wav, 0, sizeof(junk_wav));
+    memcpy(junk_wav, "RIFF", 4);
+    wr32(junk_wav + 4, (uint32_t)(sizeof(junk_wav) - 8));
+    memcpy(junk_wav + 8, "WAVEfmt ", 8);
+    wr32(junk_wav + 16, 16);
+    junk_wav[20] = 1; junk_wav[22] = 2; wr32(junk_wav + 24, 44100); wr32(junk_wav + 28, 176400);
+    junk_wav[32] = 4; junk_wav[34] = 16;
+    memcpy(junk_wav + 36, "JUNK", 4);
+    wr32(junk_wav + 40, 0); // zero-length ancillary chunk!
+    memcpy(junk_wav + 44, "data", 4);
+    wr32(junk_wav + 48, 400 * 4);
+    assert(bgm_apply_loop_points(junk_wav, sizeof(junk_wav), true, 120, 360, 0, &patched));
+    assert(patched.size == 44 + 400 * 4 + 68); // empty JUNK stripped, smpl appended
+    assert(memcmp(patched.data + 44 + 400 * 4, "smpl", 4) == 0);
+    assert(rd32(patched.data + 44 + 400 * 4 + 52) == 120u);
+    assert(rd32(patched.data + 44 + 400 * 4 + 56) == 359u);
+    free(patched.data);
+
+    return 0;
+}
+"""
+        compile_and_run_c(
+            harness,
+            [XSYS35_SRC / "bgm_loop.c", XSYS35_SRC / "audio_meta.c"],
+            extra_cflags=_pkg_flags("sdl2", "--cflags"),
+            asan=True,
+        )
+
 
 class System3AuditRegressionTests(unittest.TestCase):
     def _require_sys3_build(self) -> tuple[Path, Path]:

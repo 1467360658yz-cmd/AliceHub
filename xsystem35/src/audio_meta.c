@@ -30,17 +30,30 @@
 #include "audio_meta.h"
 #include "LittleEndian.h"
 
-#define BGI_MAX 100
-
 static int bgi_nfile;
-static bgi_t bgi_data[BGI_MAX];
+static int bgi_cap;
+static bgi_t *bgi_data;
 
-static char *bgi_gets(char *buf, int n, FILE *fp) {
+static bool bgi_push(const bgi_t *entry) {
+	if (bgi_nfile >= bgi_cap) {
+		int next_cap = bgi_cap ? bgi_cap * 2 : 128;
+		bgi_t *next = realloc(bgi_data, (size_t)next_cap * sizeof(*next));
+		if (!next)
+			return false;
+		bgi_data = next;
+		bgi_cap = next_cap;
+	}
+	bgi_data[bgi_nfile++] = *entry;
+	return true;
+}
+
+static char *bgi_gets(char *buf, int n, FILE *fp, bool decrypt) {
 	char *s = buf;
-	int c;
+	int c = EOF;
 	while (--n > 0 && (c = fgetc(fp)) != EOF) {
-		c = c >> 4 | (c & 0xf) << 4;  // decrypt
-		*s++ = c;
+		if (decrypt)
+			c = (c >> 4) | ((c & 0xf) << 4);
+		*s++ = (char)c;
 		if (c == '\n')
 			break;
 	}
@@ -51,7 +64,46 @@ static char *bgi_gets(char *buf, int n, FILE *fp) {
 }
 
 void bgi_clear(void) {
+	free(bgi_data);
+	bgi_data = NULL;
 	bgi_nfile = 0;
+	bgi_cap = 0;
+}
+
+static void bgi_parse_stream(FILE *fp, bool decrypt) {
+	char buf[256];
+	bool use_six_col = false;
+	while (bgi_gets(buf, (int)sizeof(buf), fp, decrypt)) {
+		bgi_t entry;
+		int col5 = 0;
+		if (sscanf(buf, " %d, %d, %d, %d, %d",
+		           &entry.no, &entry.loopno, &entry.looptop, &entry.len, &col5) != 5) {
+			continue;
+		}
+		if (col5 != -1) {
+			use_six_col = true;
+			break;
+		}
+		if (!bgi_push(&entry))
+			return;
+	}
+	if (!use_six_col)
+		return;
+
+	bgi_nfile = 0;
+	rewind(fp);
+	while (bgi_gets(buf, (int)sizeof(buf), fp, decrypt)) {
+		bgi_t entry;
+		int channel = 0;
+		int volume = 100;
+		if (sscanf(buf, " %d, %d, %d, %d, %d, %d",
+		           &entry.no, &entry.loopno, &entry.looptop, &entry.len,
+		           &channel, &volume) != 6) {
+			continue;
+		}
+		if (!bgi_push(&entry))
+			return;
+	}
 }
 
 bool bgi_read(const char *path) {
@@ -65,19 +117,10 @@ bool bgi_read(const char *path) {
 		return false;
 	}
 
-	char buf[100];
-	while (bgi_nfile < BGI_MAX && bgi_gets(buf, sizeof(buf), fp)) {
-		int terminator;
-		if (sscanf(buf, " %d, %d, %d, %d, %d",
-				   &bgi_data[bgi_nfile].no,
-				   &bgi_data[bgi_nfile].loopno,
-				   &bgi_data[bgi_nfile].looptop,
-				   &bgi_data[bgi_nfile].len,
-				   &terminator) != 5
-			|| terminator != -1) {
-			continue;
-		}
-		bgi_nfile++;
+	bgi_parse_stream(fp, true);
+	if (bgi_nfile == 0) {
+		rewind(fp);
+		bgi_parse_stream(fp, false);
 	}
 	fclose(fp);
 	return true;
