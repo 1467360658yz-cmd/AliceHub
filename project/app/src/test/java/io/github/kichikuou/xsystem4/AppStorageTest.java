@@ -71,6 +71,121 @@ public class AppStorageTest {
                 context.getApplicationInfo().uid, context.getPackageName(), mode);
     }
 
+    private Context manualContext() throws IOException {
+        Context context = RuntimeEnvironment.getApplication();
+        File volume = tmp.newFolder();
+        ShadowEnvironment.setExternalStorageDirectory(volume.toPath());
+        ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+        setStorageAccess(context, AppOpsManager.MODE_ALLOWED);
+        AppSettings.INSTANCE.setPublicStorageDirectory(context, new File(volume, "MyLibrary").getPath());
+        AppSettings.INSTANCE.setPublicStorage(context, false);
+        return context;
+    }
+
+    @Test
+    public void manualMigrationRoundTripsManagedDataWithoutMovingUnrelatedFiles() throws IOException {
+        Context context = manualContext();
+        AppStorage storage = AppStorage.INSTANCE;
+        File game = new File(storage.privateGamesPath(context), "Example");
+        File other = new File(game.getParentFile(), "Pictures/keep.png");
+        File shared = storage.sharedStorageDirectory(context);
+        File save = new File(context.getFilesDir(), "saves/Example/slot.asd");
+        File backup = new File(context.getFilesDir(), "save_backups/Example/slot.bak");
+        write(new File(game, "System40.ini"), "[System]");
+        write(new File(game, ".mods/data"), "mod");
+        write(new File(game, "Example.ain"), "game");
+        write(other, "keep");
+        write(save, "slot");
+        write(backup, "backup");
+        List<Integer> amounts = new ArrayList<>();
+        assertEquals(R.string.manual_storage_done, storage.migrateManually(context, true, p -> {
+            amounts.add(p.getPercent());
+            return Unit.INSTANCE;
+        }).getMessage());
+        assertEquals(Integer.valueOf(100), amounts.get(amounts.size() - 1));
+        assertEquals(shared, storage.publicRoot(context));
+        assertEquals("game", read(new File(shared, "games/Example/Example.ain")));
+        assertEquals("mod", read(new File(shared, "games/Example/.mods/data")));
+        assertEquals("slot", read(new File(storage.saveDir(context, "Example"), "slot.asd")));
+        assertEquals("backup", read(new File(storage.backupDir(context, "Example"), "slot.bak")));
+        assertFalse(game.exists());
+        assertFalse(save.exists());
+        assertFalse(backup.exists());
+        assertEquals("keep", read(other));
+        File publicGame = new File(shared, "games/Example");
+        assertEquals(publicGame.getPath(), storage.resolveGamePath(context, game.getPath()));
+        assertEquals(R.string.manual_storage_done, storage.migrateManually(context, false, p -> Unit.INSTANCE).getMessage());
+        assertNull(storage.publicRoot(context));
+        assertEquals(game.getPath(), storage.resolveGamePath(context, publicGame.getPath()));
+        assertEquals("mod", read(new File(game, ".mods/data")));
+        assertEquals("slot", read(save));
+        assertEquals("backup", read(backup));
+        assertFalse(publicGame.exists());
+        assertFalse(storage.needsPublicStoragePreparation(context, false));
+    }
+
+    @Test
+    public void manualConflictStopsBatchAndIdenticalRetryDoesNotOverwrite() throws IOException {
+        Context context = manualContext();
+        AppStorage storage = AppStorage.INSTANCE;
+        File src = new File(context.getFilesDir(), "saves/Example/slot.asd");
+        File target = new File(storage.sharedStorageDirectory(context), "saves/Example/slot.asd");
+        File second = new File(context.getFilesDir(), "saves/Second/data");
+        write(src, "left");
+        write(target, "diff");
+        write(second, "safe");
+        assertEquals(R.string.manual_storage_conflict, storage.migrateManually(context, true, p -> Unit.INSTANCE).getMessage());
+        assertEquals("left", read(src));
+        assertEquals("diff", read(target));
+        assertEquals("safe", read(second));
+        assertFalse(AppSettings.INSTANCE.prefersPublicStorage(context));
+        write(target, "left");
+        assertEquals(R.string.manual_storage_done, storage.migrateManually(context, true, p -> Unit.INSTANCE).getMessage());
+        assertFalse(src.exists());
+        assertEquals("left", read(target));
+        assertEquals(R.string.manual_storage_empty, storage.migrateManually(context, true, p -> Unit.INSTANCE).getMessage());
+    }
+
+    @Test
+    public void manualMigrationKeepsAnOriginalEditedAfterPublication() throws IOException {
+        Context context = manualContext();
+        AppStorage storage = AppStorage.INSTANCE;
+        File original = new File(context.getFilesDir(), "saves/Example/slot.asd");
+        File copy = new File(storage.sharedStorageDirectory(context), "saves/Example/slot.asd");
+        write(original, "old");
+        AppStorage.ManualResult result = storage.migrateManually(context, true, progress -> {
+            if (progress.getPercent() == 90 && copy.exists()) {
+                try {
+                    write(original, "new");
+                } catch (IOException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            return Unit.INSTANCE;
+        });
+        assertEquals(R.string.manual_storage_retained, result.getMessage());
+        assertEquals("new", read(original));
+        assertEquals("old", read(copy));
+    }
+
+    @Test
+    public void manualMoveRejectsLinksAndDeniedStorageBeforeDeletingSources() throws IOException {
+        Context context = manualContext();
+        AppStorage storage = AppStorage.INSTANCE;
+        File src = new File(context.getFilesDir(), "saves/Example/slot.asd");
+        write(src, "slot");
+        setStorageAccess(context, AppOpsManager.MODE_IGNORED);
+        assertEquals(R.string.manual_storage_unavailable, storage.migrateManually(context, true, p -> Unit.INSTANCE).getMessage());
+        setStorageAccess(context, AppOpsManager.MODE_ALLOWED);
+        File outside = tmp.newFolder();
+        File shared = storage.sharedStorageDirectory(context);
+        assertTrue(shared.mkdirs());
+        Files.createSymbolicLink(new File(shared, "saves").toPath(), outside.toPath());
+        assertEquals(R.string.manual_storage_unavailable, storage.migrateManually(context, true, p -> Unit.INSTANCE).getMessage());
+        assertEquals("slot", read(src));
+        assertEquals(0, outside.list().length);
+    }
+
     @Test
     public void migrationReportsCurrentItemAndIntermediatePercent() throws IOException {
         Context context = RuntimeEnvironment.getApplication();
@@ -227,6 +342,8 @@ public class AppStorageTest {
         assertTrue(legacySave.mkdirs());
         File sharedSave = new File(volume, "AliceHub/saves/Game");
         write(new File(sharedSave, "slot.asd"), "shared");
+        File manualPartial = new File(context.getFilesDir(), "saves/.alicehub-migration-abandoned/data/slot.asd");
+        write(manualPartial, "unfinished");
         File staging = new File(volume, "AliceHub/games/.alicehub-migration-abandoned");
         write(new File(staging, "data/partial.ain"), "partial");
         context.getSharedPreferences("public_storage_paths", Context.MODE_PRIVATE).edit()
@@ -237,6 +354,9 @@ public class AppStorageTest {
         assertEquals(sharedSave, storage.saveDir(context, "Game"));
         assertTrue(storage.preparePublicStorage(context));
         assertFalse(staging.exists());
+        assertEquals("unfinished", read(manualPartial));
+        assertFalse(new File(volume, "AliceHub/saves/.alicehub-migration-abandoned").exists());
+        assertFalse(storage.needsPublicStoragePreparation(context, false));
         assertEquals("keep", read(unrelated));
         assertFalse(legacySave.exists());
         assertEquals("shared", read(new File(storage.saveDir(context, "Game"), "slot.asd")));

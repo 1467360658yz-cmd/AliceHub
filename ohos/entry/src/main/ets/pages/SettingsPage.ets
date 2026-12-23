@@ -144,6 +144,7 @@ struct SettingsPage {
   @State private storageLastError: string = '';
   @State private storageDraftPublic: boolean = true;
   @State private updatingStorage: boolean = false;
+  @State private moveProgress: string = '';
   @State private onlineInstallToggleOn: boolean = false;
   @State private onlineInstallToggleRev: number = 0;
   @State private showAiSheet: boolean = false;
@@ -252,6 +253,73 @@ struct SettingsPage {
     this.refreshStorageLocationDisplay();
     this.storageDraftPublic = this.settings.prefersPublicStorage;
     this.activePicker = 'storage';
+  }
+
+  private async confirmManualMigration(): Promise<void> {
+    if (this.updatingStorage || this.pageDisappeared) {
+      return;
+    }
+    const directions: string[] = ['应用专属目录 → 公共目录', '公共目录 → 应用专属目录'];
+    let toPublic: boolean = false;
+    try {
+      const choice = await promptAction.showActionMenu({
+        title: '手动迁移',
+        buttons: [
+          { text: directions[0], color: this.palette().accent },
+          { text: directions[1], color: this.palette().accent }
+        ]
+      });
+      if (this.pageDisappeared || (choice.index !== 0 && choice.index !== 1)) {
+        return;
+      }
+      toPublic = choice.index === 0;
+      const confirm = await promptAction.showDialog({
+        title: directions[choice.index],
+        message: '迁移已安装的游戏、存档和截图。公共目录：' + this.storagePublicPathHint +
+          '。请预留足够空间，迁移期间不要修改文件。同名内容冲突时停止。校验通过后切换储存位置并删除原件。卸载应用会删除专属目录中的文件。',
+        buttons: [
+          { text: '取消', color: this.palette().textSecondary },
+          { text: '开始迁移', color: this.palette().accent }
+        ]
+      });
+      if (confirm.index !== 1 || this.pageDisappeared || this.updatingStorage) {
+        return;
+      }
+    } catch (_err) {
+      return;
+    }
+    this.updatingStorage = true;
+    this.moveProgress = '正在检查储存目录…';
+    let message: string = '';
+    try {
+      const result = await GameStorageService.getInstance().migrateManually(toPublic,
+        (name: string, completed: number, total: number): void => {
+          if (!this.pageDisappeared) {
+            this.moveProgress = '正在迁移 ' + completed.toString() + '/' + total.toString() + '  ' + name;
+          }
+        });
+      if (result.count === 0) {
+        message = '来源目录没有可迁移的数据。储存位置未更改。';
+      } else if (result.retained > 0) {
+        message = '已切换储存位置。' + result.retained.toString() + ' 项原件有变化或未能清理，请核对两边的文件。';
+      } else {
+        message = '已迁移 ' + result.count.toString() + ' 项，储存位置已切换。';
+      }
+    } catch (err) {
+      message = '迁移未完成。' + (err instanceof Error ? err.message : String(err));
+    }
+    if (this.pageDisappeared) {
+      return;
+    }
+    this.moveProgress = '';
+    this.updatingStorage = false;
+    this.activePicker = '';
+    this.reloadData();
+    promptAction.showDialog({
+      title: '手动迁移',
+      message: message,
+      buttons: [{ text: '确定', color: this.palette().accent }]
+    }).catch((_err: Error) => {});
   }
 
   private applyStorageLocationSelection(): void {
@@ -1324,6 +1392,14 @@ struct SettingsPage {
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette().textPrimary)
                 .layoutWeight(1)
+              Button('手动迁移')
+                .fontSize(14)
+                .fontColor(this.palette().accent)
+                .backgroundColor(this.palette().btnTonal)
+                .enabled(!this.updatingStorage)
+                .onClick(() => {
+                  this.confirmManualMigration();
+                })
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -1353,7 +1429,7 @@ struct SettingsPage {
                   .fontColor(this.palette().accent)
                   .width('100%')
 
-                Text('• 在系统文件管理「Download」中直接可见，方便管理游戏、补丁与备份\n• 卸载应用后仍保留此处游戏与存档\n• 自动迁移旧版存档；不迁移已安装的游戏文件，原有游戏仍可直接游玩')
+                Text('• 在系统文件管理「Download」中直接可见，方便管理游戏、补丁与备份\n• 卸载应用后仍保留此处游戏与存档\n• 切换时自动迁移旧版存档，不迁移已安装的游戏文件。要移动游戏，请使用“手动迁移”')
                   .fontSize(12)
                   .lineHeight(18)
                   .fontColor(this.palette().textSecondary)
@@ -1422,7 +1498,10 @@ struct SettingsPage {
                   .width(20)
                   .height(20)
                   .color(this.palette().accent)
-                Text('正在准备共享储存并检查旧版存档…')
+                Text(this.moveProgress.length > 0 ? this.moveProgress : '正在准备共享储存并检查旧版存档…')
+                  .layoutWeight(1)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .fontSize(13)
                   .fontColor(this.palette().textSecondary)
               }

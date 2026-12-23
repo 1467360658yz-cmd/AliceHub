@@ -12,21 +12,21 @@ import java.text.NumberFormat
 import java.util.concurrent.atomic.AtomicReference
 
 internal object SharedStorageMigration {
-    private class Session {
+    private class Session(val manual: Boolean) {
         val latest = AtomicReference<AppStorage.MigrationProgress?>()
         @Volatile
         var displayed: AppStorage.MigrationProgress? = null
         val dialogs = mutableMapOf<Activity, ProgressDialog>()
     }
 
-    private class ProgressDialog(activity: Activity, val onComplete: () -> Unit) {
+    private class ProgressDialog(activity: Activity, manual: Boolean, val onComplete: () -> Unit) {
         private val content = activity.layoutInflater.inflate(R.layout.storage_migration_progress, null)
         private val progress = content.findViewById<ProgressBar>(R.id.migration_progress)
         private val item = content.findViewById<TextView>(R.id.migration_item)
         private val percent = content.findViewById<TextView>(R.id.migration_percent)
         private val format = NumberFormat.getPercentInstance(activity.resources.configuration.locales[0])
         val dialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.public_storage_migrating)
+            .setTitle(if (manual) R.string.manual_storage_title else R.string.public_storage_migrating)
             .setView(UiKit.dialogContent(activity, content))
             .setCancelable(false)
             .show()
@@ -48,7 +48,7 @@ internal object SharedStorageMigration {
         val session = running ?: return false
         if (activity.isFinishing || activity.isDestroyed) return false
         val dialog = session.dialogs[activity] ?: try {
-            ProgressDialog(activity, onComplete).also { session.dialogs[activity] = it }
+            ProgressDialog(activity, session.manual, onComplete).also { session.dialogs[activity] = it }
         } catch (e: Throwable) {
             Log.w("SharedStorageMigration", "Could not show migration progress dialog", e)
             return true
@@ -78,16 +78,20 @@ internal object SharedStorageMigration {
         }
     }
 
-    fun start(activity: Activity, retry: Boolean, onFinished: () -> Unit, onComplete: () -> Unit) {
+    fun start(
+        activity: Activity, retry: Boolean, manualToPublic: Boolean? = null,
+        onFinished: () -> Unit, onComplete: () -> Unit
+    ) {
         if (UncensoredPatchManager.isAnyDownloading()) return
         if (attach(activity, onComplete)) return
-        val session = Session()
+        val session = Session(manualToPublic != null)
         running = session
         attach(activity, onComplete)
         val context = activity.applicationContext
         Thread({
+            var result: AppStorage.ManualResult? = null
             val complete = try {
-                AppStorage.preparePublicStorage(context, retry) { status ->
+                val update: (AppStorage.MigrationProgress) -> Unit = { status ->
                     if (session.latest.getAndSet(status) == null) handler.post {
                         session.latest.getAndSet(null)?.let { current ->
                             session.displayed = current
@@ -99,6 +103,12 @@ internal object SharedStorageMigration {
                             }
                         }
                     }
+                }
+                if (manualToPublic != null) {
+                    result = AppStorage.migrateManually(context, manualToPublic, update)
+                    result.message == R.string.manual_storage_done
+                } else {
+                    AppStorage.preparePublicStorage(context, retry, update)
                 }
             } catch (e: Exception) {
                 Log.w("SharedStorageMigration", "Could not prepare shared storage", e)
@@ -121,7 +131,18 @@ internal object SharedStorageMigration {
                     if (host.isFinishing || host.isDestroyed) continue
                     if (!resultShown) {
                         resultShown = true
-                        if (complete) Toast.makeText(host, R.string.public_storage_migration_done, Toast.LENGTH_LONG).show()
+                        if (session.manual) {
+                            val message = result?.let { host.getString(it.message, it.detail) }
+                                ?: host.getString(R.string.manual_storage_failed)
+                            AlertDialog.Builder(host)
+                                .setTitle(R.string.manual_storage_title)
+                                .setMessage(message)
+                                .setPositiveButton(R.string.ok, null)
+                                .show().also {
+                                    (host as? ThemedActivity)?.trackHostedDialog(it)
+                                    HighRefreshRate.apply(it)
+                                }
+                        } else if (complete) Toast.makeText(host, R.string.public_storage_migration_done, Toast.LENGTH_LONG).show()
                         else showFailureNotice(host)
                     }
                     binding.onComplete()

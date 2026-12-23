@@ -33,6 +33,7 @@ import {
   shouldSkipImportedEntry,
   uriToLocalPath
 } from './FileUtil';
+import { moveManagedStorage, StorageMoveProgress, StorageMoveResult } from './ManualStorageMigration';
 import { CatalogService } from './CatalogService';
 import { SettingsService } from './SettingsService';
 
@@ -61,6 +62,7 @@ export class GameStorageService {
   private lastPublicStorageError: string = '';
   private publicStorageInitPromise: Promise<boolean> | null = null;
   private savesMigrationPromise: Promise<boolean> | null = null;
+  private manualMigration: Promise<StorageMoveResult> | null = null;
   private activeGameSessions: number = 0;
 
   public static getInstance(): GameStorageService {
@@ -267,11 +269,19 @@ export class GameStorageService {
   }
 
   public isStoragePreparationInFlight(): boolean {
-    return this.publicStorageInitPromise !== null || this.savesMigrationPromise !== null;
+    return this.manualMigration !== null || this.publicStorageInitPromise !== null || this.savesMigrationPromise !== null;
   }
 
   public async waitForPendingStorageReady(): Promise<void> {
-    while (this.publicStorageInitPromise !== null || this.savesMigrationPromise !== null) {
+    while (this.isStoragePreparationInFlight()) {
+      const move: Promise<StorageMoveResult> | null = this.manualMigration;
+      if (move !== null) {
+        try {
+          await move;
+        } catch (_err) {
+          // The settings page reports the failure. The previous location remains usable.
+        }
+      }
       const initTask: Promise<boolean> | null = this.publicStorageInitPromise;
       if (initTask !== null) {
         try {
@@ -292,6 +302,10 @@ export class GameStorageService {
   }
 
   public async ensurePublicStorageReady(forceReauthorize: boolean = false): Promise<boolean> {
+    if (this.manualMigration !== null) {
+      await this.waitForPendingStorageReady();
+      return this.getActivePublicRootDir().length > 0;
+    }
     const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
     if (!gs.prefersPublicStorage) {
       this.publicRootVerified = false;
@@ -316,10 +330,10 @@ export class GameStorageService {
     }
   }
 
-  private async ensurePublicStorageReadyInternal(forceReauthorize: boolean): Promise<boolean> {
+  private async ensurePublicStorageReadyInternal(forceReauthorize: boolean, manual: boolean = false): Promise<boolean> {
     const settingsSvc: SettingsService = SettingsService.getInstance();
     const gs: GlobalSettings = settingsSvc.getGlobalSettings();
-    if (!gs.prefersPublicStorage) {
+    if (!manual && !gs.prefersPublicStorage) {
       this.publicRootVerified = false;
       this.activePublicRootPath = '';
       this.lastPublicStorageError = '';
@@ -327,7 +341,7 @@ export class GameStorageService {
     }
 
     // Fast path: already verified during this session
-    if (!forceReauthorize && this.publicRootVerified && this.activePublicRootPath.length > 0) {
+    if (!manual && !forceReauthorize && this.publicRootVerified && this.activePublicRootPath.length > 0) {
       if (isDirectoryPath(this.activePublicRootPath)) {
         await this.migrateLegacySavesIfNeededAsync(this.activePublicRootPath);
         return true;
@@ -344,7 +358,9 @@ export class GameStorageService {
         this.publicRootVerified = true;
         this.warmProbeAttempted = true;
         this.lastPublicStorageError = '';
-        await this.migrateLegacySavesIfNeededAsync(cachedRoot);
+        if (!manual) {
+          await this.migrateLegacySavesIfNeededAsync(cachedRoot);
+        }
         return true;
       }
     }
@@ -381,7 +397,9 @@ export class GameStorageService {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Public Download storage ready: %{public}s', resolvedPath);
 
       // Mirror Android AppStorage.preparePublicStorage: migrate ONLY saves, NEVER game files.
-      await this.migrateLegacySavesIfNeededAsync(resolvedPath);
+      if (!manual) {
+        await this.migrateLegacySavesIfNeededAsync(resolvedPath);
+      }
       this.invalidateDirSizeCache();
       return true;
     } catch (err) {
@@ -394,7 +412,52 @@ export class GameStorageService {
     }
   }
 
+  public async migrateManually(toPublic: boolean, progress: StorageMoveProgress): Promise<StorageMoveResult> {
+    if (this.isStoragePreparationInFlight() || this.isGameSessionActive()) {
+      throw new Error('请先退出游戏并等待储存操作完成');
+    }
+    const task: Promise<StorageMoveResult> = this.runManualMigration(toPublic, progress);
+    this.manualMigration = task;
+    try {
+      return await task;
+    } finally {
+      this.manualMigration = null;
+      this.invalidateDirSizeCache();
+    }
+  }
+
+  private async runManualMigration(toPublic: boolean, progress: StorageMoveProgress): Promise<StorageMoveResult> {
+    // Authorize the Download folder without changing the preference or triggering
+    // the opposite (automatic private-to-public) save migration.
+    if (!(await this.ensurePublicStorageReadyInternal(false, true))) {
+      throw new Error(this.lastPublicStorageError || '请先授权公共储存目录');
+    }
+    const shared: string = this.activePublicRootPath;
+    const own: string = this.normalizeDirPath(this.getFilesDir());
+    const checkIdle = (): void => {
+      if (this.isGameSessionActive() || shared !== this.activePublicRootPath) {
+        throw new Error('游戏正在运行或储存位置已变化');
+      }
+    };
+    const result: StorageMoveResult = await moveManagedStorage(
+      toPublic ? own : shared, toPublic ? shared : own,
+      (path: string): boolean => this.isValidGameDir(path), checkIdle,
+      async (): Promise<void> => {
+        checkIdle();
+        await SettingsService.getInstance().commitMigratedStorage(toPublic);
+      }, progress
+    );
+    if (result.count > 0 && !toPublic) {
+      this.publicRootVerified = false;
+      this.activePublicRootPath = '';
+    }
+    return result;
+  }
+
   public async setUsePublicStorage(usePublic: boolean, forceReauthorize: boolean = true): Promise<boolean> {
+    if (this.manualMigration !== null) {
+      throw new Error('正在迁移文件，请稍候');
+    }
     const settingsSvc: SettingsService = SettingsService.getInstance();
     if (!usePublic) {
       settingsSvc.setPublicStoragePreference(false);
@@ -471,6 +534,9 @@ export class GameStorageService {
    * NEVER migrates game files (`filesDir/games/*` stays in place and is scanned via dual roots).
    */
   public async migrateLegacySavesIfNeededAsync(publicRoot: string): Promise<boolean> {
+    if (this.manualMigration !== null) {
+      return false;
+    }
     if (this.savesMigrationPromise !== null) {
       return await this.savesMigrationPromise;
     }

@@ -725,6 +725,18 @@ object AppSettings {
     fun prefersPublicStorage(context: Context): Boolean =
         readStorageConfig(context).prefersPublic
 
+    // Manual migration must be able to observe a failed write before retiring any files.
+    internal fun commitMigratedStorage(context: Context, enabled: Boolean) {
+        synchronized(storageConfigFileLock) {
+            val next = readStorageConfig(context).copy(prefersPublic = enabled)
+            val file = File(context.filesDir, STORAGE_CONFIG_FILE_NAME)
+            writeCrossProcessFile(file, serializeStorageConfig(next))
+            cachedStorageConfig = null
+            prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
+            AppStorage.invalidateStoragePreparationCache()
+        }
+    }
+
     fun setPublicStorage(context: Context, enabled: Boolean) {
         synchronized(storageConfigFileLock) {
             val current = readStorageConfig(context)

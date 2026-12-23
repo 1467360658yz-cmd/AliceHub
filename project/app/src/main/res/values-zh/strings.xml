@@ -874,6 +874,17 @@
     <string name="game_sort_name_short">名称</string>
     <string name="game_sort_rating_short">评分</string>
     <string name="game_sort_release_date_short">发行时间</string>
+    <string name="manual_storage_title">手动迁移</string>
+    <string name="manual_storage_to_public">应用专属目录 → 公共目录</string>
+    <string name="manual_storage_to_private">公共目录 → 应用专属目录</string>
+    <string name="manual_storage_start">开始迁移</string>
+    <string name="manual_storage_confirm">迁移已安装的游戏、存档和存档备份。外部链接的游戏目录不移动。\n\n公共目录：%1$s\n专属游戏目录：%2$s\n专属存档目录：%3$s\n\n请预留足够空间，迁移期间不要修改文件。同名内容冲突时停止。校验通过后切换储存位置并删除原件。卸载应用会删除专属目录中的文件。</string>
+    <string name="manual_storage_empty">来源目录没有可迁移的数据。储存位置未更改。</string>
+    <string name="manual_storage_conflict">无法安全迁移“%1$s”。请检查同名文件或链接。未覆盖文件，原件已保留。</string>
+    <string name="manual_storage_unavailable">请检查储存权限，确认公共目录可用且与应用专属目录分开。</string>
+    <string name="manual_storage_done">已迁移 %1$s 项，储存位置已切换。</string>
+    <string name="manual_storage_retained">已切换储存位置。%1$s 项原件有变化或未能清理，请核对两边的文件。</string>
+    <string name="manual_storage_failed">迁移未完成。请检查剩余空间、权限和来源文件后重试。</string>
     <string name="public_storage_migrating">正在将存档和备份迁移到共享存储…</string>
     <string name="public_storage_migration_preparing">正在准备文件…</string>
     <string name="public_storage_migration_done">共享存储已准备就绪。</string>

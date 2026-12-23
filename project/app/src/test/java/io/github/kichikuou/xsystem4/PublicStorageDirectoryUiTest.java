@@ -117,6 +117,33 @@ public class PublicStorageDirectoryUiTest {
     }
 
     @Test
+    public void manualMigrationShowsBothDirectionsAndCancelKeepsLocation() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        enableSharedStorage(context);
+        try (ActivityController<SettingsActivity> controller =
+                     Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            SettingsActivity activity = controller.get();
+            activity.findViewById(R.id.row_settings_storage).performClick();
+            AlertDialog storage = ShadowAlertDialog.getLatestAlertDialog();
+            storage.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog directions = ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(2, directions.getListView().getCount());
+            assertEquals(activity.getString(R.string.manual_storage_to_public),
+                    directions.getListView().getItemAtPosition(0));
+            assertEquals(activity.getString(R.string.manual_storage_to_private),
+                    directions.getListView().getItemAtPosition(1));
+            Shadows.shadowOf(directions).clickOnItem(1);
+            AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(Shadows.shadowOf(confirm).getMessage().toString().contains(
+                    AppStorage.INSTANCE.sharedStoragePath(context)));
+            confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(AppSettings.INSTANCE.prefersPublicStorage(context));
+        }
+    }
+
+    @Test
     public void storageLocationDialogOffersDirectoryPickerAndManualInput() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         enableSharedStorage(context);

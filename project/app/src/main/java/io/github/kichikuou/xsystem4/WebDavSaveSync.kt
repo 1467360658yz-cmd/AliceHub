@@ -169,7 +169,7 @@ object WebDavSaveSync {
         Thread(r, "AliceHub-WebDavSync").apply { isDaemon = true }
     }
 
-    private fun <T> withCrossProcessSyncLock(context: Context, action: () -> T): T = synchronized(syncLock) {
+    internal fun <T> withCrossProcessSyncLock(context: Context, action: () -> T): T = synchronized(syncLock) {
         val current = Thread.currentThread()
         if (lockOwnerThread === current) {
             return@synchronized action()

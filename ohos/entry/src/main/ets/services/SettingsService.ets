@@ -513,6 +513,26 @@ export class SettingsService {
     this.saveGlobalSettings(next);
   }
 
+  // Source cleanup depends on a durable preference, unlike ordinary UI toggles.
+  public async commitMigratedStorage(toPublic: boolean): Promise<void> {
+    const next: GlobalSettings = this.getGlobalSettings();
+    const store: preferences.Preferences | null = this.prefStore;
+    if (store === null) {
+      throw new Error('无法保存储存位置');
+    }
+    next.prefersPublicStorage = toPublic;
+    next.savesMigratedToPublicRoot = toPublic ? next.publicStorageDirPath : '';
+    store.putSync(KEY_GLOBAL, JSON.stringify(next));
+    try {
+      await store.flush();
+    } catch (err) {
+      store.putSync(KEY_GLOBAL, JSON.stringify(this.globalCache));
+      throw new Error('无法保存储存位置，已保留原件');
+    }
+    this.globalCache = next;
+    this.syncReactiveAppStorage(true);
+  }
+
   public setPublicStoragePreference(prefersPublic: boolean): void {
     const next: GlobalSettings = this.getGlobalSettings();
     next.prefersPublicStorage = prefersPublic;

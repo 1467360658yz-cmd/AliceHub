@@ -881,6 +881,17 @@
     <string name="game_sort_name_short">Name</string>
     <string name="game_sort_rating_short">Score</string>
     <string name="game_sort_release_date_short">Release date</string>
+    <string name="manual_storage_title">Move existing data</string>
+    <string name="manual_storage_to_public">App storage → Shared storage</string>
+    <string name="manual_storage_to_private">Shared storage → App storage</string>
+    <string name="manual_storage_start">Move data</string>
+    <string name="manual_storage_confirm">Move installed games, saves and save backups. Linked game folders stay in place.\n\nShared folder — %1$s\nPrivate games — %2$s\nPrivate saves — %3$s\n\nLeave enough free space and avoid editing files during the move. Conflicts stop the move. After verification the app switches storage and removes originals. Uninstalling deletes app-specific files.</string>
+    <string name="manual_storage_empty">No data to move. Storage location unchanged.</string>
+    <string name="manual_storage_conflict">Cannot safely move “%1$s”. Check for conflicting names or links. Originals were kept.</string>
+    <string name="manual_storage_unavailable">Check storage permission and choose an available shared folder separate from app storage.</string>
+    <string name="manual_storage_done">Moved %1$s items and switched storage.</string>
+    <string name="manual_storage_retained">Storage switched. %1$s originals changed or could not be removed. Check both folders.</string>
+    <string name="manual_storage_failed">Move incomplete. Check free space, permissions and source files before retrying.</string>
     <string name="public_storage_migrating">Moving saves and backups to shared storage…</string>
     <string name="public_storage_migration_preparing">Preparing files…</string>
     <string name="public_storage_migration_done">Shared storage is ready.</string>

@@ -922,13 +922,15 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             return existing to snap
         }
 
-        internal fun startVerifiedStorageMigration(activity: Activity, retry: Boolean = false, onComplete: () -> Unit): Boolean {
+        internal fun startVerifiedStorageMigration(
+            activity: Activity, retry: Boolean = false, manualToPublic: Boolean? = null, onComplete: () -> Unit
+        ): Boolean {
             if (SharedStorageMigration.attach(activity, onComplete)) return true
             if (savedGameList?.canRelocateStorage() == false || SaveManagerActivity.hasActiveSaveOperation() ||
                 UncensoredPatchManager.isAnyDownloading() ||
                 GameCatalog.isGameProcessRunning(activity)
             ) return false
-            SharedStorageMigration.start(activity, retry, onFinished = {
+            SharedStorageMigration.start(activity, retry, manualToPublic = manualToPublic, onFinished = {
                 savedGameList?.close()
                 savedGameList = null
                 GameList.clearStartupCache(activity)

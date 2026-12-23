@@ -874,6 +874,17 @@
     <string name="game_sort_name_short">名前</string>
     <string name="game_sort_rating_short">評価</string>
     <string name="game_sort_release_date_short">発売日</string>
+    <string name="manual_storage_title">データを手動で移行</string>
+    <string name="manual_storage_to_public">アプリ専用 → 共有ストレージ</string>
+    <string name="manual_storage_to_private">共有 → アプリ専用ストレージ</string>
+    <string name="manual_storage_start">移行を開始</string>
+    <string name="manual_storage_confirm">インストール済みのゲーム、セーブとバックアップを移行します。外部リンク先のゲームは移動しません。\n\n共有フォルダ：%1$s\n専用ゲーム：%2$s\n専用セーブ：%3$s\n\n十分な空き容量を確保し、移行中はファイルを編集しないでください。同名の内容が異なる場合は中止します。確認後に保存先を切り替え、元のデータを削除します。アンインストールすると専用データは消えます。</string>
+    <string name="manual_storage_empty">移行するデータはありません。保存先は変更していません。</string>
+    <string name="manual_storage_conflict">「%1$s」を移行できません。同名ファイルやリンクを確認してください。元のデータは保持されています。</string>
+    <string name="manual_storage_unavailable">権限と共有フォルダを確認してください。アプリ専用フォルダとは別の場所を指定してください。</string>
+    <string name="manual_storage_done">%1$s 件を移行し、保存先を切り替えました。</string>
+    <string name="manual_storage_retained">保存先を切り替えました。変更または削除できなかった元のデータが %1$s 件あります。両方のフォルダを確認してください。</string>
+    <string name="manual_storage_failed">移行が完了しませんでした。空き容量、権限と元のファイルを確認してください。</string>
     <string name="public_storage_migrating">セーブとバックアップを共有ストレージに移動しています…</string>
     <string name="public_storage_migration_preparing">ファイルを準備しています…</string>
     <string name="public_storage_migration_done">共有ストレージの準備ができました。</string>

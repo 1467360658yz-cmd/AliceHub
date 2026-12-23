@@ -57,6 +57,7 @@ class SettingsActivity : ThemedActivity() {
     private companion object {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val SETTINGS_LINK_DIR_REQ = 41
+        private const val STATE_MANUAL_PERMISSION = "manual_storage_permission"
         private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
         private const val STATE_PENDING_PUBLIC_DIR_PERMISSION = "STATE_PENDING_PUBLIC_DIR_PERMISSION"
     }
@@ -75,6 +76,7 @@ class SettingsActivity : ThemedActivity() {
     private var skipInitialResumeRefresh: Boolean = false
     private var clearingCache: Boolean = false
     private var scanningCacheForClear: Boolean = false
+    private var pendingManualMigration = false
     private var pendingLinkAfterStoragePermission: Boolean = false
     private var pendingPublicStorageDirectoryAfterPermission: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
@@ -103,6 +105,7 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingManualMigration = savedInstanceState?.getBoolean(STATE_MANUAL_PERMISSION) == true
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         pendingPublicStorageDirectoryAfterPermission =
             savedInstanceState?.getBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION) == true
@@ -239,6 +242,7 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_MANUAL_PERMISSION, pendingManualMigration)
         outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
         outState.putBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION, pendingPublicStorageDirectoryAfterPermission)
     }
@@ -265,7 +269,11 @@ class SettingsActivity : ThemedActivity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grantResults)
         if (code == STORAGE_PERMISSION_REQUEST) {
-            if (pendingLinkAfterStoragePermission) {
+            if (pendingManualMigration) {
+                pendingManualMigration = false
+                if (AppStorage.hasPermission(this)) showManualStorageMigration()
+                else Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+            } else if (pendingLinkAfterStoragePermission) {
                 pendingLinkAfterStoragePermission = false
                 refreshStorageLabel()
                 if (AppStorage.hasPermission(this)) {
@@ -286,7 +294,11 @@ class SettingsActivity : ThemedActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == STORAGE_PERMISSION_REQUEST) {
-            if (pendingLinkAfterStoragePermission) {
+            if (pendingManualMigration) {
+                pendingManualMigration = false
+                if (AppStorage.hasPermission(this)) showManualStorageMigration()
+                else Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+            } else if (pendingLinkAfterStoragePermission) {
                 pendingLinkAfterStoragePermission = false
                 refreshStorageLabel()
                 if (AppStorage.hasPermission(this)) {
@@ -473,6 +485,7 @@ class SettingsActivity : ThemedActivity() {
         options.findViewById<TextView>(R.id.storage_option_private).setText(R.string.storage_option_app_directory)
         val shown = AlertDialog.Builder(this)
             .setTitle(R.string.storage_location)
+            .setNeutralButton(R.string.manual_storage_title) { _, _ -> showManualStorageMigration() }
             .setView(UiKit.dialogContent(this, options))
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.ok) { _, _ ->
@@ -519,6 +532,47 @@ class SettingsActivity : ThemedActivity() {
         dialog = shown
         trackDialog(shown)
         shown.show()
+    }
+
+    private fun showManualStorageMigration() {
+        if (isFinishing || isDestroyed) return
+        if (PublicStorageDirectoryUi.isStorageRelocationBusyIgnoringGameProcess() || clearingCache) {
+            Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!AppStorage.hasPermission(this)) {
+            pendingManualMigration = requestSharedStorageAccess()
+            return
+        }
+        val directions = arrayOf(getString(R.string.manual_storage_to_public), getString(R.string.manual_storage_to_private))
+        trackDialog(AlertDialog.Builder(this)
+            .setTitle(R.string.manual_storage_title)
+            .setItems(directions) { _, which ->
+                if (isFinishing || isDestroyed) return@setItems
+                val shared = AppStorage.sharedStoragePath(this)
+                val message = getString(R.string.manual_storage_confirm, shared,
+                    AppStorage.privateGamesPath(this), AppStorage.privateSavesPath(this))
+                trackDialog(AlertDialog.Builder(this)
+                    .setTitle(directions[which])
+                    .setMessage(message)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.manual_storage_start) { _, _ ->
+                        ensureGameNotRunning(this) {
+                            if (isFinishing || isDestroyed) return@ensureGameNotRunning
+                            if (shared != AppStorage.sharedStoragePath(this) || !AppStorage.hasPermission(this)) {
+                                Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+                            } else if (clearingCache || PublicStorageDirectoryUi.isStorageRelocationBusy(this) ||
+                                !LauncherActivity.startVerifiedStorageMigration(
+                                    this, manualToPublic = which == 0, onComplete = ::refreshStorageLabel
+                                )
+                            ) {
+                                Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.create()).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .create()).show()
     }
 
     private fun showPublicStorageDirectoryDialog() {
