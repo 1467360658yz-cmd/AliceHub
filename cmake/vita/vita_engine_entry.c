@@ -254,11 +254,32 @@ int main(int argc, char **argv)
     bool has_xs4_mod_cfg = (game->engine == HUB_XSYSTEM4) &&
                            ((size_t)snprintf(xs4_mod_cfg, sizeof(xs4_mod_cfg), "%s/modifier_config.json", xs4_home) < sizeof(xs4_mod_cfg));
 
-    char xs35_font_scale[16] = {0};
-    if (game->engine == HUB_XSYSTEM35) {
-        int font_scale = hub_game_font_scale_get(game_dir);
+    char xs4_font_scale[16] = {0}, xs4_letter[16] = {0}, xs4_line[16] = {0};
+    const char *xs4_overflow = NULL;
+    char xs35_font_scale[16] = {0}, xs35_letter[16] = {0}, xs35_line[16] = {0};
+    const char *xs35_overflow = NULL;
+    if (game->engine == HUB_XSYSTEM4) {
+        HubFontAdjustmentConfig fadj = hub_game_font_adj_get(game_dir, "default");
+        if (fadj.font_scale_pct != HUB_FONT_SCALE_DEFAULT)
+            snprintf(xs4_font_scale, sizeof(xs4_font_scale), "%d", fadj.font_scale_pct);
+        if (fadj.letter_spacing_pct != HUB_FONT_SPACING_DEFAULT)
+            snprintf(xs4_letter, sizeof(xs4_letter), "%d", fadj.letter_spacing_pct);
+        if (fadj.line_spacing_pct != HUB_FONT_SPACING_DEFAULT)
+            snprintf(xs4_line, sizeof(xs4_line), "%d", fadj.line_spacing_pct);
+        if (!fadj.overflow_guard)
+            xs4_overflow = "0";
+    } else if (game->engine == HUB_XSYSTEM35) {
+        HubFontAdjustmentConfig fadj = hub_game_font_adj_get(game_dir, "default");
+        int font_scale = fadj.font_scale_pct != HUB_FONT_SCALE_DEFAULT
+            ? fadj.font_scale_pct : hub_game_font_scale_get(game_dir);
         if (font_scale != HUB_FONT_SCALE_DEFAULT)
             snprintf(xs35_font_scale, sizeof(xs35_font_scale), "%d", font_scale);
+        if (fadj.letter_spacing_pct != HUB_FONT_SPACING_DEFAULT)
+            snprintf(xs35_letter, sizeof(xs35_letter), "%d", fadj.letter_spacing_pct);
+        if (fadj.line_spacing_pct != HUB_FONT_SPACING_DEFAULT)
+            snprintf(xs35_line, sizeof(xs35_line), "%d", fadj.line_spacing_pct);
+        if (!fadj.overflow_guard)
+            xs35_overflow = "0";
     }
 
     char audio_mixer_env[64] = {0};
@@ -302,7 +323,14 @@ int main(int argc, char **argv)
     vita_set_env_if("XSYSTEM35_FONT_MINCHO", vita_optional_asset(xs35_mincho, "fonts/mincho.ttf", "fonts/HanaMinA.ttf"));
     vita_set_env_if("XSYSTEM35_FONT_FALLBACK", vita_optional_asset(xs35_fallback, "fonts/HanaMinA.ttf", NULL));
     vita_set_env_if("XSYSTEM35_MODIFIER_GAME", (mod_game && *mod_game) ? mod_game : NULL);
+    vita_set_env_if("XSYS4_FONT_SCALE", xs4_font_scale[0] ? xs4_font_scale : NULL);
+    vita_set_env_if("XSYS4_LETTER_SPACING", xs4_letter[0] ? xs4_letter : NULL);
+    vita_set_env_if("XSYS4_LINE_SPACING", xs4_line[0] ? xs4_line : NULL);
+    vita_set_env_if("XSYS4_OVERFLOW_GUARD", xs4_overflow);
     vita_set_env_if("XSYS35_FONT_SCALE", xs35_font_scale[0] ? xs35_font_scale : NULL);
+    vita_set_env_if("XSYS35_LETTER_SPACING", xs35_letter[0] ? xs35_letter : NULL);
+    vita_set_env_if("XSYS35_LINE_SPACING", xs35_line[0] ? xs35_line : NULL);
+    vita_set_env_if("XSYS35_OVERFLOW_GUARD", xs35_overflow);
     vita_set_env_if("ALICEHUB_AUDIO_MIXER", audio_mixer_env[0] ? audio_mixer_env : NULL);
     vita_set_env_if("ALICEHUB_SYSTEM3_DATA_DIR", "app0:/assets");
     vita_set_env_if("ALICEHUB_TARGET_FPS", target_fps_str[0] ? target_fps_str : NULL);

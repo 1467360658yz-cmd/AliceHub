@@ -5703,6 +5703,10 @@ static void refresh_font_in_current_context(void)
 		if (p->widget && p->widget->text && p->widget->text->size > 0) {
 			parts_widget_rebuild_label(p);
 		}
+		if (p->text_box_label && p->text_box_label->type == PARTS_TEXT) {
+			parts_text_rerender_all(p, &p->text_box_label->text);
+			parts_component_dirty(p);
+		}
 		for (int st = 0; st < PARTS_NR_STATES; st++) {
 			struct parts_state *s = &p->states[st];
 			if (s->type == PARTS_TEXT) {

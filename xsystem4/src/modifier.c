@@ -3800,6 +3800,15 @@ static void maybe_load_initial_modifier_config(void)
 		mask |= LOCK_DISABLE_STREAMER_MODE;
 	int font_pct = cjson_get_per_game_scale(root, "game_font_scale_pct", ui_game_key, 100, clamp_font_scale_pct);
 	int sb_pct   = cjson_get_per_game_scale(root, "game_scrollbar_scale_pct", ui_game_key, 100, clamp_scrollbar_scale_pct);
+	{
+		const char *env_font = getenv("XSYS4_FONT_SCALE");
+		if (env_font && env_font[0]) {
+			char *end = NULL;
+			long v = strtol(env_font, &end, 10);
+			if (end != env_font && v > 0 && v <= 1000)
+				font_pct = clamp_font_scale_pct((int)v);
+		}
+	}
 	free(ui_game_key);
 
 	bool apply_initial_scale = false;
@@ -9042,6 +9051,17 @@ void modifier_on_ain_init(void)
 {
 	s_in_modifier_frame = false;
 	s_frame_tick = 0;
+	int init_font_pct = 0;
+	int init_sb_pct = 0;
+	bool apply_ui_scale = false;
+	const char *env_font = getenv("XSYS4_FONT_SCALE");
+	int env_font_pct = 0;
+	if (env_font && env_font[0]) {
+		char *end = NULL;
+		long v = strtol(env_font, &end, 10);
+		if (end != env_font && v > 0 && v <= 1000)
+			env_font_pct = clamp_font_scale_pct((int)v);
+	}
 	pthread_mutex_lock(&g_mod_mutex);
 	g_vm_ready_cached = false;
 #ifndef __EMSCRIPTEN__
@@ -9050,8 +9070,25 @@ void modifier_on_ain_init(void)
 	free(g_cached_live_state_json);
 	g_cached_live_state_json = NULL;
 	modifier_clear_actions_locked();
+	if (g_has_ui_scale_init) {
+		init_font_pct = g_font_scale_pct;
+		init_sb_pct = g_scrollbar_scale_pct;
+		apply_ui_scale = true;
+	} else if (env_font_pct > 0) {
+		g_font_scale_pct = env_font_pct;
+		init_font_pct = env_font_pct;
+		init_sb_pct = g_scrollbar_scale_pct;
+		apply_ui_scale = true;
+	}
 	pthread_cond_broadcast(&g_mod_cond);
 	pthread_mutex_unlock(&g_mod_mutex);
+	if (apply_ui_scale) {
+		s_applied_font_scale_pct = init_font_pct;
+		s_applied_scrollbar_scale_pct = init_sb_pct;
+		parts_set_modifier_font_scale(init_font_pct);
+		gfx_set_modifier_font_scale(init_font_pct);
+		parts_set_modifier_scrollbar_scale(init_sb_pct);
+	}
 	/* Must reset s_vm_ready_published / s_mod_seen_ver on vm_reset() so the
 	 * first modifier_on_frame() after loading a save re-publishes g_vm_ready_cached. */
 	s_vm_ready_published = false;
@@ -9183,8 +9220,12 @@ void modifier_end_session(void)
 	int init_line_pct = 100;
 	int init_overflow_guard = 1;
 	const char *env_font = getenv("XSYS4_FONT_SCALE");
-	if (env_font && env_font[0])
-		init_font_pct = clamp_font_scale_pct(atoi(env_font));
+	if (env_font && env_font[0]) {
+		char *end = NULL;
+		long v = strtol(env_font, &end, 10);
+		if (end != env_font && v > 0 && v <= 1000)
+			init_font_pct = clamp_font_scale_pct((int)v);
+	}
 	const char *env_letter = getenv("XSYS4_LETTER_SPACING");
 	if (env_letter && env_letter[0])
 		init_letter_pct = atoi(env_letter);

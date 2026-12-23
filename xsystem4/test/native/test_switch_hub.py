@@ -6118,12 +6118,18 @@ int main(void)
         plat_win32 = (HUB / "platform_win32.c").read_text(encoding="utf-8")
         details_c = (HUB / "details.c").read_text(encoding="utf-8")
 
-        for src in (launcher, plat_linux, plat_win32):
+        vita_entry = (HUB.parent.parent / "vita/vita_engine_entry.c").read_text(encoding="utf-8")
+        for src in (launcher, plat_linux, plat_win32, vita_entry):
             self.assertIn("XSYS35_FONT_SCALE", src)
+            self.assertIn("XSYS4_FONT_SCALE", src)
+            self.assertIn("XSYS4_LETTER_SPACING", src)
+            self.assertIn("XSYS4_LINE_SPACING", src)
+            self.assertIn("XSYS4_OVERFLOW_GUARD", src)
+            self.assertIn("hub_game_font_adj_get(", src)
             self.assertIn("hub_game_font_scale_get(", src)
         self.assertIn('setenv("ALICEHUB_GAME_DIR"', launcher)
         self.assertIn('"details.font_scale"', details_c)
-        self.assertIn("hub_game_font_scale_set(dir, next)", details_c)
+        self.assertIn('hub_game_font_adj_set(dir, "default", &norm)', details_c)
 
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test_font_scale_model"
@@ -6189,20 +6195,28 @@ int main(void)
     assert(hub_game_font_scale_set(dir, 999));
     assert(hub_game_font_scale_get(dir) == HUB_FONT_SCALE_MAX);
 
-    /* Instance copy ignores .alicehub_font_scale (and .tmp/.bak) */
+    /* Instance copy ignores .alicehub_font_scale and .alicehub_font_adj (and .tmp/.bak) */
     char tmp_path[HUB_PATH_SIZE], bak_path[HUB_PATH_SIZE];
     snprintf(tmp_path, sizeof(tmp_path), "%s/" HUB_FONT_SCALE_SETTING ".tmp", dir);
     snprintf(bak_path, sizeof(bak_path), "%s/" HUB_FONT_SCALE_SETTING ".bak", dir);
     put_file(tmp_path, "90\n");
     put_file(bak_path, "95\n");
+    HubFontAdjustmentConfig src_adj = {130, 110, 115, false};
+    assert(hub_game_font_adj_set(dir, "default", &src_adj));
     HubGame src;
     assert(hub_game_init(&src, HUB_XSYSTEM35, "Escalayer"));
     assert(hub_instance_copy("root", &src, "Escalayer-2", NULL) == HUB_INSTANCE_OK);
     const char *copy_dir = "root/xsystem35/games/Escalayer-2";
-    char copy_cfg[HUB_PATH_SIZE];
+    char copy_cfg[HUB_PATH_SIZE], copy_adj[HUB_PATH_SIZE];
     snprintf(copy_cfg, sizeof(copy_cfg), "%s/" HUB_FONT_SCALE_SETTING, copy_dir);
+    snprintf(copy_adj, sizeof(copy_adj), "%s/" HUB_FONT_ADJ_SETTING, copy_dir);
     assert(access(copy_cfg, F_OK) != 0);
+    assert(access(copy_adj, F_OK) != 0);
     assert(hub_game_font_scale_get(copy_dir) == 100);
+    HubFontAdjustmentConfig copy_got = hub_game_font_adj_get(copy_dir, "default");
+    assert(hub_font_adj_is_default(&copy_got));
+    HubFontAdjustmentConfig def_adj = hub_font_adj_defaults();
+    assert(hub_game_font_adj_set(dir, "default", &def_adj));
 
     /* Setting default (100) removes file & .bak */
     assert(hub_game_font_scale_set(dir, 100));
@@ -6218,8 +6232,9 @@ int main(void)
             )
             subprocess.run([str(exe)], cwd=tmp, check=True)
 
-            # Real compiled C test of details.c: Font size row appears ONLY for HUB_XSYSTEM35,
-            # navigates to details.font_scale, and persists the selected preset to .alicehub_font_scale.
+            # Real compiled C test of details.c: Font size / typography row appears for BOTH
+            # HUB_XSYSTEM35 and HUB_XSYSTEM4 (Issue #445 Dohna Dohna), persists to
+            # .alicehub_font_adj (+ .alicehub_font_scale) and syncs .alicehub-display.json.
             details_exe = Path(tmp) / "test_details_font_scale"
             subprocess.run(
                 ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
@@ -6282,13 +6297,28 @@ static const HubScreen *find_screen(const char *id)
             return screens[i];
     return NULL;
 }
+static void write_text(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+    assert(fp && fputs(text, fp) >= 0 && !fclose(fp));
+}
+static void read_text(const char *path, char *out, size_t cap)
+{
+    FILE *fp = fopen(path, "rb");
+    assert(fp != NULL);
+    size_t n = fread(out, 1, cap - 1, fp);
+    fclose(fp);
+    out[n] = '\0';
+}
 
 int main(void)
 {
     hub_language_apply(HUB_LANG_EN, 0);
     assert(!mkdir("root/xsystem4", 0700));
     assert(!mkdir("root/xsystem4/games", 0700));
-    assert(!mkdir("root/xsystem4/games/Rance10", 0700));
+    assert(!mkdir("root/xsystem4/games/DohnaDohna", 0700));
+    assert(!mkdir("root/xsystem4/saves", 0700));
+    assert(!mkdir("root/xsystem4/saves/DohnaDohna", 0700));
     assert(!mkdir("root/system3", 0700));
     assert(!mkdir("root/system3/games", 0700));
     assert(!mkdir("root/system3/games/Rance1", 0700));
@@ -6320,30 +6350,74 @@ int main(void)
     assert(details->input(NULL, &focus, &s35, HUB_CONFIRM));
     assert(!strcmp(last_pushed, "details.font_scale"));
 
-    /* Picking index 4 (130%) persists to .alicehub_font_scale and pops */
+    /* Typography editor has 5 rows: Font size, Letter spacing, Line spacing, Overflow guard, Restore default */
     size_t fs_focus = 999;
     font_screen->draw(NULL, &fs_focus, &s35);
-    assert(fs_focus == 2); /* 100% */
-    assert(captured_count == 7);
-    fs_focus = 4; /* 130% */
-    pop_calls = 0;
-    assert(font_screen->input(NULL, &fs_focus, &s35, HUB_CONFIRM));
-    assert(pop_calls == 1);
+    assert(fs_focus == 0);
+    assert(captured_count == 5);
+    /* Step +5% six times (100 -> 130%) persists to .alicehub_font_adj and .alicehub_font_scale */
+    for (int step = 0; step < 6; ++step)
+        assert(font_screen->input(NULL, &fs_focus, &s35, HUB_RIGHT));
     assert(hub_game_font_scale_get("root/xsystem35/games/Escalayer") == 130);
+    HubFontAdjustmentConfig s35_cfg = hub_game_font_adj_get("root/xsystem35/games/Escalayer", "default");
+    assert(s35_cfg.font_scale_pct == 130);
 
     /* Redrawing details shows updated 130% */
     focus = 0;
     details->draw(NULL, &focus, &s35);
     assert(!strcmp(captured_subtitles[font_idx], "130%"));
 
-    /* System 4 and System 3 do NOT show Font size row */
-    HubGame s4, s3;
-    assert(hub_game_init(&s4, HUB_XSYSTEM4, "Rance10"));
-    assert(hub_game_init(&s3, HUB_SYSTEM3, "Rance1"));
+    /* System 4 (Dohna Dohna) ALSO shows Font size row, reads legacy .alicehub-display.json,
+       persists typography adjustments, and keeps .alicehub-display.json in sync! */
+    write_text("root/xsystem4/saves/DohnaDohna/.alicehub-display.json",
+               "{\"version\":1,\"font\":125,\"scrollbar\":175}\n");
+    HubGame s4;
+    assert(hub_game_init(&s4, HUB_XSYSTEM4, "DohnaDohna"));
     hub_details_invalidate();
+    focus = 0;
     details->draw(NULL, &focus, &s4);
-    for (size_t i = 0; i < captured_count; ++i)
-        assert(strcmp(captured_titles[i], "Font size") != 0);
+    size_t s4_font_idx = 999;
+    for (size_t i = 0; i < captured_count; ++i) {
+        if (!strcmp(captured_titles[i], "Font size"))
+            s4_font_idx = i;
+    }
+    assert(s4_font_idx < captured_count);
+    assert(!strcmp(captured_subtitles[s4_font_idx], "125%"));
+
+    /* Adjust Font size (+5% -> 130%), Letter spacing (+5% -> 105%), Overflow guard (Off) */
+    fs_focus = 0;
+    assert(font_screen->input(NULL, &fs_focus, &s4, HUB_RIGHT));
+    fs_focus = 1;
+    assert(font_screen->input(NULL, &fs_focus, &s4, HUB_RIGHT));
+    fs_focus = 3;
+    assert(font_screen->input(NULL, &fs_focus, &s4, HUB_CONFIRM));
+
+    HubFontAdjustmentConfig s4_cfg = hub_game_font_adj_get("root/xsystem4/games/DohnaDohna", "default");
+    assert(s4_cfg.font_scale_pct == 130);
+    assert(s4_cfg.letter_spacing_pct == 105);
+    assert(s4_cfg.line_spacing_pct == 100);
+    assert(s4_cfg.overflow_guard == false);
+    char disp_buf[128];
+    read_text("root/xsystem4/saves/DohnaDohna/.alicehub-display.json", disp_buf, sizeof(disp_buf));
+    assert(strstr(disp_buf, "\"font\":130") != NULL);
+    assert(strstr(disp_buf, "\"scrollbar\":175") != NULL);
+
+    /* Details summary reflects custom typography */
+    focus = 0;
+    details->draw(NULL, &focus, &s4);
+    assert(!strcmp(captured_subtitles[s4_font_idx], "130% · Custom"));
+
+    /* HUB_ACTION resets everything back to default and syncs .alicehub-display.json font to 100 */
+    assert(font_screen->input(NULL, &fs_focus, &s4, HUB_ACTION));
+    s4_cfg = hub_game_font_adj_get("root/xsystem4/games/DohnaDohna", "default");
+    assert(hub_font_adj_is_default(&s4_cfg));
+    read_text("root/xsystem4/saves/DohnaDohna/.alicehub-display.json", disp_buf, sizeof(disp_buf));
+    assert(strstr(disp_buf, "\"font\":100") != NULL);
+    assert(strstr(disp_buf, "\"scrollbar\":175") != NULL);
+
+    /* System 3 still does NOT show Font size row */
+    HubGame s3;
+    assert(hub_game_init(&s3, HUB_SYSTEM3, "Rance1"));
     hub_details_invalidate();
     details->draw(NULL, &focus, &s3);
     for (size_t i = 0; i < captured_count; ++i)
@@ -6355,6 +6429,155 @@ int main(void)
                 check=True,
             )
             subprocess.run([str(details_exe)], cwd=tmp, check=True)
+
+            # Real compiled C test of runtime_menu_system4.c: main-menu Text scale (FONT_SCALE)
+            # and Typography submenu stay in sync via .alicehub_font_adj so toggling overflow guard
+            # after changing main-menu Text scale never reverts the font size.
+            mock = Path(tmp) / "mock_inc"
+            mock.mkdir()
+            (mock / "SDL.h").write_text(
+                "#pragma once\n"
+                "#include <stddef.h>\n"
+                "#include <stdint.h>\n"
+                "#include <string.h>\n"
+                "#define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))\n"
+                "static inline size_t SDL_strlcpy(char *d, const char *s, size_t n) {\n"
+                "  size_t l = strlen(s); if (n) { size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = 0; } return l;\n"
+                "}\n"
+                "typedef struct SDL_Surface SDL_Surface;\n"
+                "typedef struct SDL_Renderer SDL_Renderer;\n"
+                "typedef struct SDL_Event { uint32_t type; } SDL_Event;\n",
+                encoding="utf-8",
+            )
+            (mock / "mixer.h").write_text(
+                "#pragma once\n#include <stdbool.h>\n"
+                "#define MIXER_USER_MUTE_MASTER 1u\n#define MIXER_USER_MUTE_BGM 2u\n"
+                "#define MIXER_USER_MUTE_SE 4u\n#define MIXER_USER_MUTE_VOICE 8u\n"
+                "struct mixer_user_state { int master_pct, bgm_pct, se_pct, voice_pct; unsigned mute_mask; bool has_voice, dirty; };\n"
+                "void mixer_get_user_volumes(struct mixer_user_state *out);\n"
+                "void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask);\n",
+                encoding="utf-8",
+            )
+            (mock / "quicksave.h").write_text(
+                "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
+                "#define QUICKSAVE_MAX_SLOTS 10\n"
+                "char *quicksave_list_json(void);\n"
+                "bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size);\n"
+                "char *quicksave_delete_json(int slot);\n",
+                encoding="utf-8",
+            )
+            (mock / "savedata.h").write_text(
+                "#pragma once\n#include <stdbool.h>\n#include <stdio.h>\n"
+                "FILE *atomic_save_open(const char *p, const char *m, char **t);\n"
+                "bool atomic_save_commit(FILE *fp, const char *p, char *t, bool b);\n"
+                "void atomic_save_abort(FILE *fp, char *t);\n",
+                encoding="utf-8",
+            )
+            rm_exe = Path(tmp) / "test_runtime_menu4_font_sync"
+            subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(mock), "-I", str(HUB), "-I", str(ENGINE / "include"),
+                 str(HUB / "runtime_menu_system4.c"),
+                 str(HUB / "model.c"),
+                 str(ENGINE / "src/cJSON.c"),
+                 "-x", "c", "-", "-o", str(rm_exe)],
+                input=r"""
+#include "runtime_menu.h"
+#include "runtime_menu_engines.h"
+#include "model.h"
+#include "mixer.h"
+#include "modifier_api.h"
+#include "quicksave.h"
+#include "savedata.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static const SwitchMenu *captured_menu;
+static int live_font = 100, live_sb = 100;
+static char last_live_action[256];
+
+bool switch_menu_poll(const SwitchMenu *menu, void *c) { (void)c; captured_menu = menu; return true; }
+bool switch_menu_confirm_dialog(const SwitchMenu *m, void *c, const char *t, const char *ms, const char *o, const char *ca, bool *out) { (void)m;(void)c;(void)t;(void)ms;(void)o;(void)ca;(void)out; return true; }
+bool switch_menu_info_dialog(const SwitchMenu *m, void *c, const char *t, const char *ms, const char *o) { (void)m;(void)c;(void)t;(void)ms;(void)o; return true; }
+bool switch_menu_capture(const SwitchMenu *m, void *c, char *f, size_t s) { (void)m;(void)c;(void)f;(void)s; return true; }
+bool gfx_switch_menu_present(void *c, SDL_Surface *p) { (void)c;(void)p; return true; }
+bool gfx_switch_menu_capture(void *c, const char *p) { (void)c;(void)p; return true; }
+FILE *atomic_save_open(const char *p, const char *m, char **t) { (void)p;(void)m;(void)t; return NULL; }
+bool atomic_save_commit(FILE *fp, const char *p, char *t, bool b) { (void)fp;(void)p;(void)t;(void)b; return false; }
+void atomic_save_abort(FILE *fp, char *t) { (void)fp;(void)t; }
+
+const char *modifier_api_current_game(void) { return "dohnadohna"; }
+bool modifier_api_has_streamer_mode(void) { return false; }
+bool modifier_api_get_ctrl_skip(void) { return false; }
+void modifier_api_set_ctrl_skip(bool v) { (void)v; }
+bool modifier_api_is_movie_playing(void) { return false; }
+void modifier_api_restart_game(void) {}
+void modifier_api_quit_game(void) {}
+int modifier_api_get_font_scale(void) { return live_font; }
+int modifier_api_get_scrollbar_scale(void) { return live_sb; }
+void modifier_api_set_ui_scale(int f, int s) { live_font = f; live_sb = s; }
+int modifier_api_get_game_speed(void) { return 100; }
+void modifier_api_set_game_speed(int pct) { (void)pct; }
+void modifier_api_reload_upscaler(void) {}
+void mixer_get_user_volumes(struct mixer_user_state *out) { memset(out, 0, sizeof(*out)); out->master_pct = 100; }
+void mixer_set_user_volumes(int m, int b, int s, int v, unsigned mask) { (void)m;(void)b;(void)s;(void)v;(void)mask; }
+char *quicksave_list_json(void) { return NULL; }
+bool quicksave_enqueue_async(bool is_load, int slot, char *err_buf, size_t err_size) { (void)is_load;(void)slot;(void)err_buf;(void)err_size; return false; }
+char *quicksave_delete_json(int slot) { (void)slot; return NULL; }
+char *modifier_api_get_live_state_json(void) { return NULL; }
+int modifier_api_get_game_lock_mask(const char *g) { (void)g; return 0; }
+void modifier_api_set_game_lock_mask(const char *g, int m) { (void)g;(void)m; }
+void modifier_api_apply_live_action(const char *json) { snprintf(last_live_action, sizeof(last_live_action), "%s", json ? json : ""); }
+
+int main(void)
+{
+    const char *gdir = "root/xsystem4/games/DohnaDohna";
+    assert(setenv("ALICEHUB_GAME_DIR", gdir, 1) == 0);
+    /* Start with 120% saved in Typography */
+    HubFontAdjustmentConfig init_cfg = {120, 100, 100, true};
+    assert(hub_game_font_adj_set(gdir, "default", &init_cfg));
+    live_font = 120;
+
+    switch_menu4_poll();
+    assert(captured_menu != NULL);
+
+    /* Main menu Text scale steps +5% (120 -> 125) and syncs .alicehub_font_adj */
+    SwitchMenuRow main_rows[SWITCH_MENU_ROWS];
+    size_t mn = captured_menu->options(NULL, false, main_rows);
+    int font_action = -1;
+    for (size_t i = 0; i < mn; ++i) {
+        if (strstr(main_rows[i].label, "Text scale"))
+            font_action = main_rows[i].action;
+    }
+    assert(font_action >= 0);
+    char status[SWITCH_MENU_STATUS] = {0};
+    captured_menu->activate(NULL, font_action, +1, status);
+    assert(live_font == 125);
+    HubFontAdjustmentConfig after_main = hub_game_font_adj_get(gdir, "default");
+    assert(after_main.font_scale_pct == 125);
+
+    /* Reopen menu, enter Typography page, toggle Overflow guard -> must keep 125% (never revert to 120%)! */
+    switch_menu4_poll();
+    SwitchMenuRow typo_rows[SWITCH_MENU_ROWS];
+    size_t tn = captured_menu->page_options(NULL, SWITCH_MENU_PAGE_TYPOGRAPHY, typo_rows);
+    assert(tn == 5);
+    assert(!strcmp(typo_rows[0].value, "125%"));
+    captured_menu->activate(NULL, typo_rows[3].action, +1, status); /* Overflow guard Off */
+    assert(live_font == 125);
+    assert(strstr(last_live_action, "\"fontScalePct\":125") != NULL);
+    assert(strstr(last_live_action, "\"overflowGuard\":false") != NULL);
+    HubFontAdjustmentConfig after_typo = hub_game_font_adj_get(gdir, "default");
+    assert(after_typo.font_scale_pct == 125 && after_typo.overflow_guard == false);
+    return 0;
+}
+""",
+                text=True,
+                check=True,
+            )
+            subprocess.run([str(rm_exe)], cwd=tmp, check=True)
 
 
 class SwitchAllCgSavesTest(unittest.TestCase):

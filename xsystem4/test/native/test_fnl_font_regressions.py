@@ -108,6 +108,8 @@ COMMON_HARNESS_PREFIX = r"""
 
 bool game_rance7_mg = false;
 bool gfx_text_advance_edges = false;
+static int g_mock_modifier_font_scale = 100;
+int gfx_get_modifier_font_scale(void) { return g_mock_modifier_font_scale; }
 
 struct rmap_cap {
     int w;
@@ -481,6 +483,90 @@ int main(void) {
 """
         out = _compile_and_run(harness)
         self.assertEqual(out.strip(), "CLEAN_AND_FALLBACK_OK")
+
+    def test_fnl_modifier_font_scale_smooth_fractional_sizing(self) -> None:
+        """Issue #445: .fnl bitmap fonts (e.g. Japanese Dohna Dohna) must scale smoothly
+        at arbitrary user font percentages instead of snapping back to coarse H/d steps."""
+        harness = COMMON_HARNESS_PREFIX + r"""
+int main(void) {
+    const unsigned nr_glyphs = 4100;
+    const unsigned idx_ren = fnl_char_to_index(0x906c);
+
+    // Single clean 96px face: integer divisors are 96, 48, 32, 24, 19.2, 16...
+    // Base size 24px -> 90%=22px, 110%=26px, 115%=28px, 125%=30px, 150%=36px.
+    struct synth_face faces[1] = {
+        { .height = 96, .uk = 20, .nr_glyphs = nr_glyphs },
+    };
+    faces[0].glyphs = calloc(nr_glyphs, sizeof(struct synth_glyph));
+    fill_solid_box_glyph(&faces[0].glyphs[idx_ren], 96, 64, 24, 72, 4, 60);
+
+    const char *path = "test_scale_fnl.fnl";
+    write_synth_fnl(path, faces, 1);
+    free_synth_faces(faces, 1);
+
+    struct fnl *fnl = fnl_open(path);
+    assert(fnl != NULL);
+    struct font *base = fnl_font_load(fnl, 0);
+    assert(base != NULL);
+
+    // At 100% scale, default integer-divisor selection is preserved (26px snaps to 96/4=24).
+    g_mock_modifier_font_scale = 100;
+    struct fnl_font_size *fs24 = (struct fnl_font_size*)base->get_size(base, 24.0f);
+    assert(fs24->denominator == 4 && fabsf(fs24->super.size - 24.0f) < 0.01f);
+    struct fnl_font_size *snap26 = (struct fnl_font_size*)base->get_size(base, 26.0f);
+    assert(snap26->denominator == 4 && fabsf(snap26->super.size - 24.0f) < 0.01f);
+
+    // At 115% scale, intermediate sizes (22, 26, 28, 30, 36, and upscaled 120) render at exact sizes.
+    g_mock_modifier_font_scale = 115;
+    struct fnl_font_size *fs28_a = (struct fnl_font_size*)base->get_size(base, 28.0f);
+    struct fnl_font_size *fs28_b = (struct fnl_font_size*)base->get_size(base, 28.0f);
+    assert(fs28_a != NULL && fs28_a == fs28_b); // pointer-stable cache hit!
+    assert(fs28_a->denominator == 0 && fabsf(fs28_a->super.size - 28.0f) < 0.01f);
+
+    struct glyph g28 = {0};
+    assert(base->get_glyph(&fs28_a->super, &g28, 0x906c, FONT_WEIGHT_NORMAL));
+    assert(g28.rect[FONT_WEIGHT_NORMAL].h == 28);
+    assert(fabsf(g28.advance - (64.0f * 28.0f / 96.0f)) < 0.02f);
+    struct rmap_cap *c28 = &g_caps[g28.t[FONT_WEIGHT_NORMAL].handle];
+    Rectangle r28 = g28.rect[FONT_WEIGHT_NORMAL];
+    assert(c28->px[(r28.y + 1) * c28->w + (r28.x + 8)] == 0);
+    assert(c28->px[(r28.y + 14) * c28->w + (r28.x + 8)] == 255);
+    assert(c28->px[(r28.y + 26) * c28->w + (r28.x + 8)] == 0);
+
+    // 90% (22px), 125% (30px), 150% (36px) all resolve smoothly without snapping to 24px or 32px
+    assert(fabsf(base->get_actual_size(base, 22.0f) - 22.0f) < 0.01f);
+    assert(fabsf(base->get_actual_size(base, 30.0f) - 30.0f) < 0.01f);
+    assert(fabsf(base->get_actual_size(base, 36.0f) - 36.0f) < 0.01f);
+    assert(fabsf(base->get_actual_size_round_down(base, 27.8f) - 27.0f) < 0.01f);
+
+    // Upscaling above source face height (96 -> 120px) also renders cleanly via area-box filter
+    struct fnl_font_size *fs120 = (struct fnl_font_size*)base->get_size(base, 120.0f);
+    assert(fs120->denominator == 0 && fabsf(fs120->super.size - 120.0f) < 0.01f);
+    struct glyph g120 = {0};
+    assert(base->get_glyph(&fs120->super, &g120, 0x906c, FONT_WEIGHT_NORMAL));
+    assert(g120.rect[FONT_WEIGHT_NORMAL].h == 120);
+    struct rmap_cap *c120 = &g_caps[g120.t[FONT_WEIGHT_NORMAL].handle];
+    Rectangle r120 = g120.rect[FONT_WEIGHT_NORMAL];
+    assert(c120->px[(r120.y + 5) * c120->w + (r120.x + 20)] == 0);
+    assert(c120->px[(r120.y + 60) * c120->w + (r120.x + 20)] == 255);
+
+    // Absurdly huge requested size still falls back safely to largest face (96)
+    struct fnl_font_size *huge = (struct fnl_font_size*)base->get_size(base, 50000.0f);
+    assert(fabsf(huge->super.size - 96.0f) < 0.01f);
+
+    int before_fini = g_fini_calls;
+    fnl_font_free(base);
+    // 12 integer sizes + 6 dynamic fractional sizes (28, 22, 30, 36, 27, 120) = 18
+    assert(g_fini_calls - before_fini == 18);
+    fnl_free(fnl);
+    free_caps();
+    remove(path);
+    puts("FNL_FRAC_SCALE_OK");
+    return 0;
+}
+"""
+        out = _compile_and_run(harness)
+        self.assertEqual(out.strip(), "FNL_FRAC_SCALE_OK")
 
 
 if __name__ == "__main__":

@@ -402,7 +402,7 @@ static const char *sys4_tr_mod(SwitchMenuLang lang, const char *en)
     return en;
 }
 
-static const int font_steps[] = {75, 90, 100, 110, 125, 150, 160};
+static const int font_steps[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 135, 140, 145, 150, 155, 160};
 static const int scrollbar_steps[] = {75, 100, 125, 150, 200, 250, 300};
 static const int speed_steps[] = {50, 75, 100, 125, 150, 200, 300, 400, 500};
 static char display_path[1024];
@@ -446,8 +446,7 @@ static void typo_ensure_loaded(void)
     else
         s_typo_cfg = hub_font_adj_defaults();
     int cur_fs = modifier_api_get_font_scale();
-    if (cur_fs >= HUB_FONT_SCALE_MIN && cur_fs <= HUB_FONT_SCALE_MAX &&
-        s_typo_cfg.font_scale_pct == HUB_FONT_SCALE_DEFAULT)
+    if (cur_fs >= HUB_FONT_SCALE_MIN && cur_fs <= HUB_FONT_SCALE_MAX)
         s_typo_cfg.font_scale_pct = cur_fs;
     hub_font_adj_normalize(&s_typo_cfg);
     s_typo_loaded = true;
@@ -1186,15 +1185,32 @@ void switch_menu4_load_display(const char *save_dir)
     if (launcher_scale && strcmp(launcher_scale, "1") == 0)
         return;
 #endif
+    int env_font_pct = 0;
+    const char *env_font = getenv("XSYS4_FONT_SCALE");
+    if (env_font && env_font[0]) {
+        char *end = NULL;
+        long v = strtol(env_font, &end, 10);
+        if (end != env_font && v > 0 && v <= 1000) {
+            if (v < 75) v = 75;
+            if (v > 160) v = 160;
+            env_font_pct = (int)v;
+        }
+    }
     FILE *fp = fopen(display_path, "rb");
-    if (!fp)
+    if (!fp) {
+        if (env_font_pct > 0)
+            modifier_api_set_ui_scale(env_font_pct, 100);
         return;
+    }
     char buf[128];
     size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
     bool complete = feof(fp) && !ferror(fp);
     fclose(fp);
-    if (!complete)
+    if (!complete) {
+        if (env_font_pct > 0)
+            modifier_api_set_ui_scale(env_font_pct, 100);
         return;
+    }
     buf[len] = 0;
     cJSON *config = cJSON_ParseWithOpts(buf, NULL, true);
     const cJSON *version = cJSON_GetObjectItemCaseSensitive(config, "version");
@@ -1202,8 +1218,12 @@ void switch_menu4_load_display(const char *save_dir)
     const cJSON *scrollbar = cJSON_GetObjectItemCaseSensitive(config, "scrollbar");
     if (cJSON_IsNumber(version) && version->valuedouble == 1 &&
         cJSON_IsNumber(font) && font->valuedouble >= 75 && font->valuedouble <= 160 &&
-        cJSON_IsNumber(scrollbar) && scrollbar->valuedouble >= 75 && scrollbar->valuedouble <= 300)
-        modifier_api_set_ui_scale(font->valueint, scrollbar->valueint);
+        cJSON_IsNumber(scrollbar) && scrollbar->valuedouble >= 75 && scrollbar->valuedouble <= 300) {
+        int eff_font = env_font_pct > 0 ? env_font_pct : font->valueint;
+        modifier_api_set_ui_scale(eff_font, scrollbar->valueint);
+    } else if (env_font_pct > 0) {
+        modifier_api_set_ui_scale(env_font_pct, 100);
+    }
     cJSON_Delete(config);
 }
 
@@ -1979,6 +1999,14 @@ static void activate(void *context, int action, int direction, char *status)
         if (font == modifier_api_get_font_scale() && scrollbar == modifier_api_get_scrollbar_scale())
             return;
         modifier_api_set_ui_scale(font, scrollbar);
+        if (action == FONT_SCALE) {
+            typo_ensure_loaded();
+            s_typo_cfg.font_scale_pct = font;
+            hub_font_adj_normalize(&s_typo_cfg);
+            const char *game_dir = getenv("ALICEHUB_GAME_DIR");
+            if (game_dir && *game_dir)
+                (void)hub_game_font_adj_set(game_dir, "default", &s_typo_cfg);
+        }
         if (!save_display(font, scrollbar))
 #ifdef ALICEHUB_LINUX
             snprintf(status, SWITCH_MENU_STATUS, "%s",

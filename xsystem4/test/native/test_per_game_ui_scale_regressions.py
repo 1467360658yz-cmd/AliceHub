@@ -261,6 +261,25 @@ int main(int argc, char **argv)
 	assert(cjson_get_per_game_scale(root, "game_font_scale_pct", "DohnaDohna", 100, clamp_font_scale_pct) == 85);
 	cJSON_Delete(root);
 
+	/* 8b. XSYS4_FONT_SCALE env overrides game_font_scale_pct on cold start while preserving scrollbar. */
+	reset_state(cfg_path, "DohnaDohna");
+	g_has_ui_scale_init = true;
+	g_font_scale_pct = 85;
+	g_scrollbar_scale_pct = 165;
+	persist_modifier_config_from_native(0);
+	reset_state(cfg_path, "DohnaDohna");
+	assert(setenv("XSYS4_FONT_SCALE", "140", 1) == 0);
+	maybe_load_initial_modifier_config();
+	assert(g_font_scale_pct == 140 && stub_parts_font == 140 && stub_gfx_font == 140);
+	assert(g_scrollbar_scale_pct == 165 && stub_parts_sb == 165);
+	/* Garbage XSYS4_FONT_SCALE is ignored rather than clamping atoi()==0 to 75. */
+	reset_state(cfg_path, "DohnaDohna");
+	assert(setenv("XSYS4_FONT_SCALE", "notanumber", 1) == 0);
+	maybe_load_initial_modifier_config();
+	assert(g_font_scale_pct == 85 && stub_parts_font == 85);
+	assert(g_scrollbar_scale_pct == 165 && stub_parts_sb == 165);
+	unsetenv("XSYS4_FONT_SCALE");
+
 	/* 9. Corrupt JSON marks g_initial_cfg_checked = true so frame ticks never re-read disk at 60-144 Hz. */
 	assert(write_config_atomic_unique(cfg_path, "{corrupt json", 13, 99));
 	reset_state(cfg_path, "Rance10");
@@ -305,8 +324,22 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     unsetenv("XSYS4_LAUNCHER_UI_SCALE");
+    unsetenv("XSYS4_FONT_SCALE");
     switch_menu4_load_display(argv[1]);
     assert(font_scale == 150 && scrollbar_scale == 250);
+    /* XSYS4_FONT_SCALE (e.g. from Switch/Vita Hub Game Details) overrides saved font while keeping scrollbar */
+    assert(setenv("XSYS4_FONT_SCALE", "130", 1) == 0);
+    font_scale = scrollbar_scale = 0;
+    switch_menu4_load_display(argv[1]);
+    assert(font_scale == 130 && scrollbar_scale == 250);
+    /* When .alicehub-display.json does not exist, XSYS4_FONT_SCALE still applies */
+    char empty_dir[512];
+    snprintf(empty_dir, sizeof(empty_dir), "%s/empty", argv[1]);
+    assert(setenv("XSYS4_FONT_SCALE", "135", 1) == 0);
+    font_scale = scrollbar_scale = 0;
+    switch_menu4_load_display(empty_dir);
+    assert(font_scale == 135 && scrollbar_scale == 100);
+    unsetenv("XSYS4_FONT_SCALE");
     assert(setenv("XSYS4_LAUNCHER_UI_SCALE", "1", 1) == 0);
     font_scale = scrollbar_scale = 0;
     switch_menu4_load_display(argv[1]);

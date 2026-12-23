@@ -1,6 +1,8 @@
 #include "hub.h"
 #include "platform.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *default_entry_label(void)
@@ -66,24 +68,113 @@ static int upscaler_matching_preset(const HubUpscalingConfig *cfg)
     return -1;
 }
 
-enum { UPSCALER_MAX_ROWS = 11 };
-
-static const int font_scale_presets[] = {75, 85, 100, 115, 130, 145, 160};
-#define FONT_SCALE_PRESET_COUNT (sizeof(font_scale_presets) / sizeof(*font_scale_presets))
+enum { UPSCALER_MAX_ROWS = 11, FONT_ADJ_ROW_COUNT = 5 };
 
 static HubBootEntries entries;
 static bool loaded;
 static size_t selected;
 static HubTextEncoding selected_encoding;
 static HubUpscalingConfig selected_upscaler;
-static int selected_font_scale = HUB_FONT_SCALE_DEFAULT;
-static char font_scale_buf[24];
-static char font_scale_item_bufs[FONT_SCALE_PRESET_COUNT][32];
+static HubFontAdjustmentConfig selected_font_adj;
+static char font_scale_buf[64];
+static char font_adj_value_bufs[FONT_ADJ_ROW_COUNT][32];
 static char upscaler_summary_buf[96];
 static char upscaler_value_bufs[UPSCALER_MAX_ROWS][64];
 static const HubActionEntry *cached_actions[32];
 static size_t cached_action_count;
 static bool cached_actions_valid;
+
+static bool parse_json_int_field(const char *buf, const char *key, int *out)
+{
+    if (!buf || !key || !out)
+        return false;
+    const char *p = strstr(buf, key);
+    if (!p)
+        return false;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n')
+        ++p;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (end == p)
+        return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool read_sys4_display_json(const HubGame *game, int *font_out, int *scrollbar_out)
+{
+    char save_dir[HUB_PATH_SIZE], path[HUB_PATH_SIZE];
+    if (!game || game->engine != HUB_XSYSTEM4 ||
+        !hub_game_save_path(hub_root(), game, save_dir) ||
+        (size_t)snprintf(path, sizeof(path), "%s/.alicehub-display.json", save_dir) >= sizeof(path))
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return false;
+    char buf[256];
+    size_t len = fread(buf, 1, sizeof(buf) - 1, fp);
+    bool ok = feof(fp) && !ferror(fp);
+    fclose(fp);
+    if (!ok)
+        return false;
+    buf[len] = '\0';
+    int ver = 0, font = 0, sb = 0;
+    if (!parse_json_int_field(buf, "\"version\"", &ver) || ver != 1 ||
+        !parse_json_int_field(buf, "\"font\"", &font) ||
+        !parse_json_int_field(buf, "\"scrollbar\"", &sb) ||
+        font < HUB_FONT_SCALE_MIN || font > HUB_FONT_SCALE_MAX ||
+        sb < 75 || sb > 300)
+        return false;
+    if (font_out)
+        *font_out = font;
+    if (scrollbar_out)
+        *scrollbar_out = sb;
+    return true;
+}
+
+static void sync_sys4_display_json_font(const HubGame *game, int font_pct)
+{
+    int old_font = HUB_FONT_SCALE_DEFAULT, sb = 100;
+    if (!read_sys4_display_json(game, &old_font, &sb) || old_font == font_pct)
+        return;
+    char save_dir[HUB_PATH_SIZE], path[HUB_PATH_SIZE], tmp[HUB_PATH_SIZE];
+    if (!hub_game_save_path(hub_root(), game, save_dir) ||
+        (size_t)snprintf(path, sizeof(path), "%s/.alicehub-display.json", save_dir) >= sizeof(path) ||
+        (size_t)snprintf(tmp, sizeof(tmp), "%s/.alicehub-display.json.tmp", save_dir) >= sizeof(tmp))
+        return;
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp)
+        return;
+    bool wrote = fprintf(fp, "{\"version\":1,\"font\":%d,\"scrollbar\":%d}\n", font_pct, sb) > 0 &&
+                 fflush(fp) == 0;
+    if (fclose(fp) != 0)
+        wrote = false;
+    if (!wrote) {
+        remove(tmp);
+        return;
+    }
+    if (rename(tmp, path) != 0) {
+        remove(path);
+        if (rename(tmp, path) != 0)
+            remove(tmp);
+    }
+}
+
+static const char *font_scale_summary_label(const HubFontAdjustmentConfig *cfg)
+{
+    bool custom_layout = cfg->letter_spacing_pct != HUB_FONT_SPACING_DEFAULT ||
+                         cfg->line_spacing_pct != HUB_FONT_SPACING_DEFAULT ||
+                         !cfg->overflow_guard;
+    if (custom_layout) {
+        snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%%s",
+                 cfg->font_scale_pct,
+                 hub_tr(" · 排版", " · 組版", " · Custom"));
+    } else {
+        snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%", cfg->font_scale_pct);
+    }
+    return font_scale_buf;
+}
 
 static const char *upscaler_summary_label(const HubUpscalingConfig *cfg)
 {
@@ -146,7 +237,7 @@ void hub_details_invalidate(void)
     selected = 0;
     selected_encoding = HUB_ENCODING_AUTO;
     selected_upscaler = hub_upscaler_defaults(HUB_UPSCALER_DEFAULT);
-    selected_font_scale = HUB_FONT_SCALE_DEFAULT;
+    selected_font_adj = hub_font_adj_defaults();
     cached_action_count = 0;
     cached_actions_valid = false;
 }
@@ -158,7 +249,7 @@ static bool supports_encoding_override(const HubGame *game)
 
 static bool supports_font_scale(const HubGame *game)
 {
-    return game && game->engine == HUB_XSYSTEM35;
+    return game && (game->engine == HUB_XSYSTEM4 || game->engine == HUB_XSYSTEM35);
 }
 
 static void load_entries(const HubGame *game)
@@ -170,9 +261,14 @@ static void load_entries(const HubGame *game)
     if (supports_encoding_override(game))
         selected_encoding = hub_game_encoding_get(dir);
     selected_upscaler = hub_game_upscaler_config_get(dir);
-    selected_font_scale = supports_font_scale(game)
-        ? hub_game_font_scale_get(dir)
-        : HUB_FONT_SCALE_DEFAULT;
+    selected_font_adj = supports_font_scale(game)
+        ? hub_game_font_adj_get(dir, "default")
+        : hub_font_adj_defaults();
+    if (game->engine == HUB_XSYSTEM4 && hub_font_adj_is_default(&selected_font_adj)) {
+        int legacy_font = HUB_FONT_SCALE_DEFAULT;
+        if (read_sys4_display_json(game, &legacy_font, NULL))
+            selected_font_adj.font_scale_pct = legacy_font;
+    }
     if (game->engine != HUB_XSYSTEM4 ||
         !hub_system4_boot_entries(dir, &entries) || !hub_game_boot_get(dir, entry))
         return;
@@ -312,8 +408,8 @@ static HubItem item(const void *data, size_t index)
     case DETAIL_UPSCALER:
         return (HubItem){upscaler_title(), upscaler_summary_label(&selected_upscaler)};
     case DETAIL_FONT_SCALE:
-        snprintf(font_scale_buf, sizeof(font_scale_buf), "%d%%", selected_font_scale);
-        return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"), font_scale_buf};
+        return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"),
+                         font_scale_summary_label(&selected_font_adj)};
     case DETAIL_ACTION:
     default:
         return (HubItem){hub_action_label(row->action), NULL};
@@ -719,55 +815,131 @@ static bool upscaler_input(HubApp *app, size_t *focus, const HubGame *game, HubI
     return true;
 }
 
+typedef enum {
+    FONT_ROW_SCALE = 0,
+    FONT_ROW_LETTER = 1,
+    FONT_ROW_LINE = 2,
+    FONT_ROW_OVERFLOW = 3,
+    FONT_ROW_RESET = 4,
+} FontAdjRowKind;
+
 static HubItem font_scale_item(const void *unused, size_t index)
 {
     (void)unused;
-    int pct = font_scale_presets[index];
-    if (pct == HUB_FONT_SCALE_DEFAULT) {
-        snprintf(font_scale_item_bufs[index], sizeof(font_scale_item_bufs[index]), "%d%% (%s)",
-                 pct, hub_tr("默认", "既定", "Default"));
-    } else {
-        snprintf(font_scale_item_bufs[index], sizeof(font_scale_item_bufs[index]), "%d%%", pct);
+    switch ((FontAdjRowKind)index) {
+    case FONT_ROW_SCALE:
+        if (selected_font_adj.font_scale_pct == HUB_FONT_SCALE_DEFAULT) {
+            snprintf(font_adj_value_bufs[index], sizeof(font_adj_value_bufs[index]), "%d%% (%s)",
+                     selected_font_adj.font_scale_pct, hub_tr("默认", "既定", "Default"));
+        } else {
+            snprintf(font_adj_value_bufs[index], sizeof(font_adj_value_bufs[index]), "%d%%",
+                     selected_font_adj.font_scale_pct);
+        }
+        return (HubItem){hub_tr("字体大小", "文字サイズ", "Font size"),
+                         font_adj_value_bufs[index]};
+    case FONT_ROW_LETTER:
+        snprintf(font_adj_value_bufs[index], sizeof(font_adj_value_bufs[index]), "%d%%",
+                 selected_font_adj.letter_spacing_pct);
+        return (HubItem){hub_tr("字间距", "字間", "Letter spacing"),
+                         font_adj_value_bufs[index]};
+    case FONT_ROW_LINE:
+        snprintf(font_adj_value_bufs[index], sizeof(font_adj_value_bufs[index]), "%d%%",
+                 selected_font_adj.line_spacing_pct);
+        return (HubItem){hub_tr("行间距", "行間", "Line spacing"),
+                         font_adj_value_bufs[index]};
+    case FONT_ROW_OVERFLOW:
+        return (HubItem){hub_tr("防文本溢出保护", "はみ出し防止", "Overflow guard"),
+                         selected_font_adj.overflow_guard
+                             ? hub_tr("开启", "オン", "On")
+                             : hub_tr("关闭", "オフ", "Off")};
+    case FONT_ROW_RESET:
+    default:
+        return (HubItem){hub_tr("恢复默认设置", "標準に戻す", "Restore default"), "100%"};
     }
-    return (HubItem){font_scale_item_bufs[index],
-                     pct == selected_font_scale ? hub_tr("当前已选", "選択中", "Selected") : NULL};
 }
 
 static void font_scale_draw(HubApp *app, size_t *focus, const HubGame *game)
 {
-    if (*focus >= FONT_SCALE_PRESET_COUNT) {
-        size_t def_idx = 2; /* 100% */
-        for (size_t i = 0; i < FONT_SCALE_PRESET_COUNT; ++i) {
-            if (font_scale_presets[i] == selected_font_scale) {
-                def_idx = i;
-                break;
-            }
-        }
-        *focus = def_idx;
+    if (*focus >= FONT_ADJ_ROW_COUNT)
+        *focus = 0;
+    hub_heading(app, hub_tr("字体与排版", "文字サイズ・組版", "Font & typography"), game->name);
+    hub_list(app, FONT_ADJ_ROW_COUNT, *focus, font_scale_item, NULL);
+    hub_hints_extra(app,
+                    hub_tr("切换 / 调整", "変更 / 調整", "Adjust"),
+                    hub_tr("返回", "戻る", "Back"),
+                    hub_tr("恢复默认", "初期化", "Reset"),
+                    NULL, false);
+}
+
+static bool font_adj_persist(HubApp *app, const HubGame *game, const HubFontAdjustmentConfig *next)
+{
+    char dir[HUB_PATH_SIZE];
+    HubFontAdjustmentConfig norm = *next;
+    hub_font_adj_normalize(&norm);
+    if (!hub_game_path(hub_root(), game, dir) || !hub_game_font_adj_set(dir, "default", &norm)) {
+        hub_dialog(app,
+                   hub_tr("无法保存字体大小", "文字サイズを保存できません", "Could not save font size"),
+                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+        return false;
     }
-    hub_heading(app, hub_tr("字体大小", "文字サイズ", "Font size"), game->name);
-    hub_list(app, FONT_SCALE_PRESET_COUNT, *focus, font_scale_item, NULL);
-    hub_hints_extra(app, hub_tr("选择", "決定", "Select"), hub_tr("返回", "戻る", "Back"),
-                    NULL, NULL, FONT_SCALE_PRESET_COUNT > 5);
+    selected_font_adj = norm;
+    if (game->engine == HUB_XSYSTEM4)
+        sync_sys4_display_json_font(game, norm.font_scale_pct);
+    return true;
 }
 
 static bool font_scale_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
-    if (event != HUB_CONFIRM)
-        return hub_move_focus(focus, FONT_SCALE_PRESET_COUNT, 1, 5, event);
-    if (*focus >= FONT_SCALE_PRESET_COUNT)
-        return true;
-    char dir[HUB_PATH_SIZE];
-    int next = font_scale_presets[*focus];
-    if (next != selected_font_scale &&
-        (!hub_game_path(hub_root(), game, dir) || !hub_game_font_scale_set(dir, next))) {
-        hub_dialog(app,
-                   hub_tr("无法保存字体大小", "文字サイズを保存できません", "Could not save font size"),
-                   hub_tr("请检查存储目录是否可写。", "ストレージが書き込み可能か確認してください。", "Check that storage is writable."));
+    if (*focus >= FONT_ADJ_ROW_COUNT)
+        *focus = 0;
+    if (event == HUB_ACTION) {
+        HubFontAdjustmentConfig def = hub_font_adj_defaults();
+        font_adj_persist(app, game, &def);
         return true;
     }
-    selected_font_scale = next;
-    hub_pop(app);
+    if (event != HUB_CONFIRM && event != HUB_LEFT && event != HUB_RIGHT)
+        return hub_move_focus(focus, FONT_ADJ_ROW_COUNT, 1, 5, event);
+
+    int delta = event == HUB_LEFT ? -1 : 1;
+    HubFontAdjustmentConfig next = selected_font_adj;
+    switch ((FontAdjRowKind)*focus) {
+    case FONT_ROW_SCALE: {
+        int v = selected_font_adj.font_scale_pct + delta * 5;
+        if (event == HUB_CONFIRM && v > HUB_FONT_SCALE_MAX)
+            v = HUB_FONT_SCALE_MIN;
+        if (v < HUB_FONT_SCALE_MIN) v = HUB_FONT_SCALE_MIN;
+        if (v > HUB_FONT_SCALE_MAX) v = HUB_FONT_SCALE_MAX;
+        next.font_scale_pct = v;
+        break;
+    }
+    case FONT_ROW_LETTER: {
+        int v = selected_font_adj.letter_spacing_pct + delta * 5;
+        if (event == HUB_CONFIRM && v > HUB_FONT_SPACING_MAX)
+            v = HUB_FONT_SPACING_MIN;
+        if (v < HUB_FONT_SPACING_MIN) v = HUB_FONT_SPACING_MIN;
+        if (v > HUB_FONT_SPACING_MAX) v = HUB_FONT_SPACING_MAX;
+        next.letter_spacing_pct = v;
+        break;
+    }
+    case FONT_ROW_LINE: {
+        int v = selected_font_adj.line_spacing_pct + delta * 5;
+        if (event == HUB_CONFIRM && v > HUB_FONT_SPACING_MAX)
+            v = HUB_FONT_SPACING_MIN;
+        if (v < HUB_FONT_SPACING_MIN) v = HUB_FONT_SPACING_MIN;
+        if (v > HUB_FONT_SPACING_MAX) v = HUB_FONT_SPACING_MAX;
+        next.line_spacing_pct = v;
+        break;
+    }
+    case FONT_ROW_OVERFLOW:
+        next.overflow_guard = !selected_font_adj.overflow_guard;
+        break;
+    case FONT_ROW_RESET:
+        if (event != HUB_CONFIRM)
+            return true;
+        next = hub_font_adj_defaults();
+        break;
+    }
+    font_adj_persist(app, game, &next);
     return true;
 }
 

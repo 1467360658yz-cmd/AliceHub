@@ -1033,7 +1033,7 @@ hdc bm install -p AliceHub-signed.hap -r`,
           html: `
             <ul>
               <li>游戏中同时按 <strong><code>L + R</code></strong>（单只横握 Joy-Con 按 <strong><code>SL + SR</code></strong>）即可唤出局内菜单。</li>
-              <li>支持 10 槽即时存档、四轨独立混音器、画面超分、倍速与 Ctrl 快进、一键纯净截图、实时修改器、字体缩放、WebDAV 云同步以及快速返回 Hub。</li>
+              <li>支持 10 槽即时存档、四轨独立混音器、画面超分、倍速与 Ctrl 快进、一键纯净截图、实时修改器、文字缩放与「排版微调」（字体大小 / 字间距 / 行间距 / 防溢出保护，游戏详情页同样可预先调整）、WebDAV 云同步以及快速返回 Hub。</li>
             </ul>
           `,
         },
@@ -1091,7 +1091,7 @@ hdc bm install -p AliceHub-signed.hap -r`,
           title: 'In-Game Menu & Controls',
           html: `
             <ul>
-              <li>Press <strong><code>L + R</code></strong> (or <strong><code>SL + SR</code></strong> on a single sideways Joy-Con) to open the runtime menu: 10-slot quick saves, 4-bus mixer, upscaler, speed, fast-forward, clean PNG screenshots, live modifiers, and return to Hub.</li>
+              <li>Press <strong><code>L + R</code></strong> (or <strong><code>SL + SR</code></strong> on a single sideways Joy-Con) to open the runtime menu: 10-slot quick saves, 4-bus mixer, upscaler, speed, fast-forward, clean PNG screenshots, live modifiers, text scaling &amp; typography (font size, letter/line spacing, overflow guard — also configurable from Game Details before launch), and return to Hub.</li>
             </ul>
           `,
         },
@@ -1130,7 +1130,7 @@ hdc bm install -p AliceHub-signed.hap -r`,
         {
           title: 'ゲームの取り込みと操作',
           html: `
-            <p>メイン画面で <strong><code>Y</code></strong> を押して SD カードから取り込むか、<code>/switch/alicehub/&lt;system3|xsystem35|xsystem4&gt;/games/&lt;ゲーム&gt;/</code> へ配置します。プレイ中は <strong><code>L + R</code></strong>（横持ちは <strong><code>SL + SR</code></strong>）でメニューを開けます。</p>
+            <p>メイン画面で <strong><code>Y</code></strong> を押して SD カードから取り込むか、<code>/switch/alicehub/&lt;system3|xsystem35|xsystem4&gt;/games/&lt;ゲーム&gt;/</code> へ配置します。プレイ中は <strong><code>L + R</code></strong>（横持ちは <strong><code>SL + SR</code></strong>）でメニューを開き、文字サイズ・字間・行間などの「組版微調整」（ゲーム詳細画面でも事前設定可）や即時セーブ・修飾子を利用できます。</p>
           `,
         },
       ],

@@ -41,14 +41,48 @@ struct fnl_font_size {
 	unsigned denominator;
 };
 
+struct fnl_frac_node {
+	struct fnl_font_size entry;
+	struct fnl_frac_node *next;
+};
+
 struct font_fnl {
 	struct font super;
 	struct fnl_font *font;
 	unsigned nr_bitmap_sizes;
 	struct fnl_bitmap_size *bitmap_sizes;
+	struct fnl_bitmap_size *largest_clean;
 	unsigned nr_sizes;
 	struct fnl_font_size *sizes;
+	struct fnl_frac_node *frac_sizes;
+	unsigned nr_frac_sizes;
 };
+
+#define FNL_MAX_DYNAMIC_FRAC_SIZES 128
+
+static struct font_size *fnl_font_get_or_create_frac_size(struct font_fnl *font, float target)
+{
+	if (!font || !font->largest_clean || !font->largest_clean->face || !font->largest_clean->face->height)
+		return NULL;
+	float max_h = fminf(256.0f, (float)font->largest_clean->face->height * 2.0f);
+	if (target < 8.0f || target > max_h)
+		return NULL;
+	for (struct fnl_frac_node *n = font->frac_sizes; n; n = n->next) {
+		if (fabsf(n->entry.super.size - target) < 0.01f)
+			return &n->entry.super;
+	}
+	if (font->nr_frac_sizes >= FNL_MAX_DYNAMIC_FRAC_SIZES)
+		return NULL;
+	struct fnl_frac_node *node = xcalloc(1, sizeof(*node));
+	node->entry.bitmap_size = font->largest_clean;
+	node->entry.super.size = target;
+	node->entry.super.font = &font->super;
+	node->entry.denominator = 0;
+	node->next = font->frac_sizes;
+	font->frac_sizes = node;
+	font->nr_frac_sizes++;
+	return &node->entry.super;
+}
 
 static bool fnl_size_is_better(float diff, unsigned denom, float best_diff, unsigned best_denom)
 {
@@ -76,6 +110,14 @@ static struct font_size *fnl_font_get_size(struct font *_font, float size)
 			closest = &font->sizes[i];
 		}
 	}
+	// When user font scaling is active, discrete integer divisors (H/1..H/12) leave
+	// wide gaps (e.g. 24px -> 32px) so 90%/110%/115% snap right back to 24px.
+	// Serve exact area-box scaled sizes from the highest-resolution clean face.
+	if (min_diff > 0.5f && size >= 8.0f && gfx_get_modifier_font_scale() != 100) {
+		struct font_size *frac = fnl_font_get_or_create_frac_size(font, roundf(size));
+		if (frac)
+			return frac;
+	}
 	return &closest->super;
 }
 
@@ -94,6 +136,14 @@ static struct font_size *fnl_font_get_size_round_down(struct font *_font, float 
 		if (!closest || fnl_size_is_better(diff, font->sizes[i].denominator, min_diff, closest->denominator)) {
 			min_diff = diff;
 			closest = &font->sizes[i];
+		}
+	}
+	if ((!closest || min_diff > 0.5f) && size >= 8.0f && gfx_get_modifier_font_scale() != 100) {
+		float target = floorf(size);
+		if (target >= 8.0f) {
+			struct font_size *frac = fnl_font_get_or_create_frac_size(font, target);
+			if (frac)
+				return frac;
 		}
 	}
 	return closest ? &closest->super : fnl_font_get_size(_font, size);
@@ -374,6 +424,7 @@ struct font *fnl_font_load(struct fnl *lib, unsigned index)
 		if (!largest_clean || bitsize->face->height > largest_clean->face->height)
 			largest_clean = bitsize;
 	}
+	font->largest_clean = largest_clean;
 
 	// initialize render sizes (downscaled); pre-allocate worst-case capacity so
 	// struct font_size* pointers stored in text_style remain stable.
@@ -435,6 +486,13 @@ void fnl_font_free(struct font *base)
 	struct font_fnl *font = (struct font_fnl*)base;
 	for (unsigned i = 0; i < font->nr_sizes; i++)
 		gfx_font_size_fini(&font->sizes[i].super);
+	struct fnl_frac_node *n = font->frac_sizes;
+	while (n) {
+		struct fnl_frac_node *next = n->next;
+		gfx_font_size_fini(&n->entry.super);
+		free(n);
+		n = next;
+	}
 	free(font->sizes);
 	free(font->bitmap_sizes);
 	free(font);

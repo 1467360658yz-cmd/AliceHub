@@ -161,8 +161,9 @@ Get AliceHub from the [website](https://alice.000.moe/), play directly in the [W
 3. **Import games**
    - Press **Y** on the home screen to open Settings and import folders or archives from the SD card;
    - Or manually copy games to `/switch/alicehub/<system3|xsystem35|xsystem4>/games/<GameName>/`.
-4. **In-game shortcuts**
-   - Press **L + R** (**SL + SR** on a single sideways Joy-Con) to open the in-game menu (Quick Saves, audio mixer, upscaling, fast-forward, screenshots, modifiers, scaling, and Quick Close Game).
+4. **In-game shortcuts & typography**
+   - Open **Font size** in Game Details to configure font scale, letter/line spacing, and overflow guard before launch;
+   - Press **L + R** (**SL + SR** on a single sideways Joy-Con) to open the in-game menu (Quick Saves, audio mixer, upscaling, fast-forward, screenshots, modifiers, text scaling & typography, and Quick Close Game).
 
 </details>
 
