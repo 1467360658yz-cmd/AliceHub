@@ -60,6 +60,7 @@ struct ModReleaseRow: View {
     let base: Bool
     @HubLocalizedText private var localized
     @ObservedObject private var queue = DownloadQueue.shared
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -68,7 +69,7 @@ struct ModReleaseRow: View {
                 if latest { chip(localized("最新"), HubTheme.primaryChip, HubTheme.primaryChipBackground) }
                 if installed { chip(localized("已装"), HubTheme.success, HubTheme.successBackground) }
                 else if base { chip(localized("基础"), HubTheme.success, HubTheme.successBackground) }
-                if entry.isPatch { chip(localized("补丁"), HubTheme.secondary, HubTheme.variant) }
+                if entry.isPatch { chip(localized("补丁"), HubTheme.neutral, HubTheme.neutralBackground) }
             }
             Text(ModManagerPolicy.meta(entry, language: localized.language)).font(.caption).foregroundColor(HubTheme.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(.vertical, 5)
@@ -76,5 +77,9 @@ struct ModReleaseRow: View {
     private func chip(_ title: String, _ fg: Color, _ bg: Color) -> some View {
         Text(title).font(.caption.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundColor(fg).background(bg).clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(fg.opacity(colorScheme == .dark ? 0.26 : 0.16), lineWidth: 0.75)
+            )
     }
 }

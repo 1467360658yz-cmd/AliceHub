@@ -1979,6 +1979,64 @@ int main(void) {{
         self.assertIn("includeOnlineBadges: boolean = SettingsService.getInstance().getGlobalSettings().onlineInstallEnabled", catalog_src)
         self.assertIn("if (includeOnlineBadges) {\n      if (q === '熟肉' && item.hasChinese)", catalog_src)
 
+    def test_pill_badge_palette_harmony_contrast_and_hairline_border(self) -> None:
+        theme_src = (ETS_DIR / "model/Theme.ets").read_text(encoding="utf-8")
+        uikit_src = (ETS_DIR / "components/AndroidUiKit.ets").read_text(encoding="utf-8")
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        overlay_src = (ETS_DIR / "overlay/InGameOverlay.ets").read_text(encoding="utf-8")
+
+        for token in ("'engineS4'", "'engineS35'", "'engineS13'", "export function chipStrokeColor(", "export function engineChipTone("):
+            self.assertIn(token, theme_src)
+        self.assertIn(".border({ width: 0.75, color: chipStrokeColor(this.resolvedColors().fg, this.palette.isDark) })", uikit_src)
+        for src in (index_src, detail_src, overlay_src):
+            self.assertIn("return 'engineS35';", src)
+            self.assertIn("return 'engineS13';", src)
+            self.assertIn("return 'engineS4';", src)
+
+        def hex_lum(hex_str: str) -> float:
+            h = hex_str.lstrip("#")
+            vals = []
+            for i in (0, 2, 4):
+                c = int(h[i:i + 2], 16) / 255.0
+                vals.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+            return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+        def contrast(fg: str, bg: str) -> float:
+            l1, l2 = hex_lum(fg), hex_lum(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+        m_dark = re.search(r"if \(isDark\) \{\s*builtPalette = \{(.*?)\};", theme_src, re.S)
+        m_light = re.search(r"\} else \{\s*builtPalette = \{(.*?)\};", theme_src, re.S)
+        self.assertIsNotNone(m_dark)
+        self.assertIsNotNone(m_light)
+
+        pairs = [
+            ("neutral", "neutralFg", "neutralBg"),
+            ("info", "infoFg", "infoBg"),
+            ("success", "success", "successBg"),
+            ("warning", "warning", "warningBg"),
+            ("danger", "danger", "dangerBg"),
+            ("engineS4", "engineS4Fg", "engineS4Bg"),
+            ("engineS35", "engineS35Fg", "engineS35Bg"),
+            ("engineS13", "engineS13Fg", "engineS13Bg"),
+        ]
+        for mode_name, block in (("dark", m_dark.group(1)), ("light", m_light.group(1))):
+            vals = dict(re.findall(r"(\w+):\s*'(#(?:[0-9A-Fa-f]{6}))'", block))
+            for name, fg_k, bg_k in pairs:
+                self.assertIn(fg_k, vals, f"{mode_name} missing {fg_k}")
+                self.assertIn(bg_k, vals, f"{mode_name} missing {bg_k}")
+                ratio = contrast(vals[fg_k], vals[bg_k])
+                self.assertGreaterEqual(ratio, 4.5, f"{mode_name} {name} contrast {ratio:.2f} < 4.5")
+            engine_fgs = {vals["engineS4Fg"], vals["engineS35Fg"], vals["engineS13Fg"]}
+            engine_bgs = {vals["engineS4Bg"], vals["engineS35Bg"], vals["engineS13Bg"]}
+            self.assertEqual(3, len(engine_fgs), f"{mode_name} engine fg tones must be distinct")
+            self.assertEqual(3, len(engine_bgs), f"{mode_name} engine bg tones must be distinct")
+            other_fgs = {vals["neutralFg"], vals["infoFg"], vals["success"], vals["warning"], vals["danger"]}
+            other_bgs = {vals["neutralBg"], vals["infoBg"], vals["successBg"], vals["warningBg"], vals["dangerBg"]}
+            self.assertTrue(engine_fgs.isdisjoint(other_fgs), f"{mode_name} engine fg must not collide with status/warning")
+            self.assertTrue(engine_bgs.isdisjoint(other_bgs), f"{mode_name} engine bg must not collide with status/warning")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,9 @@ export interface PaletteSwatchColors {
   canvasBg: string;
 }
 
-export type ChipTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'primary';
+export type ChipTone =
+  'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'primary' |
+  'engineS4' | 'engineS35' | 'engineS13';
 
 export interface ToneColors {
   bg: string;
@@ -83,6 +85,12 @@ export interface ThemePalette {
   successBg: string;
   warning: string;
   warningBg: string;
+  engineS4Bg: string;
+  engineS4Fg: string;
+  engineS35Bg: string;
+  engineS35Fg: string;
+  engineS13Bg: string;
+  engineS13Fg: string;
   favoriteStar: string;
   divider: string;
 }
@@ -93,10 +101,10 @@ export const PALETTE_PRESETS: PalettePresetInfo[] = [
     label: '经典靛蓝',
     shortLabel: '靛蓝',
     primaryLight: '#3F51B5',
-    tonalLight: '#E4E7F8',
+    tonalLight: '#E6E9FB',
     bgLight: '#F3F4F8',
     primaryDark: '#A9B6FF',
-    tonalDark: '#2B3568',
+    tonalDark: '#283263',
     bgDark: '#0E1014'
   },
   {
@@ -639,6 +647,20 @@ export function accentCardWashStart(rawAccentHex: string, isDark: boolean): stri
   return withAlphaHex(rawAccentHex, isDark ? 0x30 : 0x1C);
 }
 
+export function chipStrokeColor(fgHex: string, isDark: boolean): string {
+  return withAlphaHex(fgHex, isDark ? 0x42 : 0x2A);
+}
+
+export function engineChipTone(engine: GameEngine): ChipTone {
+  if (engine === 'xsystem35') {
+    return 'engineS35';
+  }
+  if (engine === 'system3') {
+    return 'engineS13';
+  }
+  return 'engineS4';
+}
+
 export function getToneColors(tone: ChipTone, palette: ThemePalette): ToneColors {
   switch (tone) {
     case 'primary':
@@ -651,6 +673,12 @@ export function getToneColors(tone: ChipTone, palette: ThemePalette): ToneColors
       return { bg: palette.warningBg, fg: palette.warning };
     case 'danger':
       return { bg: palette.dangerBg, fg: palette.danger };
+    case 'engineS4':
+      return { bg: palette.engineS4Bg, fg: palette.engineS4Fg };
+    case 'engineS35':
+      return { bg: palette.engineS35Bg, fg: palette.engineS35Fg };
+    case 'engineS13':
+      return { bg: palette.engineS13Bg, fg: palette.engineS13Fg };
     default:
       return { bg: palette.neutralBg, fg: palette.neutralFg };
   }
@@ -834,8 +862,8 @@ function builtInPaletteTokens(key: ColorPaletteKey, isDark: boolean): CustomPale
           primary: '#3F51B5',
           onPrimary: '#FFFFFF',
           btnTonal: '#ECEEF7',
-          tonePrimaryBg: '#E4E7F8',
-          tonePrimaryFg: '#2F3FA6'
+          tonePrimaryBg: '#E6E9FB',
+          tonePrimaryFg: '#3041A6'
         };
     }
   }
@@ -910,8 +938,8 @@ function builtInPaletteTokens(key: ColorPaletteKey, isDark: boolean): CustomPale
         primary: '#A9B6FF',
         onPrimary: '#0F1A5C',
         btnTonal: '#2A2F3C',
-        tonePrimaryBg: '#2B3568',
-        tonePrimaryFg: '#C3CCFF'
+        tonePrimaryBg: '#283263',
+        tonePrimaryFg: '#C5CEFF'
       };
   }
 }
@@ -1032,16 +1060,22 @@ export function resolveActivePalette(
       btnDisabled: '#22262E',
       chipBg: tokens.tonePrimaryBg,
       chipText: tokens.tonePrimaryFg,
-      neutralBg: '#262A33',
-      neutralFg: '#A4AAB8',
-      infoBg: '#132C4A',
-      infoFg: '#8CC1FF',
-      danger: '#FF9C92',
-      dangerBg: '#45201D',
-      success: '#7FD79A',
-      successBg: '#12301D',
-      warning: '#FFCB6B',
-      warningBg: '#3A2A0A',
+      neutralBg: '#242832',
+      neutralFg: '#A8AFBF',
+      infoBg: '#122B47',
+      infoFg: '#85C2FF',
+      danger: '#FF9A94',
+      dangerBg: '#3E1D1F',
+      success: '#6EE0A0',
+      successBg: '#112E1F',
+      warning: '#FFC870',
+      warningBg: '#36250E',
+      engineS4Bg: '#0F2E3A',
+      engineS4Fg: '#74D9F2',
+      engineS35Bg: '#261E46',
+      engineS35Fg: '#C8B6FF',
+      engineS13Bg: '#3B1B2B',
+      engineS13Fg: '#F5A4CA',
       favoriteStar: '#FFC947',
       divider: '#14FFFFFF'
     };
@@ -1064,16 +1098,22 @@ export function resolveActivePalette(
       btnDisabled: '#EEF0F4',
       chipBg: tokens.tonePrimaryBg,
       chipText: tokens.tonePrimaryFg,
-      neutralBg: '#ECEEF3',
-      neutralFg: '#5B6170',
-      infoBg: '#E1EEFD',
-      infoFg: '#1463C4',
-      danger: '#BF2B23',
-      dangerBg: '#FCE5E3',
-      success: '#1F7A3D',
-      successBg: '#E0F4E6',
-      warning: '#9A5B00',
-      warningBg: '#FFF0D1',
+      neutralBg: '#EFF1F6',
+      neutralFg: '#535B6B',
+      infoBg: '#E6F2FE',
+      infoFg: '#1560BC',
+      danger: '#C22A2A',
+      dangerBg: '#FDECEC',
+      success: '#17743E',
+      successBg: '#E7F7ED',
+      warning: '#AB5405',
+      warningBg: '#FFF1DD',
+      engineS4Bg: '#E2F4FA',
+      engineS4Fg: '#0A698A',
+      engineS35Bg: '#F0ECFD',
+      engineS35Fg: '#5D3CC2',
+      engineS13Bg: '#FCEBF2',
+      engineS13Fg: '#A32F65',
       favoriteStar: '#CC7A00',
       divider: '#12101828'
     };
@@ -1104,18 +1144,24 @@ export function createDefaultLightPalette(): ThemePalette {
     onAccent: '#FFFFFF',
     btnTonal: '#ECEEF7',
     btnDisabled: '#EEF0F4',
-    chipBg: '#E4E7F8',
-    chipText: '#2F3FA6',
-    neutralBg: '#ECEEF3',
-    neutralFg: '#5B6170',
-    infoBg: '#E1EEFD',
-    infoFg: '#1463C4',
-    danger: '#BF2B23',
-    dangerBg: '#FCE5E3',
-    success: '#1F7A3D',
-    successBg: '#E0F4E6',
-    warning: '#9A5B00',
-    warningBg: '#FFF0D1',
+    chipBg: '#E6E9FB',
+    chipText: '#3041A6',
+    neutralBg: '#EFF1F6',
+    neutralFg: '#535B6B',
+    infoBg: '#E6F2FE',
+    infoFg: '#1560BC',
+    danger: '#C22A2A',
+    dangerBg: '#FDECEC',
+    success: '#17743E',
+    successBg: '#E7F7ED',
+    warning: '#AB5405',
+    warningBg: '#FFF1DD',
+    engineS4Bg: '#E2F4FA',
+    engineS4Fg: '#0A698A',
+    engineS35Bg: '#F0ECFD',
+    engineS35Fg: '#5D3CC2',
+    engineS13Bg: '#FCEBF2',
+    engineS13Fg: '#A32F65',
     favoriteStar: '#CC7A00',
     divider: '#12101828'
   };
@@ -1134,22 +1180,22 @@ export function engineDisplayName(engine: GameEngine): string {
 
 export function engineBadgeBg(engine: GameEngine, isDark: boolean): string {
   if (engine === 'xsystem4') {
-    return isDark ? '#132C4A' : '#E1EEFD';
+    return isDark ? '#0F2E3A' : '#E2F4FA';
   }
   if (engine === 'xsystem35') {
-    return isDark ? '#12301D' : '#E0F4E6';
+    return isDark ? '#261E46' : '#F0ECFD';
   }
-  return isDark ? '#3A2A0A' : '#FFF0D1';
+  return isDark ? '#3B1B2B' : '#FCEBF2';
 }
 
 export function engineBadgeFg(engine: GameEngine, isDark: boolean): string {
   if (engine === 'xsystem4') {
-    return isDark ? '#8CC1FF' : '#1463C4';
+    return isDark ? '#74D9F2' : '#0A698A';
   }
   if (engine === 'xsystem35') {
-    return isDark ? '#7FD79A' : '#1F7A3D';
+    return isDark ? '#C8B6FF' : '#5D3CC2';
   }
-  return isDark ? '#FFCB6B' : '#9A5B00';
+  return isDark ? '#F5A4CA' : '#A32F65';
 }
 
 export function formatBytes(bytes: number): string {

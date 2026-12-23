@@ -494,7 +494,7 @@ private struct LauncherGameStatusBadge: View {
         let installing = catalogID != nil && download.running && download.activeID == catalogID
         HubBadge(
             title: installing ? "下载中" : (installed ? "已安装" : "未安装"),
-            success: !installing && installed
+            tone: installing ? .info : (installed ? .success : .neutral)
         )
     }
 }

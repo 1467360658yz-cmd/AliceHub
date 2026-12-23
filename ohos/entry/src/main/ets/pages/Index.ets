@@ -502,12 +502,12 @@ struct Index {
 
   private engineChipTone(engine: GameEngine): ChipTone {
     if (engine === 'xsystem35') {
-      return 'success';
+      return 'engineS35';
     }
     if (engine === 'system3') {
-      return 'warning';
+      return 'engineS13';
     }
-    return 'info';
+    return 'engineS4';
   }
 
   private buildItemKey(item: GameListItem): string {

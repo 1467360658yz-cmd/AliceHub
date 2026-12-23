@@ -499,7 +499,7 @@ private struct LauncherGameStatusBadge: View {
         let installing = queued != nil
         HubBadge(
             title: queued?.state.label ?? (installed ? "已安装" : "未安装"),
-            success: !installing && installed
+            tone: installing ? .info : (installed ? .success : .neutral)
         )
     }
 }

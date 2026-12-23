@@ -1,6 +1,7 @@
 import {
   accentChipColors,
   accentOnSurface,
+  chipStrokeColor,
   ChipTone,
   contrastOnColor,
   createDefaultLightPalette,
@@ -229,7 +230,10 @@ function asChipToneOrNull(raw: string): ChipTone | null {
     raw === 'success' ||
     raw === 'warning' ||
     raw === 'danger' ||
-    raw === 'primary'
+    raw === 'primary' ||
+    raw === 'engineS4' ||
+    raw === 'engineS35' ||
+    raw === 'engineS13'
   ) {
     return raw;
   }
@@ -309,6 +313,7 @@ export struct StatusChip {
     .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 3, bottom: 3 })
     .borderRadius(100)
     .backgroundColor(this.resolvedColors().bg)
+    .border({ width: 0.75, color: chipStrokeColor(this.resolvedColors().fg, this.palette.isDark) })
     .alignItems(VerticalAlign.Center)
   }
 }

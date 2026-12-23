@@ -86,6 +86,9 @@ internal object UiKit {
         WARNING(R.color.tone_warning_bg, R.color.tone_warning_fg),
         DANGER(R.color.tone_danger_bg, R.color.tone_danger_fg),
         PRIMARY(R.color.tone_primary_bg, R.color.tone_primary_fg),
+        ENGINE_SYSTEM4(R.color.tone_engine_s4_bg, R.color.tone_engine_s4_fg),
+        ENGINE_SYSTEM35(R.color.tone_engine_s35_bg, R.color.tone_engine_s35_fg),
+        ENGINE_SYSTEM13(R.color.tone_engine_s13_bg, R.color.tone_engine_s13_fg),
     }
 
     class Chip(val label: CharSequence, val tone: Tone)
@@ -134,6 +137,7 @@ internal object UiKit {
 
     /** Resolve once per list adapter. No Activity or View is retained. */
     class ListColors(context: Context, custom: CustomPalette.Tokens? = CustomPalette.activeTokens(context)) {
+        val night = isNight(context)
         val primary = primaryColor(context, custom)
         val surface = surfaceColor(context, custom)
         val primaryToneBg = primaryToneBgColor(context, custom)
@@ -615,6 +619,12 @@ internal object UiKit {
         )
     }
 
+    private fun chipStrokeWidth(context: Context): Int =
+        (0.75f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+
+    fun chipStrokeColor(fg: Int, night: Boolean): Int =
+        withAlpha(fg, if (night) 0x42 else 0x2A)
+
     fun styleAccentChip(view: TextView, accent: Int, dot: Boolean = false) {
         val ctx = view.context
         val night = isNight(ctx)
@@ -632,6 +642,7 @@ internal object UiKit {
         view.background = GradientDrawable().apply {
             cornerRadius = dp(ctx, 100f)
             setColor(bg)
+            setStroke(chipStrokeWidth(ctx), chipStrokeColor(fg, night))
         }
         if (dot) {
             val dotDrawable = ctx.getDrawable(R.drawable.chip_dot)!!.mutate()
@@ -649,6 +660,7 @@ internal object UiKit {
 
     fun styleChip(view: TextView, tone: Tone, dot: Boolean, colors: ListColors?) {
         val ctx = view.context
+        val night = colors?.night ?: isNight(ctx)
         val fg: Int
         val bg: Int
         if (tone == Tone.PRIMARY) {
@@ -662,15 +674,19 @@ internal object UiKit {
             view.setTextColor(fg)
         }
         val radius = dp(ctx, 100f)
+        val strokeWidth = chipStrokeWidth(ctx)
+        val strokeColor = chipStrokeColor(fg, night)
         val existingBg = (view.background as? GradientDrawable)?.mutate() as? GradientDrawable
         if (existingBg != null) {
             if (existingBg.cornerRadius != radius) existingBg.cornerRadius = radius
             if (existingBg.color?.defaultColor != bg) existingBg.setColor(bg)
+            existingBg.setStroke(strokeWidth, strokeColor)
             if (view.background !== existingBg) view.background = existingBg
         } else {
             view.background = GradientDrawable().apply {
                 cornerRadius = radius
                 setColor(bg)
+                setStroke(strokeWidth, strokeColor)
             }
         }
         val existingDot = view.compoundDrawablesRelative[0]

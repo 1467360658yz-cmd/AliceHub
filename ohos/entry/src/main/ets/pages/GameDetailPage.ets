@@ -223,12 +223,12 @@ struct GameDetailPage {
   private engineChipTone(): ChipTone {
     const eng: GameEngine = this.resolvedEngine();
     if (eng === 'xsystem35') {
-      return 'success';
+      return 'engineS35';
     }
     if (eng === 'system3') {
-      return 'warning';
+      return 'engineS13';
     }
-    return 'info';
+    return 'engineS4';
   }
 
   private shouldShowInstanceRow(): boolean {

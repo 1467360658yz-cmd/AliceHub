@@ -222,12 +222,12 @@ export struct InGameOverlay {
 
   private engineBadgeTone(): ChipTone {
     if (this.engine === 'xsystem35') {
-      return 'success';
+      return 'engineS35';
     }
     if (this.engine === 'system3') {
-      return 'warning';
+      return 'engineS13';
     }
-    return 'info';
+    return 'engineS4';
   }
 
   private onReorderingMenuChanged(): void {

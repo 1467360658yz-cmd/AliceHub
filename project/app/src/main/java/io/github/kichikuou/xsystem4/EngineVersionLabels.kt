@@ -7,9 +7,9 @@ internal fun GameEngine.versionBadgeLabel(): String = when (this) {
     GameEngine.SYSTEM13 -> "System 1-3"
 }
 
-/** Distinct capsule colors: System 4 blue, System 3.5 green, System 1-3 orange. */
+/** Distinct engine capsule colors that never collide with status or translation tones: System 4 cyan, System 3.5 violet, System 1-3 rose-plum. */
 internal fun GameEngine.versionBadgeTone(): UiKit.Tone = when (this) {
-    GameEngine.SYSTEM4 -> UiKit.Tone.INFO
-    GameEngine.SYSTEM35 -> UiKit.Tone.SUCCESS
-    GameEngine.SYSTEM13 -> UiKit.Tone.WARNING
+    GameEngine.SYSTEM4 -> UiKit.Tone.ENGINE_SYSTEM4
+    GameEngine.SYSTEM35 -> UiKit.Tone.ENGINE_SYSTEM35
+    GameEngine.SYSTEM13 -> UiKit.Tone.ENGINE_SYSTEM13
 }

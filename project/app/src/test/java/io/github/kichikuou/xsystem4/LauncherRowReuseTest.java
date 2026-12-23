@@ -114,7 +114,7 @@ public class LauncherRowReuseTest {
             View star = row.findViewById(R.id.favorite_star);
             GradientDrawable badgeBg = (GradientDrawable) engineBadge.getBackground();
             assertEquals("System 4", engineBadge.getText().toString());
-            assertEquals(launcher.getColor(R.color.tone_info_fg), engineBadge.getCurrentTextColor());
+            assertEquals(launcher.getColor(R.color.tone_engine_s4_fg), engineBadge.getCurrentTextColor());
             assertEquals(View.VISIBLE, star.getVisibility());
             assertEquals(launcher.getString(R.string.action_favorite), star.getContentDescription());
 
@@ -129,18 +129,18 @@ public class LauncherRowReuseTest {
             assertSame(row, adapter.getView(sys35, row, list));
             assertSame(badgeBg, engineBadge.getBackground());
             assertEquals("System 3.5", engineBadge.getText().toString());
-            assertEquals(launcher.getColor(R.color.tone_success_fg), engineBadge.getCurrentTextColor());
+            assertEquals(launcher.getColor(R.color.tone_engine_s35_fg), engineBadge.getCurrentTextColor());
 
             assertSame(row, adapter.getView(sys13, row, list));
             assertSame(badgeBg, engineBadge.getBackground());
             assertEquals("System 1-3", engineBadge.getText().toString());
-            assertEquals(launcher.getColor(R.color.tone_warning_fg), engineBadge.getCurrentTextColor());
+            assertEquals(launcher.getColor(R.color.tone_engine_s13_fg), engineBadge.getCurrentTextColor());
 
             // Back to favorited System 4 row restores star & accessibility description.
             assertSame(row, adapter.getView(sys4Fav, row, list));
             assertSame(badgeBg, engineBadge.getBackground());
             assertEquals("System 4", engineBadge.getText().toString());
-            assertEquals(launcher.getColor(R.color.tone_info_fg), engineBadge.getCurrentTextColor());
+            assertEquals(launcher.getColor(R.color.tone_engine_s4_fg), engineBadge.getCurrentTextColor());
             assertEquals(View.VISIBLE, star.getVisibility());
             assertEquals(launcher.getString(R.string.action_favorite), star.getContentDescription());
         } finally {

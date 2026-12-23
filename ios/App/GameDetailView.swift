@@ -231,6 +231,14 @@ struct GameDetailView: View {
         )
     }
 
+    private func engineBadgeTone(_ engine: GameEngine) -> HubBadge.Tone {
+        switch engine {
+        case .system4: return .engineSystem4
+        case .system3: return .engineSystem35
+        case .legacySystem3: return .engineSystem13
+        }
+    }
+
     var body: some View {
         let active = currentGame
         let activeBootEntry = library.bootEntry(for: active)
@@ -260,7 +268,7 @@ struct GameDetailView: View {
                         if onlineInstall {
                             HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
                         }
-                        HubBadge(title: active.engine.rawValue)
+                        HubBadge(title: active.engine.rawValue, tone: engineBadgeTone(active.engine))
                     }
                     Button { library.launch(active) } label: {
                         Label("开始游戏", systemImage: "play.fill")

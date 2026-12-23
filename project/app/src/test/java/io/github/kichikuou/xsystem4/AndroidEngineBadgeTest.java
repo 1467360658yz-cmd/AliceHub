@@ -75,8 +75,8 @@ public class AndroidEngineBadgeTest {
                 GameEngine engine = GameCatalog.INSTANCE.resolveEngine(entry.getDescriptor(), entry.getPrimaryItem());
                 assertEquals(expectedBadge(engine), engineBadge.getText().toString());
                 int expectedFg = launcher.getColor(engine == GameEngine.SYSTEM4
-                        ? R.color.tone_info_fg : engine == GameEngine.SYSTEM35
-                        ? R.color.tone_success_fg : R.color.tone_warning_fg);
+                        ? R.color.tone_engine_s4_fg : engine == GameEngine.SYSTEM35
+                        ? R.color.tone_engine_s35_fg : R.color.tone_engine_s13_fg);
                 assertEquals("each engine has its own badge color", expectedFg, engineBadge.getCurrentTextColor());
                 checked++;
             }
@@ -135,7 +135,7 @@ public class AndroidEngineBadgeTest {
         engineBadge.setText("System 3.5");
         UiKit.INSTANCE.styleChip(statusBadge, UiKit.Tone.NEUTRAL, true);
         UiKit.INSTANCE.styleChip(translationBadge, UiKit.Tone.PRIMARY, false);
-        UiKit.INSTANCE.styleChip(engineBadge, UiKit.Tone.SUCCESS, false);
+        UiKit.INSTANCE.styleChip(engineBadge, UiKit.Tone.ENGINE_SYSTEM35, false);
 
         row.measure(
                 View.MeasureSpec.makeMeasureSpec(cardWidthPx, View.MeasureSpec.EXACTLY),
@@ -166,7 +166,7 @@ public class AndroidEngineBadgeTest {
         hubEngine.setText("System 3.5");
         UiKit.INSTANCE.styleChip(hubStatus, UiKit.Tone.NEUTRAL, true);
         UiKit.INSTANCE.styleChip(hubTrans, UiKit.Tone.PRIMARY, false);
-        UiKit.INSTANCE.styleChip(hubEngine, UiKit.Tone.SUCCESS, false);
+        UiKit.INSTANCE.styleChip(hubEngine, UiKit.Tone.ENGINE_SYSTEM35, false);
 
         hubRoot.measure(
                 View.MeasureSpec.makeMeasureSpec(screenWidthPx, View.MeasureSpec.EXACTLY),
@@ -264,6 +264,69 @@ public class AndroidEngineBadgeTest {
             assertNotNull(settingsSortIcon);
             assertTrue("Settings sort row should render a tonal icon",
                     settingsSortIcon.getDrawable() instanceof LayerDrawable);
+        }
+    }
+
+    @Test
+    public void chipTonesMeetContrastTargetsAndEngineBadgesNeverCollideWithStatusOrTranslationInDayMode() {
+        Activity host = Robolectric.buildActivity(Activity.class).setup().get();
+        host.setTheme(R.style.Theme_Launcher);
+        assertChipPaletteHarmonyAndContrast(host, false);
+    }
+
+    @Test
+    @Config(sdk = 34, qualifiers = "night")
+    public void chipTonesMeetContrastTargetsAndEngineBadgesNeverCollideWithStatusOrTranslationInNightMode() {
+        Activity host = Robolectric.buildActivity(Activity.class).setup().get();
+        host.setTheme(R.style.Theme_Launcher);
+        assertChipPaletteHarmonyAndContrast(host, true);
+    }
+
+    private static void assertChipPaletteHarmonyAndContrast(Context ctx, boolean night) {
+        for (UiKit.Tone tone : UiKit.Tone.values()) {
+            int bg = ctx.getColor(tone.getBgRes());
+            int fg = ctx.getColor(tone.getFgRes());
+            float ratio = UiKit.INSTANCE.contrastRatio(fg, bg);
+            assertTrue(
+                    "Tone " + tone + " (" + (night ? "night" : "day") + ") contrast too low: " + ratio,
+                    ratio >= 4.5f
+            );
+            int stroke = UiKit.INSTANCE.chipStrokeColor(fg, night);
+            assertEquals(night ? 0x42 : 0x2A, (stroke >>> 24) & 0xFF);
+            assertEquals(fg & 0x00FFFFFF, stroke & 0x00FFFFFF);
+        }
+        UiKit.Tone[] engines = {
+                UiKit.Tone.ENGINE_SYSTEM4,
+                UiKit.Tone.ENGINE_SYSTEM35,
+                UiKit.Tone.ENGINE_SYSTEM13
+        };
+        UiKit.Tone[] nonEngines = {
+                UiKit.Tone.NEUTRAL,
+                UiKit.Tone.INFO,
+                UiKit.Tone.SUCCESS,
+                UiKit.Tone.WARNING,
+                UiKit.Tone.DANGER,
+                UiKit.Tone.PRIMARY
+        };
+        for (int i = 0; i < engines.length; i++) {
+            int eFg = ctx.getColor(engines[i].getFgRes());
+            int eBg = ctx.getColor(engines[i].getBgRes());
+            for (int j = i + 1; j < engines.length; j++) {
+                assertNotEquals("Engine tones must be distinct", eFg, ctx.getColor(engines[j].getFgRes()));
+                assertNotEquals("Engine backgrounds must be distinct", eBg, ctx.getColor(engines[j].getBgRes()));
+            }
+            for (UiKit.Tone other : nonEngines) {
+                assertNotEquals(
+                        engines[i] + " must not collide with " + other,
+                        eFg,
+                        ctx.getColor(other.getFgRes())
+                );
+                assertNotEquals(
+                        engines[i] + " bg must not collide with " + other,
+                        eBg,
+                        ctx.getColor(other.getBgRes())
+                );
+            }
         }
     }
 
