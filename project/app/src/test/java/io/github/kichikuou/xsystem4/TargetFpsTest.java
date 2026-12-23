@@ -42,12 +42,16 @@ public class TargetFpsTest {
         Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
         assertEquals(60, DeveloperConfig.INSTANCE.load(context).getTargetFps());
 
-        settings.put("target_fps", 144).put("game_target_fps", new JSONObject()
+        settings.put("target_fps", 143).put("game_target_fps", new JSONObject()
                 .put("one", 30).put("two", -1));
         Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
         DeveloperConfig.Config loaded = DeveloperConfig.INSTANCE.load(context);
         assertEquals(60, loaded.getTargetFps());
         assertEquals(DeveloperConfig.VSYNC_OFF, loaded.getVsyncOverride());
+
+        settings.put("target_fps", 144);
+        Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
+        assertEquals(144, DeveloperConfig.INSTANCE.load(context).getTargetFps());
 
         settings.put("target_fps", 120);
         Files.write(file.toPath(), settings.toString().getBytes(StandardCharsets.UTF_8));
@@ -72,7 +76,8 @@ public class TargetFpsTest {
             assertEquals("90 FPS", label.getText().toString());
             activity.findViewById(R.id.row_settings_target_fps).performClick();
             AlertDialog picker = ShadowAlertDialog.getLatestAlertDialog();
-            assertEquals(4, picker.getListView().getCount());
+            assertEquals(5, picker.getListView().getCount());
+            assertEquals("144 FPS", picker.getListView().getItemAtPosition(4).toString());
             assertEquals(2, picker.getListView().getCheckedItemPosition());
             Shadows.shadowOf(picker).clickOnItem(3);
             assertEquals("120 FPS", label.getText().toString());

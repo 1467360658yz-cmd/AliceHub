@@ -24,7 +24,7 @@ android {
     if (buildAsApplication) {
         namespace "io.github.kichikuou.xsystem4"
     }
-    compileSdkVersion 34
+    compileSdkVersion 35
     buildFeatures {
         buildConfig true
     }

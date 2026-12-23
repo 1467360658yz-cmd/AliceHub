@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Looper;
 import android.view.Display;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
 
@@ -59,6 +60,36 @@ public class HighRefreshRateTest {
 
     private static int expectedModeId(int modeId) {
         return Build.VERSION.SDK_INT < 30 ? modeId : 0;
+    }
+
+    @Test
+    @Config(sdk = 35)
+    public void scrollingViewsRequestHighFrameRateWithoutLockingDisplayMode() {
+        Context app = RuntimeEnvironment.getApplication();
+        AppSettings.INSTANCE.completeOnboarding(app, false);
+        AppSettings.INSTANCE.setUpdateCheckEnabled(app, false);
+        View explicit = new View(app);
+        explicit.setRequestedFrameRate(60f);
+        HighRefreshRate.INSTANCE.preferSmoothScrolling(explicit);
+        assertEquals(60f, explicit.getRequestedFrameRate(), 0f);
+        try (ActivityController<LauncherActivity> c = Robolectric.buildActivity(LauncherActivity.class).setup()) {
+            assertEquals(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH,
+                    c.get().findViewById(R.id.list).getRequestedFrameRate(), 0f);
+            assertEquals(0, c.get().getWindow().getAttributes().preferredDisplayModeId);
+        }
+        try (ActivityController<SettingsActivity> c = Robolectric.buildActivity(SettingsActivity.class).setup()) {
+            assertEquals(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH,
+                    c.get().findViewById(R.id.settings_scroll_view).getRequestedFrameRate(), 0f);
+        }
+        try (ActivityController<DeveloperSettingsActivity> c =
+                     Robolectric.buildActivity(DeveloperSettingsActivity.class).setup()) {
+            assertEquals(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH,
+                    c.get().findViewById(R.id.dev_scroll_view).getRequestedFrameRate(), 0f);
+        }
+        try (ActivityController<AboutActivity> c = Robolectric.buildActivity(AboutActivity.class).setup()) {
+            assertEquals(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH,
+                    c.get().findViewById(R.id.about_scroll_view).getRequestedFrameRate(), 0f);
+        }
     }
 
     @Test

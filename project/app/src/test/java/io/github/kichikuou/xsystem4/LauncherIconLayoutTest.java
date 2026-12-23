@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -16,6 +17,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -41,6 +43,25 @@ public class LauncherIconLayoutTest {
             layout(0, 0, getMeasuredWidth(), getMeasuredHeight());
             requests = 0;
         }
+    }
+
+    @Test public void gameTitleIsMeasuredOnlyAtItsFinalWidth() {
+        RowHost host = new RowHost(RuntimeEnvironment.getApplication());
+        TextView original = host.findViewById(R.id.title);
+        ViewGroup line = (ViewGroup) original.getParent();
+        int[] measures = {0};
+        TextView title = new TextView(host.getContext()) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                measures[0]++;
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        title.setText("大番长 -Big Bang Age-");
+        line.removeView(original);
+        line.addView(title, 0, original.getLayoutParams());
+        host.layoutRow();
+        assertTrue(title.getWidth() > 0);
+        assertEquals(1, measures[0]);
     }
 
     @Test public void recycledArtworkUpdatesFitCenterWithoutRelayingOutTheList() {
@@ -72,6 +93,33 @@ public class LauncherIconLayoutTest {
         assertTrue(host.requests > 0);
         host.layoutRow();
         assertEquals(size - 8, icon.getWidth());
+    }
+
+    @Test public void opaqueIconArrivalAndRecyclingDoNotRelayoutTheList() {
+        Context context = RuntimeEnvironment.getApplication();
+        RowHost host = new RowHost(context);
+        View frame = host.findViewById(R.id.icon_frame);
+        ImageView icon = host.findViewById(R.id.icon);
+        GameDescriptor first = GameCatalog.INSTANCE.descriptorFor(context, GameCatalog.ID_RANCE10, null);
+        GameDescriptor next = GameCatalog.INSTANCE.descriptorFor(context, GameCatalog.ID_RANCE03, null);
+        UiKit.INSTANCE.clearIconCaches();
+        try {
+            assertFalse(UiKit.INSTANCE.bindGameIcon(frame, icon, first, null, 16f, true));
+            host.layoutRow();
+            int size = frame.getWidth();
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
+            UiKit.INSTANCE.putBuiltInIconForTest$app_debug(first.getIconRes(), size, bitmap);
+            assertTrue(UiKit.INSTANCE.bindGameIcon(frame, icon, first, null, 16f, true));
+            assertEquals(0, host.requests);
+            assertEquals(0, frame.getBackground().getAlpha());
+
+            assertFalse(UiKit.INSTANCE.bindGameIcon(frame, icon, next, null, 16f, true));
+            assertNull(icon.getDrawable());
+            assertEquals(255, frame.getBackground().getAlpha());
+            assertEquals(0, host.requests);
+        } finally {
+            UiKit.INSTANCE.clearIconCaches();
+        }
     }
 
     @Test public void contentSizedIconStillRequestsLayoutOnDecode() {

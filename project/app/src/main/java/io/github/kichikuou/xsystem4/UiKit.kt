@@ -48,6 +48,11 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -931,6 +936,35 @@ internal object UiKit {
         }
     )
 
+    private val iconDispatcher = iconDecodeExecutor.asCoroutineDispatcher()
+
+    private fun builtInIconPadding(context: Context, desc: GameDescriptor): Int =
+        if (desc.id == GameCatalog.ID_DOHNA_DOHNA) dpInt(context, 2) else 0
+
+    private fun iconTargetPx(context: Context, frameWidth: Int, pad: Int): Int =
+        normalizeBuiltInIconTargetPx((frameWidth - pad * 2).coerceAtLeast(dpInt(context, 48)))
+
+    // Warm only bundled resources. No row references, disk probes for custom games,
+    // or callbacks into views moving under the user's finger.
+    fun prefetchBuiltInIcons(
+        scope: CoroutineScope,
+        context: Context,
+        icons: List<GameDescriptor>
+    ): Job {
+        val app = context.applicationContext
+        val width = context.resources.getDimensionPixelSize(R.dimen.launcher_icon_size)
+        return scope.launch(iconDispatcher) {
+            for (desc in icons) {
+                if (!isActive) break
+                if (!GameCatalog.isBuiltInGameId(desc.id)) continue
+                val target = iconTargetPx(app, width, builtInIconPadding(app, desc))
+                if (!inFlightIconBinds.containsKey("b:${desc.iconRes}:$target")) {
+                    decodeCachedBuiltInIcon(app, desc.iconRes, target)
+                }
+            }
+        }
+    }
+
     private fun builtInIconCacheKey(resId: Int, clampedPx: Int): String = "$resId:$clampedPx"
 
     private fun getCachedBuiltInIcon(resId: Int, targetPx: Int): Bitmap? {
@@ -1056,18 +1090,13 @@ internal object UiKit {
         frameColor: Int,
         needsBackdrop: Boolean,
     ) {
-        if (needsBackdrop) {
-            if (state.placeholder.color?.defaultColor != frameColor) {
-                state.placeholder.setColor(frameColor)
-            }
-            if (frame.background !== state.placeholder) {
-                frame.background = state.placeholder
-            }
-        } else if (frame.background != null) {
-            // Full-bleed opaque artwork covers the entire rounded frame; drop backdrop to avoid
-            // per-frame overdraw and GradientDrawable color-mutation invalidations.
-            frame.background = null
-        }
+        // Removing the background when an opaque decode completes requests layout all
+        // the way up to the ListView. Keep the same drawable and only change its paint.
+        val placeholder = state.placeholder
+        if (!needsBackdrop && frame.background == null) return
+        if (placeholder.color?.defaultColor != frameColor) placeholder.setColor(frameColor)
+        placeholder.alpha = if (needsBackdrop) 255 else 0
+        if (frame.background !== placeholder) frame.background = placeholder
     }
 
     internal fun iconNeedsFrameBackdrop(pad: Int, bitmap: Bitmap): Boolean =
@@ -1077,7 +1106,7 @@ internal object UiKit {
      * Shows a game's icon inside its rounded frame (game list and game hub).
      *
      * Returns true when the icon is already bound (or synchronously scheduled without deferral),
-     * and false when [deferAsyncDecode] deferred an uncached decode during a fast fling.
+     * and false when [deferAsyncDecode] deferred an uncached decode during scrolling.
      */
     fun bindGameIcon(
         frame: View,
@@ -1094,19 +1123,14 @@ internal object UiKit {
 
         val builtIn = GameCatalog.isBuiltInGameId(desc.id)
         val frameWidth = frame.layoutParams?.width?.takeIf { it > 0 } ?: dpInt(ctx, 56)
-        val pad = when {
-            desc.id == GameCatalog.ID_DOHNA_DOHNA -> dpInt(ctx, 2)
-            builtIn -> 0
-            else -> frameWidth / 10
-        }
+        val pad = if (builtIn) builtInIconPadding(ctx, desc) else frameWidth / 10
         if (frame.paddingLeft != pad || frame.paddingTop != pad ||
             frame.paddingRight != pad || frame.paddingBottom != pad
         ) {
             frame.setPadding(pad, pad, pad, pad)
         }
 
-        val rawTargetPx = (frameWidth - pad * 2).coerceAtLeast(dpInt(ctx, 48))
-        val targetPx = normalizeBuiltInIconTargetPx(rawTargetPx)
+        val targetPx = iconTargetPx(ctx, frameWidth, pad)
         val bindKey = if (builtIn) {
             "b:${desc.iconRes}:$targetPx"
         } else {

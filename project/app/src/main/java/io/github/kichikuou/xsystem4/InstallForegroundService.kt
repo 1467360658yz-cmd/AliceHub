@@ -528,7 +528,7 @@ class InstallForegroundService : Service() {
         stopSelf(startId)
     }
 
-    fun onTimeout(startId: Int, @Suppress("UNUSED_PARAMETER") fgsType: Int) {
+    override fun onTimeout(startId: Int, fgsType: Int) {
         onTimeout(startId)
     }
 

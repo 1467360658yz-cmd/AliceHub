@@ -107,6 +107,7 @@ class SettingsActivity : ThemedActivity() {
         pendingPublicStorageDirectoryAfterPermission =
             savedInstanceState?.getBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION) == true
         setContentView(R.layout.activity_settings)
+        HighRefreshRate.preferSmoothScrolling(findViewById(R.id.settings_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true

@@ -86,7 +86,7 @@ public class RunningGameTargetFpsTest {
             Item item = runningGame(activity, "Rance10.ain");
             String key = GameFontSettings.INSTANCE.gameKey(activity, item.getPath());
             setRate(activity, 120, key);
-            for (String stored : new String[]{null, "invalid", "144", "120"}) {
+            for (String stored : new String[]{null, "invalid", "143", "120"}) {
                 if (stored != null) Files.write(marker(activity).toPath(), stored.getBytes(StandardCharsets.UTF_8));
                 GameCatalog.INSTANCE.launchGameItem(activity, item);
                 Intent intent = Shadows.shadowOf(activity).getNextStartedActivity();
@@ -101,6 +101,8 @@ public class RunningGameTargetFpsTest {
             assertNotNull(Shadows.shadowOf(activity).getNextStartedActivity());
             assertNull(ShadowAlertDialog.getLatestAlertDialog());
 
+            // A valid 144 FPS marker must prompt when the global setting changes.
+            Files.write(marker(activity).toPath(), "144".getBytes(StandardCharsets.UTF_8));
             setRate(activity, 90, null);
             GameCatalog.INSTANCE.launchGameItem(activity, item);
             assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
