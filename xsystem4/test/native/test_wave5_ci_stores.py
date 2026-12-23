@@ -370,6 +370,16 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertIs(wd_inputs["dispatch_id"]["required"], False)
         self.assertIn("release_tag", wd_inputs)
         self.assertIs(wd_inputs["release_tag"]["required"], False)
+        self.assertEqual(self.pages_doc["permissions"].get("actions"), "read")
+        deploy_steps = self.pages_doc["jobs"]["deploy"]["steps"]
+        upload_idx = next(i for i, s in enumerate(deploy_steps) if s.get("uses") == "actions/upload-pages-artifact@v4")
+        wait_idx = next(
+            i for i, s in enumerate(deploy_steps)
+            if "artifacts?name=github-pages" in s.get("run", "")
+        )
+        deploy_idx = next(i for i, s in enumerate(deploy_steps) if s.get("uses") == "actions/deploy-pages@v4")
+        self.assertLess(upload_idx, wait_idx)
+        self.assertLess(wait_idx, deploy_idx)
 
         site_steps = self.build_doc["jobs"]["site"]["steps"]
         pages_step = next(s for s in site_steps if "pages.yml" in s.get("name", ""))

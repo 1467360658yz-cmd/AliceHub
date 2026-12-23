@@ -22,6 +22,7 @@ on:
         default: ''
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -131,9 +132,31 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Upload artifact
+        id: upload
         uses: actions/upload-pages-artifact@v4
         with:
           path: _site
+
+      - name: Wait for github-pages artifact metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # actions/deploy-pages@v4 queries GET /actions/runs/{id}/artifacts?name=github-pages
+          # once with no retry; in a single-job workflow it can run ~250ms after finalize and
+          # observe 0 artifacts before GitHub's artifact metadata index catches up.
+          for i in $(seq 1 30); do
+            COUNT=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/artifacts?name=github-pages" --jq '.total_count // 0' 2>/dev/null || echo 0)
+            if [ "${COUNT}" -ge 1 ]; then
+              echo "github-pages artifact indexed on attempt ${i} (count=${COUNT})"
+              sleep 2
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::warning::Timed out waiting for github-pages artifact metadata; proceeding to deploy-pages"
 
       - name: Deploy to GitHub Pages
         id: deployment
