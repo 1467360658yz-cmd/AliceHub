@@ -248,7 +248,7 @@ internal class GameSelectAdapter(
             put(GameCatalog.ID_NINGYO, GameCatalog::isNingyoAlias)
         }
 
-        internal fun buildSearchHaystackLower(entry: GameSelectEntry, translationLabel: String): String {
+        internal fun buildSearchHaystackLower(entry: GameSelectEntry, translationLabel: String?): String {
             val desc = entry.descriptor
             val sb = StringBuilder(96)
             fun appendField(value: String?) {
@@ -282,8 +282,8 @@ internal class GameSelectAdapter(
         val engine: GameEngine,
         val badgeLabel: String,
         val badgeTone: UiKit.Tone,
-        val translationLabel: String,
-        val translationTone: UiKit.Tone,
+        val translationLabel: String?,
+        val translationTone: UiKit.Tone?,
         val iconKey: String,
         val searchHaystackLower: String,
         val aliasMatcher: ((String) -> Boolean)?
@@ -330,6 +330,7 @@ internal class GameSelectAdapter(
         var boundTitle: String? = null
         var boundBadgeLabel: String? = null
         var boundChipTone: UiKit.Tone? = null
+        var boundTranslationVisible: Boolean? = null
         var boundTranslationLabel: String? = null
         var boundTranslationTone: UiKit.Tone? = null
         var boundEngineTone: UiKit.Tone? = null
@@ -473,6 +474,7 @@ internal class GameSelectAdapter(
     private fun buildRows(entries: List<GameSelectEntry>): List<BoundRow> {
         AppSettings.migrateReclassifiedFavorites(context, entries)
         val runRoot = runningRoot
+        val onlineInstallEnabled = AppSettings.isOnlineInstallEnabled(context)
         return entries.map { entry ->
             val desc = entry.descriptor
             val primary = entry.primaryItem
@@ -502,12 +504,19 @@ internal class GameSelectAdapter(
                     badgeTone = UiKit.Tone.NEUTRAL
                 }
             }
-            val modInfo = if (primary != null) gameList.getInstalledModInfo(primary) else null
-            val hasChinese = GameCatalog.hasChineseTranslation(desc, primary, modInfo)
-            val translationLabel = context.getString(
-                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-            )
-            val translationTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
+            val translationLabel: String?
+            val translationTone: UiKit.Tone?
+            if (onlineInstallEnabled) {
+                val modInfo = if (primary != null) gameList.getInstalledModInfo(primary) else null
+                val hasChinese = GameCatalog.hasChineseTranslation(desc, primary, modInfo)
+                translationLabel = context.getString(
+                    if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+                )
+                translationTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
+            } else {
+                translationLabel = null
+                translationTone = null
+            }
             val iconKey = if (GameCatalog.isBuiltInGameId(desc.id)) {
                 "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
             } else {
@@ -811,13 +820,20 @@ internal class GameSelectAdapter(
             UiKit.styleChip(holder.badge, row.badgeTone, dot = true, colors = colors)
             holder.boundChipTone = row.badgeTone
         }
-        if (holder.boundTranslationLabel != row.translationLabel) {
-            holder.translationBadge.text = row.translationLabel
-            holder.boundTranslationLabel = row.translationLabel
+        val showTranslation = row.translationLabel != null && row.translationTone != null
+        if (holder.boundTranslationVisible != showTranslation) {
+            holder.translationBadge.visibility = if (showTranslation) View.VISIBLE else View.GONE
+            holder.boundTranslationVisible = showTranslation
         }
-        if (holder.boundTranslationTone != row.translationTone) {
-            UiKit.styleChip(holder.translationBadge, row.translationTone, dot = false, colors = colors)
-            holder.boundTranslationTone = row.translationTone
+        if (showTranslation) {
+            if (holder.boundTranslationLabel != row.translationLabel) {
+                holder.translationBadge.text = row.translationLabel
+                holder.boundTranslationLabel = row.translationLabel
+            }
+            if (holder.boundTranslationTone != row.translationTone) {
+                UiKit.styleChip(holder.translationBadge, row.translationTone!!, dot = false, colors = colors)
+                holder.boundTranslationTone = row.translationTone
+            }
         }
         val engineLabel = row.engine.versionBadgeLabel()
         if (holder.boundEngineLabel != engineLabel) {
@@ -984,6 +1000,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
     private var lastRenderedDataVersion: Long = -1L
     private var lastRenderedSortMode: GameSortMode? = null
     private var lastRenderedLocaleTag: String? = null
+    private var lastRenderedOnlineInstallEnabled: Boolean? = null
     private var lastRenderedRunningRoot: String? = null
     private var lastRenderedFavoriteIds: Set<String> = emptySet()
     private var availableRelease: String? = null
@@ -1330,6 +1347,7 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
         lastRenderedDataVersion = gameList.dataVersion
         lastRenderedSortMode = AppSettings.getGameSortMode(this)
         lastRenderedLocaleTag = AppSettings.resolveLocale(this).toLanguageTag()
+        lastRenderedOnlineInstallEnabled = AppSettings.isOnlineInstallEnabled(this)
         lastRenderedRunningRoot = runningRoot
         lastRenderedInstallingGameId = gameList.activeTargetGameId
         lastRenderedFavoriteIds = AppSettings.getFavoriteGameIds(this)
@@ -1631,13 +1649,15 @@ class LauncherActivity : ThemedActivity(), GameListObserver {
             val curVersion = gameList.dataVersion
             val curSort = AppSettings.getGameSortMode(this)
             val curLocale = AppSettings.resolveLocale(this).toLanguageTag()
+            val curOnlineEnabled = AppSettings.isOnlineInstallEnabled(this)
             val curInstalling = gameList.activeTargetGameId
             val curFavIds = AppSettings.getFavoriteGameIds(this)
             val curDefaultHome = AppSettings.getDefaultHomeFilter(this)
             when {
                 curVersion != lastRenderedDataVersion ||
                     curSort != lastRenderedSortMode ||
-                    curLocale != lastRenderedLocaleTag -> {
+                    curLocale != lastRenderedLocaleTag ||
+                    curOnlineEnabled != lastRenderedOnlineInstallEnabled -> {
                     val sortChanged = curSort != lastRenderedSortMode
                     reloadEntries(runningRoot)
                     if (sortChanged) {

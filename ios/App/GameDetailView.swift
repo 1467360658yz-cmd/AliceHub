@@ -237,7 +237,7 @@ struct GameDetailView: View {
         let state = activeDiskState
         let bootMatchedState = bootMatchedDiskState(for: active, bootEntry: activeBootEntry)
         let isMultiInstance = state?.multiInstanceCatalogID != nil
-        let hasChinese = OnlineGame.hasChinese(for: active)
+        let hasChinese = onlineInstall ? OnlineGame.hasChinese(for: active) : false
         let manual = state?.manual
         let activeFavoriteKey = favoriteKey(for: active)
         let activeCatalog = catalog ?? OnlineGame.catalogEntry(for: active)
@@ -257,7 +257,9 @@ struct GameDetailView: View {
                         .font(.title2.bold()).multilineTextAlignment(.center)
                     HStack(spacing: 8) {
                         HubBadge(title: "已安装", success: true)
-                        HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
+                        if onlineInstall {
+                            HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
+                        }
                         HubBadge(title: active.engine.rawValue)
                     }
                     Button { library.launch(active) } label: {

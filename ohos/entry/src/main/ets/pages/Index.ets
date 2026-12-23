@@ -237,6 +237,7 @@ struct Index {
   @State private activeFilter: CatalogFilter = 'all';
   @State private enginesExpanded: boolean = false;
   @State private activeSort: CatalogSort = 'default';
+  @State private onlineInstallEnabled: boolean = false;
   @State private searchQuery: string = '';
   @State private showSearch: boolean = false;
   @State private showImportDialog: boolean = false;
@@ -274,6 +275,7 @@ struct Index {
     const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
     this.activeFilter = gs.defaultHomeFilter;
     this.activeSort = gs.defaultSort;
+    this.onlineInstallEnabled = gs.onlineInstallEnabled;
     this.lastDefaultFilter = gs.defaultHomeFilter;
     this.lastDefaultSort = gs.defaultSort;
 
@@ -372,6 +374,7 @@ struct Index {
 
   private syncDefaultsIfChanged(): void {
     const gs: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
+    this.onlineInstallEnabled = gs.onlineInstallEnabled;
     if (gs.defaultHomeFilter !== this.lastDefaultFilter) {
       this.activeFilter = gs.defaultHomeFilter;
       this.lastDefaultFilter = gs.defaultHomeFilter;
@@ -516,7 +519,7 @@ struct Index {
       dirTag + '|' +
       (item.isInstalled ? '1' : '0') + '|' +
       (item.isFavorite ? '1' : '0') + '|' +
-      (item.hasChinese ? '1' : '0') + '|' +
+      (this.onlineInstallEnabled ? (item.hasChinese ? '1' : '0') : '-') + '|' +
       item.engine + '|' +
       item.title + '|' +
       item.iconFile;
@@ -763,15 +766,17 @@ struct Index {
           }
           .margin({ right: 4, top: 4 })
 
-          Column() {
-            StatusChip({
-              label: item.hasChinese ? '熟肉' : '生肉',
-              tone: item.hasChinese ? 'primary' : 'warning',
-              horizontalPad: 7,
-              palette: this.palette()
-            })
+          if (this.onlineInstallEnabled) {
+            Column() {
+              StatusChip({
+                label: item.hasChinese ? '熟肉' : '生肉',
+                tone: item.hasChinese ? 'primary' : 'warning',
+                horizontalPad: 7,
+                palette: this.palette()
+              })
+            }
+            .margin({ right: 4, top: 4 })
           }
-          .margin({ right: 4, top: 4 })
 
           Column() {
             StatusChip({

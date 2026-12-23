@@ -1963,6 +1963,22 @@ int main(void) {{
         self.assertIn("this.acquireStorageSession()", game_page_src)
         self.assertIn("this.releaseStorageSession()", game_page_src)
 
+    def test_translation_badge_gated_by_online_install_enabled(self) -> None:
+        index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertIn("@State private onlineInstallEnabled: boolean = false;", index_src)
+        self.assertIn("this.onlineInstallEnabled = gs.onlineInstallEnabled;", index_src)
+        self.assertIn("if (this.onlineInstallEnabled) {\n            Column() {\n              StatusChip({\n                label: item.hasChinese ? '熟肉' : '生肉',", index_src)
+        self.assertIn("(this.onlineInstallEnabled ? (item.hasChinese ? '1' : '0') : '-')", index_src)
+
+        detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
+        self.assertIn("@State private onlineInstallEnabled: boolean = false;", detail_src)
+        self.assertIn("@Watch('onSettingsRevChange') settingsRev: number = 0;", detail_src)
+        self.assertIn("if (this.onlineInstallEnabled) {\n                      Column() {\n                        StatusChip({\n                          label: this.gameHasChinese() ? '熟肉' : '生肉',", detail_src)
+
+        catalog_src = (ETS_DIR / "services/CatalogService.ets").read_text(encoding="utf-8")
+        self.assertIn("includeOnlineBadges: boolean = SettingsService.getInstance().getGlobalSettings().onlineInstallEnabled", catalog_src)
+        self.assertIn("if (includeOnlineBadges) {\n      if (q === '熟肉' && item.hasChinese)", catalog_src)
+
 
 if __name__ == "__main__":
     unittest.main()

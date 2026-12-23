@@ -219,7 +219,11 @@ export class CatalogService {
     return game.defaultDirName;
   }
 
-  public matchesQuery(item: GameListItem, rawQuery: string): boolean {
+  public matchesQuery(
+    item: GameListItem,
+    rawQuery: string,
+    includeOnlineBadges: boolean = SettingsService.getInstance().getGlobalSettings().onlineInstallEnabled
+  ): boolean {
     const q: string = rawQuery.trim().toLowerCase();
     if (q.length === 0) {
       return true;
@@ -227,11 +231,13 @@ export class CatalogService {
     if (item.title.toLowerCase().includes(q) || item.catalogId.toLowerCase().includes(q)) {
       return true;
     }
-    if (q === '熟肉' && item.hasChinese) {
-      return true;
-    }
-    if (q === '生肉' && !item.hasChinese) {
-      return true;
+    if (includeOnlineBadges) {
+      if (q === '熟肉' && item.hasChinese) {
+        return true;
+      }
+      if (q === '生肉' && !item.hasChinese) {
+        return true;
+      }
     }
     if (item.installed !== null && item.installed.dirName.toLowerCase().includes(q)) {
       return true;
@@ -358,10 +364,11 @@ export class CatalogService {
       });
     }
 
+    const includeOnlineBadges: boolean = settingsSvc.getGlobalSettings().onlineInstallEnabled;
     const filtered: GameListItem[] = [];
     for (let i = 0; i < items.length; i++) {
       const item: GameListItem = items[i];
-      if (!this.matchesQuery(item, searchQuery)) {
+      if (!this.matchesQuery(item, searchQuery, includeOnlineBadges)) {
         continue;
       }
       if (filter === 'favorite' && !item.isFavorite) {

@@ -702,16 +702,21 @@ class GameHubActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         applyRunningStatusUi(curItem, initialIsRunning, isInstallingHere)
 
         val translationView = findViewById<TextView>(R.id.hub_translation_badge)
-        val modInfo = if (curItem != null) gameList.getInstalledModInfo(curItem) else null
-        val hasChinese = GameCatalog.hasChineseTranslation(descriptor, curItem, modInfo)
-        translationView.text = getString(
-            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-        )
-        UiKit.styleChip(
-            translationView,
-            if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
-            dot = false
-        )
+        if (AppSettings.isOnlineInstallEnabled(this)) {
+            val modInfo = if (curItem != null) gameList.getInstalledModInfo(curItem) else null
+            val hasChinese = GameCatalog.hasChineseTranslation(descriptor, curItem, modInfo)
+            translationView.visibility = View.VISIBLE
+            translationView.text = getString(
+                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+            )
+            UiKit.styleChip(
+                translationView,
+                if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
+                dot = false
+            )
+        } else {
+            translationView.visibility = View.GONE
+        }
         val engineBadgeView = findViewById<TextView>(R.id.hub_engine_badge)
         val engineBadge = GameCatalog.resolveEngine(descriptor, curItem)
         engineBadgeView.text = engineBadge.versionBadgeLabel()

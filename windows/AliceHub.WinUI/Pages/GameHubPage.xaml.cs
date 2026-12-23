@@ -171,7 +171,7 @@ public sealed partial class GameHubPage : Page
             metaParts.Add($"★ {_item.Rating.Value:0.0}");
         if (!string.IsNullOrWhiteSpace(_item.ReleaseDate))
             metaParts.Add(_item.ReleaseDate);
-        if (_item.HasChinese)
+        if (_item.HasChinese && App.Settings.OnlineFeaturesEnabled)
             metaParts.Add(Strings.T(lang, "含中文", "CN", "中文対応"));
         if (metaParts.Count > 0)
         {

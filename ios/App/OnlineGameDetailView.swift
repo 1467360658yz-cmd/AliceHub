@@ -32,10 +32,12 @@ struct OnlineGameDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 6) {
                             HubBadge(title: installed ? "已安装" : "未安装", success: installed)
-                            HubBadge(
-                                title: OnlineGame.chineseBadgeKey(hasChinese: game.hasChinese),
-                                tone: game.hasChinese ? .primary : .warning
-                            )
+                            if onlineInstall {
+                                HubBadge(
+                                    title: OnlineGame.chineseBadgeKey(hasChinese: game.hasChinese),
+                                    tone: game.hasChinese ? .primary : .warning
+                                )
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.modifier(HubCard())

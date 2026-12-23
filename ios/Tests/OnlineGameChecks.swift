@@ -287,12 +287,16 @@ struct OnlineGameChecks {
         precondition(rance41.installations.map(\.id) == [cnRance41.id, engRance41.id])
         precondition(rance41.matches(engRance41.name) && rance41.matches(rance41.title))
         precondition(rance41.matches("熟肉") && rance41.matches("生肉"))
+        precondition(!rance41.matches("熟肉", includeChineseBadge: false) &&
+                     !rance41.matches("生肉", includeChineseBadge: false))
+        precondition(rance41.matches(rance41.title, includeChineseBadge: false))
         let uninstalledRance10 = entries[2]
         precondition(uninstalledRance10.primary == nil && uninstalledRance10.matches("熟肉") &&
                      !uninstalledRance10.matches("生肉"))
         precondition(uninstalledRance10.displayTitle(in: .english, bundle: bundle) == "Rance 10: Showdown")
         precondition(uninstalledRance10.matches("Showdown", language: .english, bundle: bundle))
         precondition(rance41.matches("No Chinese", language: .english, bundle: bundle))
+        precondition(!rance41.matches("No Chinese", language: .english, includeChineseBadge: false, bundle: bundle))
         precondition(LibraryEntry.installation(in: rance41.installations, selectedID: engRance41.id) == engRance41)
         precondition(LibraryEntry.installation(in: rance41.matchingInstallations(in: [cnRance41]), selectedID: engRance41.id) == cnRance41)
         precondition(rance41.matchingInstallations(in: []).isEmpty)

@@ -343,8 +343,7 @@ struct LauncherView: View {
     }
 
     private func gameCard(_ entry: LibraryEntry) -> some View {
-        let hasChinese = entry.hasChinese
-        return HStack(spacing: 16) {
+        HStack(spacing: 16) {
             GameArtwork(game: entry.primary, catalogID: entry.catalog?.artwork)
             VStack(alignment: .leading, spacing: 10) {
                 Text(entry.displayTitle(in: localized.language))
@@ -355,7 +354,10 @@ struct LauncherView: View {
                         installed: entry.primary != nil,
                         download: onlineDownload
                     )
-                    HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
+                    if onlineInstall {
+                        let hasChinese = entry.hasChinese
+                        HubBadge(title: OnlineGame.chineseBadgeKey(hasChinese: hasChinese), tone: hasChinese ? .primary : .warning)
+                    }
                 }
             }
             Spacer(minLength: 0)
@@ -453,7 +455,9 @@ private final class LauncherListCache: ObservableObject {
             cachedBuilt = built
         }
         let filtered = LibraryEntry.filter(built, by: filter, favoriteRawIDs: favoriteIDsRaw)
-        let entries = trimmed.isEmpty ? filtered : filtered.filter { $0.matches(trimmed, language: language) }
+        let entries = trimmed.isEmpty ? filtered : filtered.filter {
+            $0.matches(trimmed, language: language, includeChineseBadge: includeOnline)
+        }
         let partitioned = HubFavorites.partition(entries, rawIDs: favoriteIDsRaw)
         let result = Snapshot(
             entries: entries,

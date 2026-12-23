@@ -94,10 +94,11 @@ struct GameDetailPage {
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
-  @StorageProp('alicehub_settings_rev') settingsRev: number = 0;
+  @StorageProp('alicehub_settings_rev') @Watch('onSettingsRevChange') settingsRev: number = 0;
 
   @State private gameId: string = '';
   @State private requestedDirName: string = '';
+  @State private onlineInstallEnabled: boolean = false;
   @State private catalog: CatalogGame | null = null;
   @State private installed: InstalledGameInfo | null = null;
   @State private instances: InstalledGameInfo[] = [];
@@ -367,6 +368,10 @@ struct GameDetailPage {
     this.reloadState();
   }
 
+  private onSettingsRevChange(): void {
+    this.onlineInstallEnabled = SettingsService.getInstance().getGlobalSettings().onlineInstallEnabled;
+  }
+
   aboutToDisappear(): void {
     this.pageDisappeared = true;
     this.sizeLoadToken++;
@@ -416,6 +421,7 @@ struct GameDetailPage {
   }
 
   private reloadState(): void {
+    this.onlineInstallEnabled = SettingsService.getInstance().getGlobalSettings().onlineInstallEnabled;
     const catSvc: CatalogService = CatalogService.getInstance();
     catSvc.loadCatalog();
     let cat: CatalogGame | null = this.gameId.length > 0 ? catSvc.findById(this.gameId) : null;
@@ -1483,15 +1489,17 @@ struct GameDetailPage {
                     }
                     .margin({ right: 6, top: 4 })
 
-                    Column() {
-                      StatusChip({
-                        label: this.gameHasChinese() ? '熟肉' : '生肉',
-                        tone: this.gameHasChinese() ? 'primary' : 'warning',
-                        palette: this.palette(),
-                        chipFontSize: 11
-                      })
+                    if (this.onlineInstallEnabled) {
+                      Column() {
+                        StatusChip({
+                          label: this.gameHasChinese() ? '熟肉' : '生肉',
+                          tone: this.gameHasChinese() ? 'primary' : 'warning',
+                          palette: this.palette(),
+                          chipFontSize: 11
+                        })
+                      }
+                      .margin({ right: 6, top: 4 })
                     }
-                    .margin({ right: 6, top: 4 })
 
                     Column() {
                       StatusChip({

@@ -84,11 +84,12 @@ struct LibraryEntry: Identifiable {
         catalog?.displayTitle(in: language, bundle: bundle) ?? title
     }
 
-    func matches(_ search: String, language: HubLanguage = .chinese, bundle: Bundle = .main) -> Bool {
+    func matches(_ search: String, language: HubLanguage = .chinese, includeChineseBadge: Bool = true, bundle: Bundle = .main) -> Bool {
         if search.isEmpty { return true }
         let labels = [displayTitle(in: language, bundle: bundle), title, catalog?.directory, catalog?.id].compactMap { $0 } + (catalog?.aliases ?? [])
         func matchesLanguage(_ chinese: Bool) -> Bool {
-            OnlineGame.matchesChineseBadge(search, hasChinese: chinese, in: language, bundle: bundle) ||
+            guard includeChineseBadge else { return false }
+            return OnlineGame.matchesChineseBadge(search, hasChinese: chinese, in: language, bundle: bundle) ||
                 OnlineGame.chineseBadgeKey(hasChinese: chinese).localizedCaseInsensitiveContains(search)
         }
         return labels.contains { $0.localizedCaseInsensitiveContains(search) } ||

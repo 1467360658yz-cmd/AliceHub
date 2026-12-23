@@ -383,6 +383,7 @@ public class GameSortingTest {
             host.setTheme(R.style.Theme_Launcher);
             activity = host;
             AppSettings.INSTANCE.setGameFavorite(host, GameCatalog.ID_RANCE10, true);
+            AppSettings.INSTANCE.setOnlineInstallEnabled(host, true);
             AppSettings.INSTANCE.setColorPalette(host, AppSettings.PALETTE_CUSTOM);
             AppSettings.INSTANCE.setCustomPaletteColor(host, 0xff3068cc);
             CustomPalette.Tokens colors = CustomPalette.activeTokens(host);
@@ -480,6 +481,57 @@ public class GameSortingTest {
             assertEquals(GameCatalog.ID_YORUGAKURU, after.get(0).getDescriptor().getId());
         } finally {
             list.close(); new File(dir, "AliceStart.ini").delete(); new File(dir, "Rance10.ain").delete(); dir.delete();
+        }
+    }
+
+    @Test public void launcherHidesTranslationBadgeWhenOnlineInstallDisabled() throws Exception {
+        try (ActivityController<Activity> controller =
+                     Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = controller.get();
+            host.setTheme(R.style.Theme_Launcher);
+            activity = host;
+            GameList list = new GameList(host);
+            try {
+                // Default: online download disabled -> hide 熟肉/生肉 badge and exclude from search.
+                assertFalse(AppSettings.INSTANCE.isOnlineInstallEnabled(host));
+                BaseAdapter rows = adapter(list);
+                int rancePos = gamePosition(rows, GameCatalog.ID_RANCE10);
+                assertTrue(rancePos >= 0);
+                View card = rows.getView(rancePos, null, null);
+                TextView chip = card.findViewById(R.id.translation_badge);
+                assertEquals(View.GONE, chip.getVisibility());
+
+                call(rows, "setFilter", host.getString(R.string.game_translation_cn));
+                assertEquals(0, rows.getCount());
+                call(rows, "setFilter", host.getString(R.string.game_translation_raw));
+                assertEquals(0, rows.getCount());
+                call(rows, "setFilter", "");
+
+                // Enable online download and reload -> badge becomes visible and searchable.
+                AppSettings.INSTANCE.setOnlineInstallEnabled(host, true);
+                java.lang.reflect.Method reload = rows.getClass().getDeclaredMethod("reload", String.class);
+                reload.setAccessible(true);
+                reload.invoke(rows, GameCatalog.INSTANCE.getRunningGameRoot(host));
+                View reboundCard = rows.getView(gamePosition(rows, GameCatalog.ID_RANCE10), card, null);
+                TextView reboundChip = reboundCard.findViewById(R.id.translation_badge);
+                assertEquals(View.VISIBLE, reboundChip.getVisibility());
+                assertEquals(host.getString(R.string.game_translation_cn), reboundChip.getText().toString());
+
+                call(rows, "setFilter", host.getString(R.string.game_translation_cn));
+                assertTrue(rows.getCount() > 0);
+                call(rows, "setFilter", "");
+
+                // Disable online download again -> recycled card hides badge cleanly.
+                AppSettings.INSTANCE.setOnlineInstallEnabled(host, false);
+                reload.invoke(rows, GameCatalog.INSTANCE.getRunningGameRoot(host));
+                View hiddenAgain = rows.getView(gamePosition(rows, GameCatalog.ID_RANCE10), reboundCard, null);
+                assertEquals(View.GONE, hiddenAgain.findViewById(R.id.translation_badge).getVisibility());
+
+                call(rows, "setFilter", host.getString(R.string.game_translation_cn));
+                assertEquals(0, rows.getCount());
+            } finally {
+                list.close();
+            }
         }
     }
 
