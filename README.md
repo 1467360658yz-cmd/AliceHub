@@ -35,6 +35,8 @@
 
 **AliceHub** 是在 **Android、iOS / iPadOS、HarmonyOS NEXT（纯血鸿蒙）、macOS（Apple Silicon / Intel）、Windows x64、Nintendo Switch、PlayStation Vita、Linux、Steam Deck 与浏览器（WebAssembly）** 上原生运行 AliceSoft **System 1–4** 作品的开源启动器。基于 SDL2 / SDL3 与 WebAssembly 原生执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备合法取得的游戏文件；详情页亦提供正版购买渠道链接支持正版。
 
+本项目仅供学习与交流使用，由个人独立开发，与官方无任何关联。相关商标及版权均归官方所有。
+
 ## 核心特性
 
 - **三引擎原生运行**：内置 `system3-sdl2` / `xsystem35` / `xsystem4`，免 Wine 与转译，自动识别引擎与多启动入口。
