@@ -186,6 +186,7 @@ const MAX_PALETTE_CACHE_SIZE: number = 64;
 const MAX_COLOR_CACHE_SIZE: number = 512;
 
 const paletteMemoCache: Map<string, ThemePalette> = new Map<string, ThemePalette>();
+const readableAccentCache: Map<string, string> = new Map<string, string>();
 const contrastOnColorCache: Map<string, string> = new Map<string, string>();
 const accentOnSurfaceCache: Map<string, string> = new Map<string, string>();
 const accentOnDarkSurfaceCache: Map<string, string> = new Map<string, string>();
@@ -537,13 +538,20 @@ export function accentOnDarkSurface(
  * Backwards-compatible alias for existing HarmonyOS pages.
  */
 export function computeReadableAccent(rawHex: string, isDark: boolean): string {
-  return tuneAccentForBackground(
+  const key: string = (isDark ? '1|' : '0|') + rawHex;
+  const cached: string | undefined = readableAccentCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const resolved: string = tuneAccentForBackground(
     rawHex,
     isDark ? DEFAULT_DARK_SURFACE_HEX : '#FFFFFF',
     isDark,
     isDark ? DARK_SURFACE_TARGET_CONTRAST : LIGHT_SURFACE_TARGET_CONTRAST,
     isDark ? DARK_SURFACE_PASS_CONTRAST : LIGHT_SURFACE_PASS_CONTRAST
   );
+  putBoundedCache<string>(readableAccentCache, key, resolved, MAX_COLOR_CACHE_SIZE);
+  return resolved;
 }
 
 /**
@@ -1007,20 +1015,16 @@ export function resolveActivePalette(
   paletteKey?: string,
   customSeed?: string
 ): ThemePalette {
-  const storedMode: string | undefined = AppStorage.get<string>('alicehub_theme_mode');
-  const resolvedMode: string = themeMode !== undefined && themeMode.length > 0
-    ? themeMode
-    : (storedMode !== undefined && storedMode.length > 0 ? storedMode : 'auto');
-
-  const storedPalette: string | undefined = AppStorage.get<string>('alicehub_color_palette');
+  // Rows already supply all three @StorageProp values. Only consult AppStorage for omitted options.
+  const mode: string | undefined = themeMode !== undefined && themeMode.length > 0
+    ? themeMode : AppStorage.get<string>('alicehub_theme_mode');
+  const resolvedMode: string = mode !== undefined && mode.length > 0 ? mode : 'auto';
   const resolvedPaletteKey: ColorPaletteKey = normalizePaletteKeyArg(
-    paletteKey !== undefined && paletteKey.length > 0 ? paletteKey : storedPalette
+    paletteKey !== undefined && paletteKey.length > 0 ? paletteKey : AppStorage.get<string>('alicehub_color_palette')
   );
-
-  const storedSeed: string | undefined = AppStorage.get<string>('alicehub_custom_palette_color');
-  const resolvedSeed: string = customSeed !== undefined && customSeed.length > 0
-    ? customSeed
-    : (storedSeed !== undefined && storedSeed.length > 0 ? storedSeed : DEFAULT_CUSTOM_PALETTE_COLOR);
+  const seed: string | undefined = customSeed !== undefined && customSeed.length > 0
+    ? customSeed : AppStorage.get<string>('alicehub_custom_palette_color');
+  const resolvedSeed: string = seed !== undefined && seed.length > 0 ? seed : DEFAULT_CUSTOM_PALETTE_COLOR;
 
   let isDark: boolean = systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
   if (resolvedMode === 'dark') {

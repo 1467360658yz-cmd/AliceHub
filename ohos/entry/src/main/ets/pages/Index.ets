@@ -18,10 +18,12 @@ import {
 } from '../model/Types';
 import {
   accentCardWashStart,
+  chipStrokeColor,
   ChipTone,
   computeReadableAccent,
   computeSoftTintBg,
   contrastOnColor,
+  getToneColors,
   resolveActivePalette,
   sanitizeHexColor,
   ThemePalette,
@@ -38,7 +40,6 @@ import { UpdateCheckService } from '../services/UpdateCheckService';
 import {
   AndroidTopBar,
   CardDivider,
-  StatusChip,
   TonalIconBox
 } from '../components/AndroidUiKit';
 
@@ -68,7 +69,7 @@ struct CachedGameIcon {
   @StorageProp('alicehub_icon_visible_rev') @Watch('onIconVisibleChange') iconVisibleRev: number = 0;
   @State private pixelMap: image.PixelMap | null = null;
 
-  private activeIconKey: string = '';
+  private requestId: number = 0;
   private retainedPixelMap: image.PixelMap | null = null;
   private disposed: boolean = false;
 
@@ -79,7 +80,7 @@ struct CachedGameIcon {
 
   aboutToDisappear(): void {
     this.disposed = true;
-    this.activeIconKey = '';
+    this.requestId += 1;
     this.unbindPixelMap();
   }
 
@@ -88,6 +89,7 @@ struct CachedGameIcon {
   }
 
   private onIconEpochChange(): void {
+    this.requestId += 1;
     this.unbindPixelMap();
   }
 
@@ -146,7 +148,8 @@ struct CachedGameIcon {
 
   private loadIcon(): void {
     const key: string = this.iconFile.trim();
-    this.activeIconKey = key;
+    this.requestId += 1;
+    const requestId: number = this.requestId;
     if (key.length === 0) {
       this.unbindPixelMap();
       return;
@@ -160,14 +163,15 @@ struct CachedGameIcon {
     }
     this.unbindPixelMap();
     const requestEpoch: number = this.iconEpoch;
-    cacheSvc.loadAndRetainThumbnail(key, targetPx).then((pm: image.PixelMap | null) => {
-      if (!this.disposed && this.activeIconKey === key && this.iconEpoch === requestEpoch) {
+    const needed = (): boolean => !this.disposed && this.requestId === requestId && this.iconEpoch === requestEpoch;
+    cacheSvc.loadAndRetainThumbnail(key, targetPx, needed).then((pm: image.PixelMap | null) => {
+      if (needed()) {
         this.adoptRetainedPixelMap(pm);
       } else if (pm !== null) {
         cacheSvc.releasePixelMap(pm);
       }
     }).catch((_err: Error) => {
-      if (!this.disposed && this.activeIconKey === key) {
+      if (needed()) {
         this.unbindPixelMap();
       }
     });
@@ -407,6 +411,18 @@ struct Index {
       this.activeFilter
     );
     this.dataSource.setData(displayRows);
+  }
+
+  private prioritizeVisibleIcons(start: number, end: number): void {
+    const files: string[] = [];
+    const last: number = Math.min(end, this.dataSource.totalCount() - 1);
+    for (let index = Math.max(0, start); index <= last; index++) {
+      const file: string = this.dataSource.getData(index).iconFile;
+      if (file.length > 0) {
+        files.push(file);
+      }
+    }
+    IconCacheService.getInstance().setVisibleIcons(files);
   }
 
   private isEngineFilter(filter: CatalogFilter): boolean {
@@ -717,6 +733,33 @@ struct Index {
     .alignItems(VerticalAlign.Center)
   }
 
+  // Inline the list's fixed-size chips to avoid a wrapper Column and a deep
+  // @Prop copy of the entire palette for every badge on every new card.
+  @Builder
+  private buildListChip(label: string, tone: ChipTone, showDot: boolean) {
+    Row({ space: 5 }) {
+      if (showDot) {
+        Column()
+          .width(6)
+          .height(6)
+          .borderRadius(3)
+          .backgroundColor(getToneColors(tone, this.palette()).fg)
+      }
+      Text(label)
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(getToneColors(tone, this.palette()).fg)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+    .borderRadius(100)
+    .backgroundColor(getToneColors(tone, this.palette()).bg)
+    .border({ width: 0.75, color: chipStrokeColor(getToneColors(tone, this.palette()).fg, this.palette().isDark) })
+    .alignItems(VerticalAlign.Center)
+    .margin({ right: 4, top: 4 })
+  }
+
   @Builder
   private buildGameCard(item: GameListItem) {
     Row() {
@@ -755,38 +798,11 @@ struct Index {
         .alignItems(VerticalAlign.Top)
 
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Column() {
-            StatusChip({
-              label: item.isInstalled ? '已安装' : '未安装',
-              tone: item.isInstalled ? 'success' : 'neutral',
-              showDot: true,
-              horizontalPad: 7,
-              palette: this.palette()
-            })
-          }
-          .margin({ right: 4, top: 4 })
-
+          this.buildListChip(item.isInstalled ? '已安装' : '未安装', item.isInstalled ? 'success' : 'neutral', true)
           if (this.onlineInstallEnabled) {
-            Column() {
-              StatusChip({
-                label: item.hasChinese ? '熟肉' : '生肉',
-                tone: item.hasChinese ? 'primary' : 'warning',
-                horizontalPad: 7,
-                palette: this.palette()
-              })
-            }
-            .margin({ right: 4, top: 4 })
+            this.buildListChip(item.hasChinese ? '熟肉' : '生肉', item.hasChinese ? 'primary' : 'warning', false)
           }
-
-          Column() {
-            StatusChip({
-              label: engineDisplayLabel(item.engine),
-              tone: this.engineChipTone(item.engine),
-              horizontalPad: 7,
-              palette: this.palette()
-            })
-          }
-          .margin({ right: 4, top: 4 })
+          this.buildListChip(engineDisplayLabel(item.engine), this.engineChipTone(item.engine), false)
         }
         .margin({ top: 4 })
         .width('100%')
@@ -1051,6 +1067,9 @@ struct Index {
             }, (item: GameListItem) => this.buildItemKey(item))
           }
           .cachedCount(6)
+          .onScrollIndex((start: number, end: number) => {
+            this.prioritizeVisibleIcons(start, end);
+          })
           .width('100%')
           .layoutWeight(1)
           .padding({ left: this.screenInset, right: this.screenInset })

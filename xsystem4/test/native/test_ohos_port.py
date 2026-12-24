@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2009,11 +2010,22 @@ int main(void) {{
         self.assertIn("this.acquireStorageSession()", game_page_src)
         self.assertIn("this.releaseStorageSession()", game_page_src)
 
+    def test_library_scroll_icon_scheduling(self) -> None:
+        src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
+        self.assertIn("this.prioritizeVisibleIcons(start, end)", src)
+        self.assertIn("this.requestId === requestId", src)
+        node = shutil.which("node")
+        if not node or subprocess.run([
+            node, "-e", "process.exit(typeof require('node:module').stripTypeScriptTypes === 'function' ? 0 : 1)"
+        ]).returncode:
+            self.skipTest("Node with stripTypeScriptTypes required for ArkTS service tests")
+        subprocess.run([node, str(Path(__file__).with_name("ohos_scroll.mjs"))], check=True, timeout=15)
+
     def test_translation_badge_gated_by_online_install_enabled(self) -> None:
         index_src = (ETS_DIR / "pages/Index.ets").read_text(encoding="utf-8")
         self.assertIn("@State private onlineInstallEnabled: boolean = false;", index_src)
         self.assertIn("this.onlineInstallEnabled = gs.onlineInstallEnabled;", index_src)
-        self.assertIn("if (this.onlineInstallEnabled) {\n            Column() {\n              StatusChip({\n                label: item.hasChinese ? '熟肉' : '生肉',", index_src)
+        self.assertIn("if (this.onlineInstallEnabled) {\n            this.buildListChip(item.hasChinese ? '熟肉' : '生肉',", index_src)
         self.assertIn("(this.onlineInstallEnabled ? (item.hasChinese ? '1' : '0') : '-')", index_src)
 
         detail_src = (ETS_DIR / "pages/GameDetailPage.ets").read_text(encoding="utf-8")
@@ -2035,6 +2047,7 @@ int main(void) {{
         for token in ("'engineS4'", "'engineS35'", "'engineS13'", "export function chipStrokeColor(", "export function engineChipTone("):
             self.assertIn(token, theme_src)
         self.assertIn(".border({ width: 0.75, color: chipStrokeColor(this.resolvedColors().fg, this.palette.isDark) })", uikit_src)
+        self.assertIn("chipStrokeColor(getToneColors(tone, this.palette()).fg, this.palette().isDark)", index_src)
         for src in (index_src, detail_src, overlay_src):
             self.assertIn("return 'engineS35';", src)
             self.assertIn("return 'engineS13';", src)

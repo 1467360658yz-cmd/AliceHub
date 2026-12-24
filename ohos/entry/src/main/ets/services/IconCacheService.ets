@@ -5,6 +5,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'IconCacheService';
 
+// Bound both rawfile reads and native WebP work, including LazyForEach's cached rows.
+const MAX_ACTIVE_DECODES: number = 2;
 const DEFAULT_MAX_ENTRIES: number = 48;
 const DEFAULT_MAX_BYTES: number = 16 * 1024 * 1024;
 const MAX_MISSING_KEYS: number = 256;
@@ -30,14 +32,29 @@ function clampThumbnailPx(rawPx: number): number {
 
 type ThumbnailResolveCallback = (pm: image.PixelMap | null) => void;
 
+interface ThumbnailWaiter {
+  resolve: ThumbnailResolveCallback;
+  retain: boolean;
+  needed: () => boolean;
+}
+
+interface ThumbnailJob {
+  iconFile: string;
+  targetPx: number;
+  key: string;
+  waiters: ThumbnailWaiter[];
+}
+
 export class IconCacheService {
   private static instance: IconCacheService | null = null;
 
   private readonly maxEntries: number;
   private readonly maxBytes: number;
   private cache: Map<string, IconCacheEntry> = new Map<string, IconCacheEntry>();
-  private pendingLoads: Map<string, Promise<image.PixelMap | null>> = new Map<string, Promise<image.PixelMap | null>>();
-  private pendingRetainWaiters: Map<string, ThumbnailResolveCallback[]> = new Map<string, ThumbnailResolveCallback[]>();
+  private pendingRetainWaiters: Map<string, ThumbnailWaiter[]> = new Map<string, ThumbnailWaiter[]>();
+  private decodeQueue: ThumbnailJob[] = [];
+  private activeDecodes: number = 0;
+  private visibleFiles: Set<string> = new Set<string>();
   private missingKeys: Set<string> = new Set<string>();
   private refCounts: Map<image.PixelMap, number> = new Map<image.PixelMap, number>();
   private deferredRelease: Set<image.PixelMap> = new Set<image.PixelMap>();
@@ -110,118 +127,116 @@ export class IconCacheService {
     }
   }
 
-  private startThumbnailDecodeTask(
-    cleanIconFile: string,
-    targetPx: number,
-    key: string
+  public setVisibleIcons(files: string[]): void {
+    this.visibleFiles.clear();
+    for (let i = 0; i < files.length; i++) {
+      this.visibleFiles.add(files[i].trim());
+    }
+  }
+
+  public loadThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
+    return this.requestThumbnail(iconFile, desiredPx, false, () => true);
+  }
+
+  public loadAndRetainThumbnail(
+    iconFile: string,
+    desiredPx: number = 192,
+    needed: () => boolean = () => true
   ): Promise<image.PixelMap | null> {
-    const inflight: Promise<image.PixelMap | null> | undefined = this.pendingLoads.get(key);
-    if (inflight !== undefined) {
-      return inflight;
-    }
-
-    const startEpoch: number = this.epoch;
-    const waiters: ThumbnailResolveCallback[] = [];
-    this.pendingRetainWaiters.set(key, waiters);
-    const taskPromise: Promise<image.PixelMap | null> = this.decodeAndStoreThumbnail(
-      cleanIconFile,
-      targetPx,
-      key,
-      startEpoch,
-      waiters
-    );
-    this.pendingLoads.set(key, taskPromise);
-    return taskPromise;
+    return this.requestThumbnail(iconFile, desiredPx, true, needed);
   }
 
-  public async loadThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
+  private requestThumbnail(
+    iconFile: string,
+    desiredPx: number,
+    retain: boolean,
+    needed: () => boolean
+  ): Promise<image.PixelMap | null> {
     const clean: string = iconFile.trim();
-    if (clean.length === 0) {
-      return null;
-    }
     const targetPx: number = clampThumbnailPx(desiredPx);
-    const key: string = clean + '@' + targetPx.toString();
-
     const cached: image.PixelMap | null | undefined = this.getCached(clean, targetPx);
     if (cached !== undefined) {
-      return cached;
-    }
-
-    return await this.startThumbnailDecodeTask(clean, targetPx, key);
-  }
-
-  public loadAndRetainThumbnail(iconFile: string, desiredPx: number = 192): Promise<image.PixelMap | null> {
-    const clean: string = iconFile.trim();
-    if (clean.length === 0) {
-      return Promise.resolve(null);
-    }
-    const targetPx: number = clampThumbnailPx(desiredPx);
-    const key: string = clean + '@' + targetPx.toString();
-
-    const cached: image.PixelMap | null | undefined = this.getCached(clean, targetPx);
-    if (cached !== undefined) {
-      if (cached !== null) {
+      if (retain && cached !== null) {
         this.retainPixelMap(cached);
       }
       return Promise.resolve(cached);
     }
 
+    const key: string = this.buildCacheKey(clean, targetPx);
     return new Promise<image.PixelMap | null>((resolve: ThumbnailResolveCallback) => {
-      this.startThumbnailDecodeTask(clean, targetPx, key);
-      const waiters: ThumbnailResolveCallback[] | undefined = this.pendingRetainWaiters.get(key);
-      if (waiters !== undefined) {
-        waiters.push(resolve);
-      } else {
-        resolve(null);
+      const waiter: ThumbnailWaiter = { resolve: resolve, retain: retain, needed: needed };
+      const existing: ThumbnailWaiter[] | undefined = this.pendingRetainWaiters.get(key);
+      if (existing !== undefined) {
+        existing.push(waiter);
+        return;
       }
+      const waiters: ThumbnailWaiter[] = [waiter];
+      this.pendingRetainWaiters.set(key, waiters);
+      this.decodeQueue.push({ iconFile: clean, targetPx: targetPx, key: key, waiters: waiters });
+      this.drainQueue();
     });
   }
 
-  private async decodeAndStoreThumbnail(
-    iconFile: string,
-    targetPx: number,
-    key: string,
-    startEpoch: number,
-    waiters: ThumbnailResolveCallback[]
-  ): Promise<image.PixelMap | null> {
+  private drainQueue(): void {
+    while (this.activeDecodes < MAX_ACTIVE_DECODES && this.decodeQueue.length > 0) {
+      // Prefer visible rows over the List's lookahead in either scroll direction.
+      const visible: number = this.decodeQueue.findIndex((job: ThumbnailJob) => this.visibleFiles.has(job.iconFile));
+      const job: ThumbnailJob = this.decodeQueue.splice(Math.max(0, visible), 1)[0];
+      if (!job.waiters.some((w: ThumbnailWaiter) => w.needed())) {
+        this.pendingRetainWaiters.delete(job.key);
+        job.waiters.forEach((w: ThumbnailWaiter) => w.resolve(null));
+        continue;
+      }
+      this.activeDecodes += 1;
+      this.decodeAndStoreThumbnail(job, this.epoch).finally(() => {
+        this.activeDecodes -= 1;
+        this.drainQueue();
+      });
+    }
+  }
+
+  private async decodeAndStoreThumbnail(job: ThumbnailJob, startEpoch: number): Promise<void> {
+    const key: string = job.key;
     let pm: image.PixelMap | null = null;
     try {
-      pm = await this.decodeThumbnailAsync(iconFile, targetPx);
+      pm = await this.decodeThumbnailAsync(job.iconFile, job.targetPx);
     } catch (_err) {
       pm = null;
     }
-    if (this.pendingRetainWaiters.get(key) === waiters) {
-      this.pendingRetainWaiters.delete(key);
-      this.pendingLoads.delete(key);
-    }
+    // releaseAll settled the old waiters. A new request may already own this key.
     if (this.epoch !== startEpoch) {
       if (pm !== null) {
         this.safeReleaseNativePixelMap(pm);
       }
-      for (let i = 0; i < waiters.length; i++) {
-        waiters[i](null);
+      return;
+    }
+    this.pendingRetainWaiters.delete(key);
+    const live: ThumbnailWaiter[] = [];
+    for (let i = 0; i < job.waiters.length; i++) {
+      const waiter: ThumbnailWaiter = job.waiters[i];
+      if (pm === null || !waiter.needed()) {
+        waiter.resolve(null);
+        continue;
       }
-      return null;
+      // Pin before eviction or promise resolution can release the PixelMap.
+      if (waiter.retain) {
+        this.retainPixelMap(pm);
+      }
+      live.push(waiter);
     }
     if (pm === null) {
       this.recordMissingKey(key);
-      for (let i = 0; i < waiters.length; i++) {
-        waiters[i](null);
-      }
-      return null;
+      return;
     }
-    // Retain synchronously for all waiting callers BEFORE putLruEntry/evictIfNeeded
-    // and BEFORE resolving promises so neither LRU eviction nor releaseAll() can
-    // free pm across a microtask boundary.
-    for (let i = 0; i < waiters.length; i++) {
-      this.retainPixelMap(pm);
+    if (live.length === 0) {
+      this.safeReleaseNativePixelMap(pm);
+      return;
     }
-    const estimatedBytes: number = targetPx * targetPx * 4;
+    const estimatedBytes: number = job.targetPx * job.targetPx * 4;
     this.putLruEntry(key, pm, estimatedBytes);
-    for (let i = 0; i < waiters.length; i++) {
-      waiters[i](pm);
+    for (let i = 0; i < live.length; i++) {
+      live[i].resolve(pm);
     }
-    return pm;
   }
 
   public releaseAll(): void {
@@ -244,7 +259,11 @@ export class IconCacheService {
     });
     this.cache.clear();
     this.deferredRelease = nextDeferred;
-    this.pendingLoads.clear();
+    this.decodeQueue = [];
+    this.visibleFiles.clear();
+    this.pendingRetainWaiters.forEach((waiters: ThumbnailWaiter[]) => {
+      waiters.forEach((w: ThumbnailWaiter) => w.resolve(null));
+    });
     this.pendingRetainWaiters.clear();
     this.missingKeys.clear();
     this.totalEstimatedBytes = 0;
@@ -358,8 +377,13 @@ export class IconCacheService {
     let src: image.ImageSource | null = null;
     try {
       const rawBytes: Uint8Array = await context.resourceManager.getRawFileContent('icons/' + iconFile);
-      const buf: ArrayBuffer = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
-      src = image.createImageSource(buf);
+      const buffer = rawBytes.buffer;
+      if (buffer instanceof ArrayBuffer && rawBytes.byteOffset === 0 && rawBytes.byteLength === buffer.byteLength) {
+        src = image.createImageSource(buffer);
+      } else {
+        const buf: ArrayBuffer = rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength);
+        src = image.createImageSource(buf);
+      }
       const desiredSize: image.Size = {
         width: targetPx,
         height: targetPx
