@@ -45,6 +45,17 @@ CONTENT_TYPES = {
 }
 
 SHORT_CACHE_EXTS = {".json", ".jar", ".html", ".install"}
+MANAGED_PRUNE_PREFIXES = (
+    "altstore/",
+    "fdroid/repo/",
+    "hbas/",
+    "linux/",
+    "linux-flatpak/",
+    "macos/",
+    "macos-intel/",
+    "steamdeck/",
+    "windows/",
+)
 RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 DEFAULT_WORKERS = 4
 DEFAULT_RETRIES = 5
@@ -232,6 +243,240 @@ def upload_object(
     raise RuntimeError(f"Failed to upload {key} ({size} bytes): {last_err}")
 
 
+def list_objects(
+    account_id: str,
+    bucket: str,
+    prefix: str,
+    base_headers: dict[str, str],
+    retries: int = DEFAULT_RETRIES,
+    *,
+    connection_factory: Callable[..., Any] = http.client.HTTPSConnection,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.time,
+    jitter_fn: Callable[[float, float], float] = random.uniform,
+    base_delay: float = DEFAULT_BASE_DELAY,
+    max_delay: float = DEFAULT_MAX_BACKOFF,
+    max_retry_after: float = DEFAULT_MAX_RETRY_AFTER,
+) -> list[str]:
+    """List all object keys under `prefix` in a Cloudflare R2 bucket via the REST API."""
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
+
+    keys: list[str] = []
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    headers = {**base_headers, "User-Agent": "AliceHub-CI/1.0"}
+
+    while True:
+        params: dict[str, str] = {"prefix": prefix, "per_page": "1000"}
+        if cursor:
+            params["cursor"] = cursor
+        query = urllib.parse.urlencode(params)
+        api_path = f"/client/v4/accounts/{account_id}/r2/buckets/{bucket}/objects?{query}"
+
+        parsed: dict[str, Any] | None = None
+        last_err = None
+        for attempt in range(1, retries + 1):
+            conn = connection_factory("api.cloudflare.com", timeout=60)
+            status: int | None = None
+            retry_after: str | None = None
+            retryable = True
+            try:
+                conn.request("GET", api_path, headers=headers)
+                resp = conn.getresponse()
+                status = resp.status
+                retry_after = resp.getheader("Retry-After")
+                body = resp.read().decode("utf-8", errors="replace")
+                if 200 <= status < 300:
+                    data = json.loads(body)
+                    if data.get("success", True):
+                        parsed = data
+                        break
+                    last_err = f"HTTP {status}: {body[:300]}"
+                else:
+                    last_err = f"HTTP {status}: {body[:300]}"
+                    if status not in RETRYABLE_STATUS_CODES:
+                        retryable = False
+            except Exception as exc:
+                last_err = repr(exc)
+            finally:
+                conn.close()
+
+            if not retryable:
+                break
+            if attempt < retries:
+                delay = compute_retry_delay(
+                    attempt,
+                    status=status,
+                    retry_after=retry_after,
+                    base_delay=base_delay,
+                    max_delay=max_delay,
+                    max_retry_after=max_retry_after,
+                    now=now_fn(),
+                    jitter_fn=jitter_fn,
+                )
+                sleep_fn(delay)
+
+        if parsed is None:
+            raise RuntimeError(f"Failed to list R2 objects for prefix {prefix!r}: {last_err}")
+
+        batch = parsed.get("result") or []
+        for entry in batch:
+            key = entry.get("key") if isinstance(entry, dict) else None
+            if isinstance(key, str) and key:
+                keys.append(key)
+
+        ri = parsed.get("result_info") or {}
+        next_cursor = ri.get("cursor") if isinstance(ri, dict) else None
+        if isinstance(ri, dict) and ri.get("is_truncated") and next_cursor:
+            if next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            break
+
+    return keys
+
+
+def delete_object(
+    account_id: str,
+    bucket: str,
+    key: str,
+    base_headers: dict[str, str],
+    retries: int = DEFAULT_RETRIES,
+    *,
+    connection_factory: Callable[..., Any] = http.client.HTTPSConnection,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.time,
+    jitter_fn: Callable[[float, float], float] = random.uniform,
+    base_delay: float = DEFAULT_BASE_DELAY,
+    max_delay: float = DEFAULT_MAX_BACKOFF,
+    max_retry_after: float = DEFAULT_MAX_RETRY_AFTER,
+) -> None:
+    """Delete a single object key from a Cloudflare R2 bucket via the REST API."""
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
+
+    encoded_key = urllib.parse.quote(key, safe="/")
+    api_path = f"/client/v4/accounts/{account_id}/r2/buckets/{bucket}/objects/{encoded_key}"
+    headers = {**base_headers, "User-Agent": "AliceHub-CI/1.0"}
+
+    last_err = None
+    for attempt in range(1, retries + 1):
+        conn = connection_factory("api.cloudflare.com", timeout=60)
+        status: int | None = None
+        retry_after: str | None = None
+        retryable = True
+        try:
+            conn.request("DELETE", api_path, headers=headers)
+            resp = conn.getresponse()
+            status = resp.status
+            retry_after = resp.getheader("Retry-After")
+            body = resp.read().decode("utf-8", errors="replace")
+            if status == 404:
+                return
+            if 200 <= status < 300:
+                try:
+                    parsed = json.loads(body)
+                    if parsed.get("success", True):
+                        return
+                except json.JSONDecodeError:
+                    return
+                last_err = f"HTTP {status}: {body[:300]}"
+            else:
+                last_err = f"HTTP {status}: {body[:300]}"
+                if status not in RETRYABLE_STATUS_CODES:
+                    retryable = False
+        except Exception as exc:
+            last_err = repr(exc)
+        finally:
+            conn.close()
+
+        if not retryable:
+            break
+        if attempt < retries:
+            delay = compute_retry_delay(
+                attempt,
+                status=status,
+                retry_after=retry_after,
+                base_delay=base_delay,
+                max_delay=max_delay,
+                max_retry_after=max_retry_after,
+                now=now_fn(),
+                jitter_fn=jitter_fn,
+            )
+            sleep_fn(delay)
+
+    raise RuntimeError(f"Failed to delete {key}: {last_err}")
+
+
+def prune_stale_objects(
+    account_id: str,
+    bucket: str,
+    uploaded_keys: set[str],
+    headers: dict[str, str],
+    *,
+    managed_prefixes: tuple[str, ...] = MANAGED_PRUNE_PREFIXES,
+    workers: int = DEFAULT_WORKERS,
+    retries: int = DEFAULT_RETRIES,
+    lister: Callable[..., list[str]] = list_objects,
+    deleter: Callable[..., None] = delete_object,
+) -> list[str]:
+    """Delete stale objects under managed store prefixes that were updated in this upload.
+
+    Prefixes not present in `uploaded_keys` and prefixes outside `managed_prefixes`
+    (such as `allcgsaves/`) are never listed or modified.
+    """
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    if retries < 1:
+        raise ValueError("retries must be >= 1")
+
+    active_prefixes = [
+        prefix for prefix in managed_prefixes if any(k.startswith(prefix) for k in uploaded_keys)
+    ]
+    stale_keys: list[str] = []
+    seen: set[str] = set()
+    for prefix in active_prefixes:
+        for remote_key in lister(account_id, bucket, prefix, headers, retries):
+            if not remote_key.startswith(prefix):
+                continue
+            if remote_key not in uploaded_keys and remote_key not in seen:
+                seen.add(remote_key)
+                stale_keys.append(remote_key)
+
+    stale_keys.sort()
+    if not stale_keys:
+        return []
+
+    print_lock = threading.Lock()
+
+    def _delete_one(remote_key: str) -> None:
+        t0 = time.monotonic()
+        deleter(account_id, bucket, remote_key, headers, retries)
+        dt = time.monotonic() - t0
+        with print_lock:
+            print(f"DEL {remote_key:<54} ({dt:.1f}s)", flush=True)
+
+    if workers == 1 or len(stale_keys) <= 1:
+        for remote_key in stale_keys:
+            _delete_one(remote_key)
+    else:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(stale_keys)))
+        try:
+            future_to_key = {pool.submit(_delete_one, k): k for k in stale_keys}
+            for future in concurrent.futures.as_completed(future_to_key):
+                future.result()
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
+
+    return stale_keys
+
+
 def upload_directory(
     directory: Path,
     account_id: str,
@@ -239,9 +484,13 @@ def upload_directory(
     headers: dict[str, str],
     *,
     skip_summary: bool = False,
+    prune_old: bool = False,
+    managed_prefixes: tuple[str, ...] = MANAGED_PRUNE_PREFIXES,
     workers: int = DEFAULT_WORKERS,
     retries: int = DEFAULT_RETRIES,
     uploader: Callable[..., None] = upload_object,
+    lister: Callable[..., list[str]] = list_objects,
+    deleter: Callable[..., None] = delete_object,
 ) -> int:
     if workers < 1:
         raise ValueError("workers must be >= 1")
@@ -299,6 +548,23 @@ def upload_directory(
         _upload_one(fpath, rel_key)
         uploaded += 1
 
+    # Phase 3: ONLY AFTER all payloads AND manifests are live, prune superseded versions
+    # under managed store prefixes so the bucket stays bounded well below R2's 10 GB cap.
+    if prune_old:
+        uploaded_keys = {rel_key for _, rel_key in payloads} | {rel_key for _, rel_key in indexes}
+        pruned = prune_stale_objects(
+            account_id,
+            bucket,
+            uploaded_keys,
+            headers,
+            managed_prefixes=managed_prefixes,
+            workers=workers,
+            retries=retries,
+            lister=lister,
+            deleter=deleter,
+        )
+        print(f"Pruned {len(pruned)} stale objects from R2 bucket '{bucket}'.", flush=True)
+
     return uploaded
 
 
@@ -308,6 +574,11 @@ def main() -> int:
     ap.add_argument("--bucket", default=os.environ.get("CF_R2_BUCKET", "alicehub-store"))
     ap.add_argument("--account-id", default=os.environ.get("CF_ACCOUNT_ID", ""))
     ap.add_argument("--skip-summary", action="store_true", help="Skip uploading build-summary.json")
+    ap.add_argument(
+        "--prune-old",
+        action="store_true",
+        help="After uploads succeed, delete stale objects from managed store prefixes (preserving allcgsaves/ and untouched prefixes)",
+    )
     ap.add_argument(
         "--workers",
         type=int,
@@ -338,6 +609,7 @@ def main() -> int:
         args.bucket,
         headers,
         skip_summary=args.skip_summary,
+        prune_old=args.prune_old,
         workers=args.workers,
         retries=args.retries,
     )

@@ -273,7 +273,8 @@ jobs:
             --dir "${RUNNER_TEMP}/store_out" \
             --bucket alicehub-store \
             --workers 4 \
-            --skip-summary
+            --skip-summary \
+            --prune-old
 
       - name: Verify live store endpoints
         if: steps.rel.outputs.skip != 'true'

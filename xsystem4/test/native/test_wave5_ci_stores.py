@@ -776,6 +776,233 @@ class UploadStoresR2Tests(unittest.TestCase):
             self.assertEqual(sleeps, [])
             self.assertNotIn(secret_token, str(ctx.exception))
 
+    def test_prune_old_runs_after_uploads_and_preserves_unmanaged_and_untouched_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._populate_store(root)
+            events: list[tuple[str, str]] = []
+
+            remote_by_prefix = {
+                "altstore/": [
+                    "altstore/AliceHub.ipa",
+                    "altstore/AliceHub-old1111-ios-unsigned.ipa",
+                    "altstore/source.json",
+                ],
+                "fdroid/repo/": [
+                    "fdroid/repo/AliceHub.apk",
+                    "fdroid/repo/AliceHub-old1111-arm64-v8a.apk",
+                    "fdroid/repo/icons/repo-icon.png",
+                    "fdroid/repo/entry.jar",
+                    "fdroid/repo/entry.json",
+                    "fdroid/repo/index-v1.jar",
+                    "fdroid/repo/index-v2.json",
+                ],
+                "hbas/": [
+                    "hbas/packages/alicehub/AliceHub.nro",
+                    "hbas/packages/alicehub/AliceHub.nro.sig",
+                    "hbas/packages/alicehub/manifest.install",
+                    "hbas/repo.json",
+                    "hbas/zips/alicehub.zip",
+                    "hbas/zips/alicehub-old.zip",
+                ],
+                "linux/": [
+                    "linux/AliceHub-old1111-x86_64.AppImage",
+                ],
+                "allcgsaves/": [
+                    "allcgsaves/rance10.zip",
+                ],
+            }
+            listed_prefixes: list[str] = []
+            deleted_keys: list[str] = []
+
+            def fake_uploader(account_id, bucket, key, file_path, headers, retries):
+                events.append(("upload", key))
+
+            def fake_lister(account_id, bucket, prefix, headers, retries):
+                listed_prefixes.append(prefix)
+                events.append(("list", prefix))
+                return list(remote_by_prefix.get(prefix, []))
+
+            def fake_deleter(account_id, bucket, key, headers, retries):
+                deleted_keys.append(key)
+                events.append(("delete", key))
+
+            uploaded = self.mod.upload_directory(
+                root,
+                "acct-1",
+                "alicehub-store",
+                {"Authorization": "Bearer token"},
+                skip_summary=True,
+                prune_old=True,
+                workers=1,
+                uploader=fake_uploader,
+                lister=fake_lister,
+                deleter=fake_deleter,
+            )
+            self.assertEqual(uploaded, 14)
+            # Only prefixes present in staged directory are listed (linux/ and allcgsaves/ untouched)
+            self.assertEqual(listed_prefixes, ["altstore/", "fdroid/repo/", "hbas/"])
+            self.assertEqual(
+                deleted_keys,
+                [
+                    "altstore/AliceHub-old1111-ios-unsigned.ipa",
+                    "fdroid/repo/AliceHub-old1111-arm64-v8a.apk",
+                    "hbas/zips/alicehub-old.zip",
+                ],
+            )
+            # Every list/delete happened strictly after the final upload (index.html)
+            last_upload_idx = max(i for i, (op, _) in enumerate(events) if op == "upload")
+            first_list_idx = min(i for i, (op, _) in enumerate(events) if op == "list")
+            first_del_idx = min(i for i, (op, _) in enumerate(events) if op == "delete")
+            self.assertLess(last_upload_idx, first_list_idx)
+            self.assertLess(first_list_idx, first_del_idx)
+
+    def test_prune_skipped_if_upload_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._populate_store(root)
+            pruned_called = []
+
+            def failing_uploader(account_id, bucket, key, file_path, headers, retries):
+                if key == "index.html":
+                    raise RuntimeError("simulated index upload error")
+
+            def fake_lister(*args, **kwargs):
+                pruned_called.append("list")
+                return []
+
+            def fake_deleter(*args, **kwargs):
+                pruned_called.append("delete")
+
+            with self.assertRaisesRegex(RuntimeError, "simulated index upload error"):
+                self.mod.upload_directory(
+                    root,
+                    "acct-1",
+                    "alicehub-store",
+                    {"Authorization": "Bearer token"},
+                    skip_summary=True,
+                    prune_old=True,
+                    workers=1,
+                    uploader=failing_uploader,
+                    lister=fake_lister,
+                    deleter=fake_deleter,
+                )
+            self.assertEqual(pruned_called, [])
+
+    def test_list_and_delete_object_pagination_retry_and_404(self) -> None:
+        now_ts = 1_750_000_000.0
+        secret_token = "SUPER_SECRET_CF_TOKEN_DELETE_TEST"
+        sleeps: list[float] = []
+        requests_log: list[tuple[str, str]] = []
+
+        list_responses = [
+            (429, {"Retry-After": "3"}, b'{"success":false}'),
+            (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "success": True,
+                        "result": [{"key": "windows/old1.exe"}],
+                        "result_info": {"is_truncated": True, "cursor": "cur-1"},
+                    }
+                ).encode(),
+            ),
+            (
+                200,
+                {},
+                json.dumps(
+                    {
+                        "success": True,
+                        "result": [{"key": "windows/new.exe"}],
+                        "result_info": {"is_truncated": False},
+                    }
+                ).encode(),
+            ),
+        ]
+        del_responses = [
+            (503, {"Retry-After": "2"}, b"busy"),
+            (404, {}, b'{"success":false}'),
+            (403, {}, b'{"success":false,"errors":[{"message":"forbidden"}]}'),
+        ]
+
+        class _FakeResp:
+            def __init__(self, status: int, hdrs: dict[str, str], body: bytes) -> None:
+                self.status = status
+                self._hdrs = {k.lower(): v for k, v in hdrs.items()}
+                self._body = body
+
+            def getheader(self, name: str, default=None):
+                return self._hdrs.get(name.lower(), default)
+
+            def read(self) -> bytes:
+                return self._body
+
+        class _FakeConn:
+            def __init__(self, host: str, timeout: int = 60) -> None:
+                self._queue = None
+
+            def request(self, method: str, path: str, headers=None) -> None:
+                requests_log.append((method, path))
+                self._queue = list_responses if method == "GET" else del_responses
+
+            def getresponse(self):
+                status, hdrs, body = self._queue.pop(0)
+                return _FakeResp(status, hdrs, body)
+
+            def close(self) -> None:
+                pass
+
+        keys = self.mod.list_objects(
+            "acct-1",
+            "alicehub-store",
+            "windows/",
+            {"Authorization": f"Bearer {secret_token}"},
+            retries=3,
+            connection_factory=_FakeConn,
+            sleep_fn=sleeps.append,
+            now_fn=lambda: now_ts,
+            jitter_fn=lambda a, b: 0.0,
+        )
+        self.assertEqual(keys, ["windows/old1.exe", "windows/new.exe"])
+        self.assertEqual(sleeps, [3.0])
+        self.assertTrue(any("cursor=cur-1" in p for m, p in requests_log if m == "GET"))
+
+        sleeps.clear()
+        self.mod.delete_object(
+            "acct-1",
+            "alicehub-store",
+            "windows/old1.exe",
+            {"Authorization": f"Bearer {secret_token}"},
+            retries=3,
+            connection_factory=_FakeConn,
+            sleep_fn=sleeps.append,
+            now_fn=lambda: now_ts,
+            jitter_fn=lambda a, b: 0.0,
+        )
+        self.assertEqual(sleeps, [2.0])
+
+        sleeps.clear()
+        with self.assertRaises(RuntimeError) as ctx:
+            self.mod.delete_object(
+                "acct-1",
+                "alicehub-store",
+                "windows/old2.exe",
+                {"Authorization": f"Bearer {secret_token}"},
+                retries=3,
+                connection_factory=_FakeConn,
+                sleep_fn=sleeps.append,
+                now_fn=lambda: now_ts,
+            )
+        self.assertEqual(sleeps, [])
+        self.assertNotIn(secret_token, str(ctx.exception))
+
+    def test_update_stores_workflow_enables_prune_old(self) -> None:
+        doc = _load_yaml(UPDATE_STORES_YML)
+        steps = doc["jobs"]["publish-stores"]["steps"]
+        upload_step = next(s for s in steps if s.get("name") == "Upload self-hosted stores to Cloudflare R2")
+        self.assertIn("--prune-old", upload_step["run"])
+
 
 if __name__ == "__main__":
     unittest.main()
