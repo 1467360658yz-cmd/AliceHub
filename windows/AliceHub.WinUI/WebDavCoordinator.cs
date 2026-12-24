@@ -14,10 +14,19 @@ internal interface IWebDavIntegration
     event Action<string> GameExited;
 }
 
-internal sealed record WebDavPreferences(string Server = "", string User = "",
-    string RemotePath = WebDavEndpoint.DefaultRemotePath, string ProtectedPassword = "",
-    bool Enabled = false, string[]? AutomaticInstances = null)
+internal sealed record WebDavPreferences(
+    string Server = "",
+    string User = "",
+    string RemotePath = WebDavEndpoint.DefaultRemotePath,
+    string ProtectedPassword = "",
+    bool Enabled = false,
+    string[]? AutomaticInstances = null,
+    string Protocol = "webdav",
+    string SmbDomain = "",
+    string ProtectedSshPrivateKey = "",
+    bool TlsInsecure = false)
 {
+    public SyncProtocol ResolvedProtocol => SyncProtocolInfo.FromWireName(Protocol);
     public bool IsAutomatic(string id) => Enabled &&
         AutomaticInstances?.Contains(id, StringComparer.OrdinalIgnoreCase) == true;
 }
@@ -55,7 +64,17 @@ internal sealed partial class WebDavCoordinator : IDisposable
     public WebDavPreferences Preferences => preferences;
     public bool IntegrationAvailable => integration is not null;
 
-    public Task<string> PasswordAsync() => UnprotectAsync(preferences.ProtectedPassword);
+    public Task<string> PasswordAsync() => UnprotectAsync(preferences.ProtectedPassword ?? "");
+    public Task<string> SshPrivateKeyAsync() => UnprotectAsync(preferences.ProtectedSshPrivateKey ?? "");
+
+    private static async Task<string> ProtectAsync(string plain)
+    {
+        if (string.IsNullOrEmpty(plain))
+            return "";
+        var protectedBuffer = await new DataProtectionProvider("LOCAL=user").ProtectAsync(
+            CryptographicBuffer.ConvertStringToBinary(plain, BinaryStringEncoding.Utf8));
+        return CryptographicBuffer.EncodeToBase64String(protectedBuffer);
+    }
 
     private static async Task<string> UnprotectAsync(string secret)
     {
@@ -81,17 +100,19 @@ internal sealed partial class WebDavCoordinator : IDisposable
     public async Task SaveAsync(WebDavEndpoint endpoint, bool enabled)
     {
         using var storage = await AcquireStorageAsync(CancellationToken.None);
-        string password = "";
-        if (endpoint.Password.Length != 0)
-        {
-            var protectedBuffer = await new DataProtectionProvider("LOCAL=user").ProtectAsync(
-                CryptographicBuffer.ConvertStringToBinary(endpoint.Password, BinaryStringEncoding.Utf8));
-            password = CryptographicBuffer.EncodeToBase64String(protectedBuffer);
-        }
+        string password = await ProtectAsync(endpoint.Password);
+        string sshPrivateKey = await ProtectAsync(endpoint.SshPrivateKey);
         Save(preferences with
         {
-            Server = endpoint.Server.Trim(), User = endpoint.User.Trim(),
-            RemotePath = endpoint.RemotePath.Trim(), ProtectedPassword = password, Enabled = enabled,
+            Protocol = SyncProtocolInfo.ToWireName(endpoint.Protocol),
+            Server = endpoint.Server.Trim(),
+            User = endpoint.User.Trim(),
+            RemotePath = endpoint.RemotePath.Trim(),
+            ProtectedPassword = password,
+            SmbDomain = endpoint.SmbDomain.Trim(),
+            ProtectedSshPrivateKey = sshPrivateKey,
+            TlsInsecure = endpoint.TlsInsecure,
+            Enabled = enabled,
         });
     }
 
@@ -127,7 +148,15 @@ internal sealed partial class WebDavCoordinator : IDisposable
         var config = preferences;
         if (!config.Enabled || string.IsNullOrWhiteSpace(config.Server))
             return [];
-        var endpoint = new WebDavEndpoint(config.Server, config.User, "", config.RemotePath);
+        var endpoint = new WebDavEndpoint(
+            config.Server,
+            config.User,
+            "",
+            config.RemotePath,
+            config.ResolvedProtocol,
+            config.SmbDomain ?? "",
+            "",
+            config.TlsInsecure);
         return sync.ListConflicts(endpoint, integration.OpenTarget(game, GameLibrary.ScanGames(dataRoot)));
     }
 
@@ -251,7 +280,15 @@ internal sealed partial class WebDavCoordinator : IDisposable
     {
         if (!config.Enabled || string.IsNullOrWhiteSpace(config.Server))
             throw new InvalidOperationException(WebDavText.Configure);
-        return new(config.Server, config.User, await UnprotectAsync(config.ProtectedPassword), config.RemotePath);
+        return new(
+            config.Server,
+            config.User,
+            await UnprotectAsync(config.ProtectedPassword ?? ""),
+            config.RemotePath,
+            config.ResolvedProtocol,
+            config.SmbDomain ?? "",
+            await UnprotectAsync(config.ProtectedSshPrivateKey ?? ""),
+            config.TlsInsecure);
     }
 
     private void Save(WebDavPreferences config)
@@ -267,6 +304,11 @@ internal sealed partial class WebDavCoordinator : IDisposable
         File.Move(temp, path, overwrite: true);
     }
 
-    private static string Scope(WebDavPreferences config) =>
-        JsonSerializer.Serialize(new[] { config.Server, config.User, config.RemotePath });
+    private static string Scope(WebDavPreferences config)
+    {
+        SyncProtocol proto = config.ResolvedProtocol;
+        return proto == SyncProtocol.WebDav
+            ? JsonSerializer.Serialize(new[] { config.Server, config.User, config.RemotePath })
+            : JsonSerializer.Serialize(new[] { SyncProtocolInfo.ToWireName(proto), config.Server, config.User, config.RemotePath });
+    }
 }

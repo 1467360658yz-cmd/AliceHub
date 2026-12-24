@@ -271,6 +271,45 @@ void alice_sync_entry_list_free(AliceSyncEntryList *list)
     memset(list, 0, sizeof(*list));
 }
 
+AliceSyncEntryList *alice_sync_entry_list_new(void)
+{
+    return calloc(1, sizeof(AliceSyncEntryList));
+}
+
+void alice_sync_entry_list_destroy(AliceSyncEntryList *list)
+{
+    if (!list)
+        return;
+    alice_sync_entry_list_free(list);
+    free(list);
+}
+
+size_t alice_sync_entry_list_count(const AliceSyncEntryList *list)
+{
+    return list ? list->count : 0;
+}
+
+bool alice_sync_entry_list_get(const AliceSyncEntryList *list,
+                               size_t index,
+                               const char **out_name,
+                               const char **out_rel_path,
+                               bool *out_is_dir,
+                               int64_t *out_size,
+                               int64_t *out_mtime_sec,
+                               const char **out_meta_tag)
+{
+    if (!list || index >= list->count)
+        return false;
+    const AliceSyncEntry *e = &list->items[index];
+    if (out_name) *out_name = e->name;
+    if (out_rel_path) *out_rel_path = e->rel_path;
+    if (out_is_dir) *out_is_dir = e->is_dir;
+    if (out_size) *out_size = e->size;
+    if (out_mtime_sec) *out_mtime_sec = e->mtime_sec;
+    if (out_meta_tag) *out_meta_tag = e->meta_tag;
+    return true;
+}
+
 void alice_sync_endpoint_init(AliceSyncEndpoint *ep,
                               AliceSyncProtocol protocol,
                               const char *server_url,
@@ -871,34 +910,41 @@ alice_socket_t alice_sync_tcp_connect(const char *host, int port, int timeout_ms
 
 /* ---------------- Public Session & High-Level Operations ---------------- */
 
-AliceSyncSession *alice_sync_session_open(const AliceSyncEndpoint *ep,
-                                          AliceSyncCancelFn cancel_fn,
-                                          void *cancel_ctx,
-                                          char *err,
-                                          size_t err_cap)
+static AliceSyncSession *session_open_ex(const AliceSyncEndpoint *ep,
+                                         AliceSyncCancelFn cancel_fn,
+                                         void *cancel_ctx,
+                                         AliceSyncResult *out_rc,
+                                         char *err,
+                                         size_t err_cap)
 {
     alice_sync_set_err(err, err_cap, "");
+    if (out_rc) *out_rc = ALICE_SYNC_ERR_IO;
     if (!ep) {
         alice_sync_set_err(err, err_cap, "Missing sync endpoint configuration");
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_INVALID;
         return NULL;
     }
     if (ep->protocol == ALICE_SYNC_PROTO_WEBDAV) {
         alice_sync_set_err(err, err_cap, "WebDAV uses the HTTP WebDAV client");
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_INVALID;
         return NULL;
     }
     if (!alice_sync_protocol_is_supported(ep->protocol)) {
         alice_sync_set_err(err, err_cap, "Protocol '%s' is not enabled in this build",
                            alice_sync_protocol_name(ep->protocol));
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_UNSUPPORTED;
         return NULL;
     }
     if (alice_sync_is_cancelled(cancel_fn, cancel_ctx)) {
         alice_sync_set_err(err, err_cap, "Sync cancelled");
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_CANCELLED;
         return NULL;
     }
 
     AliceSyncSession *sess = calloc(1, sizeof(*sess));
     if (!sess) {
         alice_sync_set_err(err, err_cap, "Out of memory");
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_IO;
         return NULL;
     }
     sess->protocol = ep->protocol;
@@ -906,7 +952,10 @@ AliceSyncSession *alice_sync_session_open(const AliceSyncEndpoint *ep,
     sess->timeout_ms = ep->timeout_ms > 0 ? ep->timeout_ms : ALICE_SYNC_DEFAULT_TIMEOUT_MS;
     if (!alice_sync_parse_url(ep->protocol, ep->server_url, &sess->parsed)) {
         alice_sync_set_err(err, err_cap, "Invalid %s server URL", alice_sync_protocol_name(ep->protocol));
+        memset(sess->endpoint.password, 0, sizeof(sess->endpoint.password));
+        memset(sess->endpoint.ssh_private_key, 0, sizeof(sess->endpoint.ssh_private_key));
         free(sess);
+        if (out_rc) *out_rc = ALICE_SYNC_ERR_INVALID;
         return NULL;
     }
 
@@ -944,8 +993,45 @@ AliceSyncSession *alice_sync_session_open(const AliceSyncEndpoint *ep,
         memset(sess->endpoint.password, 0, sizeof(sess->endpoint.password));
         memset(sess->endpoint.ssh_private_key, 0, sizeof(sess->endpoint.ssh_private_key));
         free(sess);
+        if (out_rc) *out_rc = (rc != ALICE_SYNC_OK) ? rc : ALICE_SYNC_ERR_IO;
         return NULL;
     }
+    if (out_rc) *out_rc = ALICE_SYNC_OK;
+    return sess;
+}
+
+AliceSyncSession *alice_sync_session_open(const AliceSyncEndpoint *ep,
+                                          AliceSyncCancelFn cancel_fn,
+                                          void *cancel_ctx,
+                                          char *err,
+                                          size_t err_cap)
+{
+    return session_open_ex(ep, cancel_fn, cancel_ctx, NULL, err, err_cap);
+}
+
+AliceSyncSession *alice_sync_session_open_params(AliceSyncProtocol protocol,
+                                                 const char *server_url,
+                                                 const char *username,
+                                                 const char *password,
+                                                 const char *remote_path,
+                                                 const char *smb_domain,
+                                                 const char *ssh_private_key,
+                                                 bool tls_insecure,
+                                                 int timeout_ms,
+                                                 AliceSyncCancelFn cancel_fn,
+                                                 void *cancel_ctx,
+                                                 int *out_rc,
+                                                 char *err,
+                                                 size_t err_cap)
+{
+    AliceSyncEndpoint ep;
+    alice_sync_endpoint_init(&ep, protocol, server_url, username, password,
+                             remote_path, smb_domain, ssh_private_key,
+                             tls_insecure, timeout_ms);
+    AliceSyncResult rc = ALICE_SYNC_ERR_IO;
+    AliceSyncSession *sess = session_open_ex(&ep, cancel_fn, cancel_ctx, &rc, err, err_cap);
+    memset(&ep, 0, sizeof(ep));
+    if (out_rc) *out_rc = (int)rc;
     return sess;
 }
 
@@ -967,9 +1053,10 @@ AliceSyncResult alice_sync_test(const AliceSyncEndpoint *ep,
                                 size_t err_cap)
 {
     alice_sync_set_err(err, err_cap, "");
-    AliceSyncSession *sess = alice_sync_session_open(ep, cancel_fn, cancel_ctx, err, err_cap);
+    AliceSyncResult open_rc = ALICE_SYNC_ERR_IO;
+    AliceSyncSession *sess = session_open_ex(ep, cancel_fn, cancel_ctx, &open_rc, err, err_cap);
     if (!sess)
-        return ALICE_SYNC_ERR_IO;
+        return open_rc;
 
     char norm_remote[ALICE_SYNC_PATH_SIZE] = {0};
     if (!alice_sync_normalize_remote_path(ep->remote_path, norm_remote, sizeof(norm_remote))) {
@@ -987,6 +1074,29 @@ AliceSyncResult alice_sync_test(const AliceSyncEndpoint *ep,
         alice_sync_entry_list_free(&list);
     }
     alice_sync_session_close(sess);
+    return rc;
+}
+
+AliceSyncResult alice_sync_test_params(AliceSyncProtocol protocol,
+                                       const char *server_url,
+                                       const char *username,
+                                       const char *password,
+                                       const char *remote_path,
+                                       const char *smb_domain,
+                                       const char *ssh_private_key,
+                                       bool tls_insecure,
+                                       int timeout_ms,
+                                       AliceSyncCancelFn cancel_fn,
+                                       void *cancel_ctx,
+                                       char *err,
+                                       size_t err_cap)
+{
+    AliceSyncEndpoint ep;
+    alice_sync_endpoint_init(&ep, protocol, server_url, username, password,
+                             remote_path, smb_domain, ssh_private_key,
+                             tls_insecure, timeout_ms);
+    AliceSyncResult rc = alice_sync_test(&ep, cancel_fn, cancel_ctx, err, err_cap);
+    memset(&ep, 0, sizeof(ep));
     return rc;
 }
 
@@ -1229,6 +1339,38 @@ AliceSyncResult alice_sync_upload(AliceSyncSession *sess,
         }
     }
     return ALICE_SYNC_OK;
+}
+
+AliceSyncResult alice_sync_upload_flat(AliceSyncSession *sess,
+                                       const char *rel_path,
+                                       const unsigned char *data,
+                                       size_t len,
+                                       const char *expected_meta_tag,
+                                       bool create_only,
+                                       char *out_meta_tag,
+                                       size_t out_meta_cap,
+                                       int64_t *out_mtime_sec,
+                                       AliceSyncCancelFn cancel_fn,
+                                       void *cancel_ctx,
+                                       char *err,
+                                       size_t err_cap)
+{
+    if (out_meta_tag && out_meta_cap > 0)
+        out_meta_tag[0] = '\0';
+    if (out_mtime_sec)
+        *out_mtime_sec = 0;
+    AliceSyncEntry entry;
+    memset(&entry, 0, sizeof(entry));
+    AliceSyncResult rc = alice_sync_upload(sess, rel_path, data, len,
+                                           expected_meta_tag, create_only, &entry,
+                                           cancel_fn, cancel_ctx, err, err_cap);
+    if (rc == ALICE_SYNC_OK) {
+        if (out_meta_tag && out_meta_cap > 0)
+            snprintf(out_meta_tag, out_meta_cap, "%s", entry.meta_tag);
+        if (out_mtime_sec)
+            *out_mtime_sec = entry.mtime_sec;
+    }
+    return rc;
 }
 
 AliceSyncResult alice_sync_delete(AliceSyncSession *sess,

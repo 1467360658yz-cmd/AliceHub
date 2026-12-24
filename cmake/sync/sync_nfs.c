@@ -10,6 +10,10 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#ifndef S_ISLNK
+#define S_ISLNK(m) (((m) & 0170000) == 0120000)
+#endif
+
 #include <nfsc/libnfs.h>
 
 #ifndef NFS_V3

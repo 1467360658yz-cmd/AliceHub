@@ -169,20 +169,9 @@ internal static class ArchiveFiles
 
     private static class Native
     {
-        private const string Library = "alicehub-archive";
+        private const string Library = NativeDllLoader.ArchiveLibrary;
 
-        static Native() => NativeLibrary.SetDllImportResolver(typeof(Native).Assembly, Resolve);
-
-        private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
-        {
-            if (name != Library) return IntPtr.Zero;
-            if (!OperatingSystem.IsWindows()) return IntPtr.Zero;
-            string path = Path.Combine(AppContext.BaseDirectory, "engines", "libarchive-13.dll");
-            return LoadLibraryEx(path, IntPtr.Zero, 0x00000100 | 0x00001000);
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+        static Native() => NativeDllLoader.EnsureRegistered();
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr archive_read_new();
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int archive_read_support_filter_gzip(IntPtr archive);

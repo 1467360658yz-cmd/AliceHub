@@ -82,6 +82,7 @@ internal static class WebDavSyncChecks
         await CheckSharedOwnershipAsync(root, check, ct);
         await CheckPendingUploadsAsync(root, check, ct);
         await CheckEtagCachingAndConflictResolutionAsync(root, check, ct);
+        await CheckMultiProtocolAndNativeTransportAsync(root, check, ct);
     }
 
     private static void CheckFinalStatus(Action<bool, string> check)
@@ -864,6 +865,435 @@ internal static class WebDavSyncChecks
               sync.ListConflicts(endpoint, adapter).Count == 0 &&
               !Directory.EnumerateFiles(saves, "*.conflict-*", SearchOption.AllDirectories).Any(),
             "WebDAV ResolveConflictKeepCloudAsync falls back to local conflict sidecar if remote was removed");
+    }
+
+    private static async Task CheckMultiProtocolAndNativeTransportAsync(
+        string root, Action<bool, string> check, CancellationToken ct)
+    {
+        check(SyncProtocolInfo.FromWireName("smb") == SyncProtocol.Smb &&
+              SyncProtocolInfo.FromWireName("SMB3") == SyncProtocol.Smb &&
+              SyncProtocolInfo.FromWireName("sftp") == SyncProtocol.Sftp &&
+              SyncProtocolInfo.FromWireName("ftps") == SyncProtocol.Ftp &&
+              SyncProtocolInfo.FromWireName("nfs4") == SyncProtocol.Nfs &&
+              SyncProtocolInfo.FromWireName(null) == SyncProtocol.WebDav &&
+              SyncProtocolInfo.DetectFromUrl("smb://nas/share") == SyncProtocol.Smb &&
+              SyncProtocolInfo.DetectFromUrl("sftp://host") == SyncProtocol.Sftp &&
+              SyncProtocolInfo.DetectFromUrl("ftpes://host") == SyncProtocol.Ftp &&
+              SyncProtocolInfo.DetectFromUrl("nfs://nas/export") == SyncProtocol.Nfs &&
+              SyncProtocolInfo.DetectFromUrl("https://dav.example.com") == SyncProtocol.WebDav,
+            "SyncProtocolInfo parses wire names and detects URL schemes for all 5 protocols");
+
+        check(SyncProtocolInfo.TryNormalizeEndpoint(
+                  new WebDavEndpoint("https://dav.example.com/dav", "alice", "", "/AliceHub/Saves"),
+                  out _, out _, out string davScope) &&
+              davScope == "https://dav.example.com/dav/\nalice\nAliceHub/Saves",
+            "SyncProtocolInfo preserves exact legacy WebDAV state scope");
+
+        check(SyncProtocolInfo.TryNormalizeEndpoint(
+                  new WebDavEndpoint("192.168.1.10/Share", "alice", "", "/AliceHub/Saves", SyncProtocol.Smb),
+                  out string smbUrl, out _, out string smbScope) &&
+              smbUrl == "smb://192.168.1.10/Share" &&
+              smbScope.StartsWith("smb\nsmb://192.168.1.10/Share\n", StringComparison.Ordinal) &&
+              SyncProtocolInfo.TryNormalizeEndpoint(
+                  new WebDavEndpoint("sftp://[::1]:2222/saves", "bob", "", "/AliceHub/Saves", SyncProtocol.Sftp),
+                  out string sftpUrl, out _, out string sftpScope) &&
+              sftpUrl == "sftp://[::1]:2222/saves" &&
+              SyncProtocolInfo.TryNormalizeEndpoint(
+                  new WebDavEndpoint("ftpes://ftp.example.com:2121", "bob", "", "/AliceHub/Saves", SyncProtocol.Ftp),
+                  out string ftpUrl, out _, out string ftpScope) &&
+              ftpUrl == "ftpes://ftp.example.com:2121" &&
+              SyncProtocolInfo.TryNormalizeEndpoint(
+                  new WebDavEndpoint("nfs://192.168.1.20/export/alice", "", "", "/AliceHub/Saves", SyncProtocol.Nfs),
+                  out string nfsUrl, out _, out string nfsScope) &&
+              nfsUrl == "nfs://192.168.1.20/export/alice" &&
+              new[] { davScope, smbScope, sftpScope, ftpScope, nfsScope }.Distinct().Count() == 5,
+            "SyncProtocolInfo normalizes all 5 protocol URLs and produces distinct state scopes");
+
+        WebDavEndpoint[] invalidEndpoints =
+        [
+            new("smb://192.168.1.10", "", "", "/AliceHub/Saves", SyncProtocol.Smb),
+            new("nfs://192.168.1.10", "", "", "/AliceHub/Saves", SyncProtocol.Nfs),
+            new("http://192.168.1.10/share", "", "", "/AliceHub/Saves", SyncProtocol.Smb),
+            new("sftp://user@192.168.1.10", "user", "", "/AliceHub/Saves", SyncProtocol.Sftp),
+            new("ftp://192.168.1.10?q=1", "", "", "/AliceHub/Saves", SyncProtocol.Ftp),
+            new("ftp://192.168.1.10\r\nQUIT", "", "", "/AliceHub/Saves", SyncProtocol.Ftp),
+            new("ftp://192.168.1.10", "", "", "/AliceHub/../escape", SyncProtocol.Ftp),
+        ];
+        check(invalidEndpoints.All(ep => !SyncProtocolInfo.TryNormalizeEndpoint(ep, out _, out _, out _)),
+            "SyncProtocolInfo rejects missing SMB share, missing NFS export, scheme mismatch, userinfo, CRLF, and traversal");
+
+        string syncDll = Path.Combine(AppContext.BaseDirectory, "engines", "alicehub_sync_transport.dll");
+        if (!OperatingSystem.IsWindows() || !File.Exists(syncDll))
+        {
+            Console.WriteLine("SKIP native multi-protocol sync checks: alicehub_sync_transport.dll not staged");
+            return;
+        }
+
+        check(SyncProtocolInfo.PickerOrder.All(NativeSyncTransport.IsProtocolSupported),
+            "Native alicehub_sync_transport.dll reports SMB, SFTP, WebDAV, FTP, and NFS all supported");
+        check(NativeSyncTransport.TryNormalizeUrlViaNative(SyncProtocol.Smb, "192.168.1.5/Saves", out string nativeSmb) &&
+              nativeSmb == "smb://192.168.1.5/Saves" &&
+              NativeSyncTransport.TryNormalizeUrlViaNative(SyncProtocol.Nfs, "192.168.1.5/export/a", out string nativeNfs) &&
+              nativeNfs == "nfs://192.168.1.5/export/a" &&
+              !NativeSyncTransport.TryNormalizeUrlViaNative(SyncProtocol.Smb, "192.168.1.5", out _),
+            "Native alicehub_sync_transport.dll normalizes and validates URLs across P/Invoke");
+
+        using var ftp = new TestFtp("alice", "s3cr3t");
+        string ftpData = Path.Combine(root, "native-ftp-sync");
+        var sync = new WebDavSaveSync(ftpData);
+        var endpoint = new WebDavEndpoint($"ftp://127.0.0.1:{ftp.Port}", "alice", "s3cr3t",
+            WebDavEndpoint.DefaultRemotePath, SyncProtocol.Ftp);
+        var badAuth = endpoint with { Password = "wrong" };
+
+        await sync.TestConnectionAsync(endpoint, ct);
+        bool authDenied = false;
+        try { await sync.TestConnectionAsync(badAuth, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized) { authDenied = true; }
+        check(authDenied, "Native FTP transport succeeds on valid login and maps auth failure to HTTP 401");
+
+        var target = new Target();
+        const string slot = "スロット.asd";
+        const string remoteSlot = "/AliceHub/Saves/Example/スロット.asd";
+        target.Files[slot] = [1, 2, 3];
+        var up = await sync.SyncAsync(endpoint, target, ct: ct);
+        check(up.Uploaded == 1 && up.Downloaded == 0 && up.Conflicts == 0 &&
+              ftp.Get(remoteSlot).SequenceEqual(new byte[] { 1, 2, 3 }),
+            "Native FTP transport uploads Unicode save file end-to-end through WebDavSaveSync");
+
+        var noop = await sync.SyncAsync(endpoint, target, ct: ct);
+        check(noop.Uploaded == 0 && noop.Downloaded == 0 && noop.Conflicts == 0,
+            "Native FTP transport fast-skips unchanged save on second sync");
+
+        ftp.Set(remoteSlot, [4, 5, 6, 7]);
+        var down = await sync.SyncAsync(endpoint, target, ct: ct);
+        check(down.Downloaded == 1 && down.Uploaded == 0 &&
+              target.Files[slot].SequenceEqual(new byte[] { 4, 5, 6, 7 }) &&
+              target.Backups.Count == 1,
+            "Native FTP transport downloads remote changes and backs up overwritten local save");
+
+        target.Files[slot] = [11, 12];
+        ftp.Set(remoteSlot, [21, 22]);
+        var conflict = await sync.SyncAsync(endpoint, target, ct: ct);
+        var conflicts = sync.ListConflicts(endpoint, target);
+        check(conflict.Conflicts == 1 && conflicts.Count == 1 &&
+              conflicts[0].RelativePath == slot &&
+              conflicts[0].ConflictCopyPath is not null,
+            "Native FTP transport detects two-way conflict and preserves conflict copy");
+
+        await sync.ResolveConflictKeepLocalAsync(endpoint, target, slot, ct);
+        check(ftp.Get(remoteSlot).SequenceEqual(new byte[] { 11, 12 }) &&
+              sync.ListConflicts(endpoint, target).Count == 0 &&
+              target.Files.Count == 1,
+            "Native FTP transport resolves conflict with Keep Local and cleans sidecar");
+
+        target.Files[slot] = [31, 32];
+        ftp.Set(remoteSlot, [41, 42]);
+        await sync.SyncAsync(endpoint, target, ct: ct);
+        await sync.ResolveConflictKeepCloudAsync(endpoint, target, slot, ct);
+        check(target.Files[slot].SequenceEqual(new byte[] { 41, 42 }) &&
+              sync.ListConflicts(endpoint, target).Count == 0 &&
+              target.Files.Count == 1,
+            "Native FTP transport resolves conflict with Keep Cloud and cleans sidecar");
+        Console.WriteLine("Multi-protocol native sync checks: SMB/SFTP/WebDAV/FTP/NFS capabilities + live FTP end-to-end passed");
+    }
+
+    private sealed class TestFtp : IDisposable
+    {
+        private readonly string expectedUser;
+        private readonly string expectedPass;
+        private readonly TcpListener listener;
+        private readonly object state = new();
+        private readonly Dictionary<string, (byte[] Data, DateTimeOffset Mtime)> files = new(StringComparer.Ordinal);
+        private readonly HashSet<string> folders = new(StringComparer.Ordinal) { "/" };
+        private DateTimeOffset nextMtime = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        private volatile bool stopping;
+        private readonly Task acceptLoop;
+        public int Port { get; }
+
+        public TestFtp(string user, string pass)
+        {
+            expectedUser = user;
+            expectedPass = pass;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            acceptLoop = Task.Run(AcceptAsync);
+        }
+
+        public byte[] Get(string path) { lock (state) return files[Normalize(path)].Data; }
+
+        public void Set(string path, byte[] bytes)
+        {
+            lock (state)
+            {
+                string norm = Normalize(path);
+                EnsureParentsLocked(norm);
+                nextMtime = nextMtime.AddMinutes(1);
+                files[norm] = (bytes, nextMtime);
+            }
+        }
+
+        private void EnsureParentsLocked(string norm)
+        {
+            int idx = norm.IndexOf('/', 1);
+            while (idx > 0)
+            {
+                folders.Add(norm[..idx]);
+                idx = norm.IndexOf('/', idx + 1);
+            }
+        }
+
+        private static string Normalize(string raw, string cwd = "/")
+        {
+            string combined = string.IsNullOrEmpty(raw) ? cwd : (raw.StartsWith('/') ? raw : $"{cwd.TrimEnd('/')}/{raw}");
+            var parts = new List<string>();
+            foreach (string p in combined.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (p == ".") continue;
+                if (p == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); }
+                else parts.Add(p);
+            }
+            return parts.Count == 0 ? "/" : "/" + string.Join('/', parts);
+        }
+
+        private async Task AcceptAsync()
+        {
+            while (!stopping)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(); }
+                catch (SocketException) when (stopping) { break; }
+                catch (ObjectDisposedException) { break; }
+                _ = Task.Run(() => HandleClientAsync(client));
+            }
+        }
+
+        private async Task HandleClientAsync(TcpClient client)
+        {
+            TcpListener? dataListener = null;
+            using (client)
+            {
+                try
+                {
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
+                    using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true)
+                    {
+                        NewLine = "\r\n",
+                        AutoFlush = true,
+                    };
+                    await writer.WriteLineAsync("220 AliceHub Test FTP Ready");
+                    bool authed = false;
+                    string pendingUser = "";
+                    string cwd = "/";
+                    string? rnfr = null;
+
+                    while (await reader.ReadLineAsync() is { } line)
+                    {
+                        int sp = line.IndexOf(' ');
+                        string cmd = (sp < 0 ? line : line[..sp]).ToUpperInvariant();
+                        string arg = sp < 0 ? "" : line[(sp + 1)..];
+                        if (cmd == "QUIT")
+                        {
+                            await writer.WriteLineAsync("221 Goodbye");
+                            break;
+                        }
+                        if (cmd == "USER")
+                        {
+                            pendingUser = arg;
+                            await writer.WriteLineAsync("331 Password required");
+                            continue;
+                        }
+                        if (cmd == "PASS")
+                        {
+                            if (pendingUser == expectedUser && arg == expectedPass)
+                            {
+                                authed = true;
+                                await writer.WriteLineAsync("230 Logged in");
+                            }
+                            else
+                            {
+                                await writer.WriteLineAsync("530 Login incorrect");
+                            }
+                            continue;
+                        }
+                        if (!authed)
+                        {
+                            await writer.WriteLineAsync("530 Please login first");
+                            continue;
+                        }
+                        if (cmd is "OPTS" or "TYPE")
+                        {
+                            await writer.WriteLineAsync("200 OK");
+                            continue;
+                        }
+                        if (cmd == "EPSV")
+                        {
+                            dataListener?.Stop();
+                            dataListener = new TcpListener(IPAddress.Loopback, 0);
+                            dataListener.Start();
+                            int dport = ((IPEndPoint)dataListener.LocalEndpoint).Port;
+                            await writer.WriteLineAsync($"229 Entering Extended Passive Mode (|||{dport}|)");
+                            continue;
+                        }
+                        if (cmd == "CWD")
+                        {
+                            string dir = Normalize(arg, cwd);
+                            bool ok;
+                            lock (state) ok = folders.Contains(dir);
+                            if (ok) { cwd = dir; await writer.WriteLineAsync("250 OK"); }
+                            else await writer.WriteLineAsync("550 Not found");
+                            continue;
+                        }
+                        if (cmd == "MKD")
+                        {
+                            string dir = Normalize(arg, cwd);
+                            bool created;
+                            lock (state) created = folders.Add(dir);
+                            await writer.WriteLineAsync(created ? $"257 \"{dir}\" created" : "550 Already exists");
+                            continue;
+                        }
+                        if (cmd == "DELE")
+                        {
+                            string target = Normalize(arg, cwd);
+                            bool removed;
+                            lock (state) removed = files.Remove(target);
+                            await writer.WriteLineAsync(removed ? "250 Deleted" : "550 Not found");
+                            continue;
+                        }
+                        if (cmd == "RNFR")
+                        {
+                            string target = Normalize(arg, cwd);
+                            bool exists;
+                            lock (state) exists = files.ContainsKey(target);
+                            if (exists) { rnfr = target; await writer.WriteLineAsync("350 Ready for RNTO"); }
+                            else await writer.WriteLineAsync("550 Not found");
+                            continue;
+                        }
+                        if (cmd == "RNTO")
+                        {
+                            string dst = Normalize(arg, cwd);
+                            bool ok = false;
+                            lock (state)
+                            {
+                                if (rnfr is not null && files.TryGetValue(rnfr, out var entry))
+                                {
+                                    files.Remove(rnfr);
+                                    EnsureParentsLocked(dst);
+                                    files[dst] = entry;
+                                    ok = true;
+                                }
+                                rnfr = null;
+                            }
+                            await writer.WriteLineAsync(ok ? "250 Renamed" : "550 Rename failed");
+                            continue;
+                        }
+                        if (cmd == "MLST")
+                        {
+                            string target = Normalize(arg, cwd);
+                            string? fact = null;
+                            lock (state)
+                            {
+                                if (files.TryGetValue(target, out var f))
+                                    fact = $"type=file;size={f.Data.Length};modify={f.Mtime:yyyyMMddHHmmss}; {target}";
+                                else if (folders.Contains(target))
+                                    fact = $"type=dir;modify={nextMtime:yyyyMMddHHmmss}; {target}";
+                            }
+                            if (fact is null) await writer.WriteLineAsync("550 Not found");
+                            else
+                            {
+                                await writer.WriteLineAsync("250-Listing");
+                                await writer.WriteLineAsync(" " + fact);
+                                await writer.WriteLineAsync("250 End");
+                            }
+                            continue;
+                        }
+                        if (cmd == "MLSD")
+                        {
+                            if (dataListener is null) { await writer.WriteLineAsync("425 No passive port"); continue; }
+                            var sb = new StringBuilder();
+                            string prefix = cwd == "/" ? "/" : cwd + "/";
+                            lock (state)
+                            {
+                                foreach (string dir in folders)
+                                {
+                                    if (dir == cwd || !dir.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                                    string tail = dir[prefix.Length..];
+                                    if (tail.Contains('/')) continue;
+                                    sb.Append($"type=dir;modify={nextMtime:yyyyMMddHHmmss}; {tail}\r\n");
+                                }
+                                foreach (var (fpath, f) in files)
+                                {
+                                    if (!fpath.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                                    string tail = fpath[prefix.Length..];
+                                    if (tail.Contains('/')) continue;
+                                    sb.Append($"type=file;size={f.Data.Length};modify={f.Mtime:yyyyMMddHHmmss}; {tail}\r\n");
+                                }
+                            }
+                            await writer.WriteLineAsync("150 Opening data connection");
+                            using (var dataClient = await dataListener.AcceptTcpClientAsync())
+                            await using (var ds = dataClient.GetStream())
+                                await ds.WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()));
+                            dataListener.Stop();
+                            dataListener = null;
+                            await writer.WriteLineAsync("226 Transfer complete");
+                            continue;
+                        }
+                        if (cmd == "RETR")
+                        {
+                            if (dataListener is null) { await writer.WriteLineAsync("425 No passive port"); continue; }
+                            string target = Normalize(arg, cwd);
+                            byte[]? payload;
+                            lock (state) payload = files.TryGetValue(target, out var f) ? f.Data : null;
+                            if (payload is null)
+                            {
+                                dataListener.Stop();
+                                dataListener = null;
+                                await writer.WriteLineAsync("550 Not found");
+                                continue;
+                            }
+                            await writer.WriteLineAsync("150 Opening data connection");
+                            using (var dataClient = await dataListener.AcceptTcpClientAsync())
+                            await using (var ds = dataClient.GetStream())
+                                await ds.WriteAsync(payload);
+                            dataListener.Stop();
+                            dataListener = null;
+                            await writer.WriteLineAsync("226 Transfer complete");
+                            continue;
+                        }
+                        if (cmd == "STOR")
+                        {
+                            if (dataListener is null) { await writer.WriteLineAsync("425 No passive port"); continue; }
+                            string target = Normalize(arg, cwd);
+                            await writer.WriteLineAsync("150 Opening data connection");
+                            byte[] received;
+                            using (var dataClient = await dataListener.AcceptTcpClientAsync())
+                            await using (var ds = dataClient.GetStream())
+                            using (var ms = new MemoryStream())
+                            {
+                                await ds.CopyToAsync(ms);
+                                received = ms.ToArray();
+                            }
+                            dataListener.Stop();
+                            dataListener = null;
+                            Set(target, received);
+                            await writer.WriteLineAsync("226 Transfer complete");
+                            continue;
+                        }
+                        await writer.WriteLineAsync("502 Command not implemented");
+                    }
+                }
+                catch { }
+                finally { dataListener?.Stop(); }
+            }
+        }
+
+        public void Dispose()
+        {
+            stopping = true;
+            listener.Stop();
+            try { acceptLoop.GetAwaiter().GetResult(); } catch { }
+        }
     }
 
     private sealed class Target : IWebDavSaveTarget

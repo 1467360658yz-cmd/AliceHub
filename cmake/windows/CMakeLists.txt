@@ -21,6 +21,7 @@ endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
+include(ExternalProject)
 find_package(ZLIB REQUIRED)
 find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
@@ -62,6 +63,125 @@ if(ALICEHUB_BUILD_SDL_HUB)
     "1 ICON \"${alicehub_icon_ico}\"\n"
     "1 24 \"${alicehub_manifest}\"\n")
 endif()
+
+# Build shared multi-protocol save sync transport DLL (SMB2/3, SFTP, FTP/FTPS, NFSv3/v4)
+# statically linking mbedTLS, libsmb2, libnfs, and libssh2 so WinUI ships one self-contained DLL
+# without pulling OpenSSL or libcurl DLLs into engines/.
+set(_win_sync_stage "${CMAKE_CURRENT_BINARY_DIR}/sync-stage")
+set(_win_sync_dl "${CMAKE_CURRENT_BINARY_DIR}/sync-downloads")
+set(_win_sync_common
+  -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+  -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+  -DCMAKE_INSTALL_PREFIX=${_win_sync_stage}
+  -DCMAKE_PREFIX_PATH=${_win_sync_stage}
+  -DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0601
+  -DBUILD_SHARED_LIBS=OFF
+)
+if(CMAKE_MAKE_PROGRAM)
+  list(APPEND _win_sync_common -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM})
+endif()
+
+set(_win_sync_dep_targets "")
+if(NOT (EXISTS "${_win_sync_stage}/lib/libmbedcrypto.a"
+        AND EXISTS "${_win_sync_stage}/lib/libsmb2.a"
+        AND EXISTS "${_win_sync_stage}/lib/libnfs.a"
+        AND EXISTS "${_win_sync_stage}/lib/libssh2.a"
+        AND EXISTS "${_win_sync_stage}/share/licenses/mbedtls.txt"))
+  ExternalProject_Add(win_sync_mbedtls
+    DOWNLOAD_DIR "${_win_sync_dl}"
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2
+    URL_HASH SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+    CMAKE_ARGS ${_win_sync_common}
+      -DCMAKE_INSTALL_LIBDIR=lib
+      -DENABLE_TESTING=OFF
+      -DENABLE_PROGRAMS=OFF
+      -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
+      -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+      -DMBEDTLS_FATAL_WARNINGS=OFF
+      -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+  )
+  ExternalProject_Add_Step(win_sync_mbedtls copy_license
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_win_sync_stage}/share/licenses"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different <SOURCE_DIR>/LICENSE "${_win_sync_stage}/share/licenses/mbedtls.txt"
+    DEPENDEES install
+  )
+
+  ExternalProject_Add(win_sync_libsmb2
+    DOWNLOAD_DIR "${_win_sync_dl}"
+    URL https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
+    URL_HASH SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+    CMAKE_ARGS ${_win_sync_common}
+      -DLIB_SUFFIX=
+      -DENABLE_EXAMPLES=OFF
+      -DENABLE_UTILS=OFF
+      -DENABLE_LIBKRB5=OFF
+      -DENABLE_GSSAPI=OFF
+      -DENABLE_LIBDCERPC=OFF
+      -DENABLE_LIBQUIC=OFF
+      -DENABLE_RDMA=OFF
+      -DENABLE_OPENSSL=OFF
+  )
+
+  ExternalProject_Add(win_sync_libnfs
+    DOWNLOAD_DIR "${_win_sync_dl}"
+    URL https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
+    URL_HASH SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+    CMAKE_ARGS ${_win_sync_common}
+      -DCMAKE_INSTALL_LIBDIR=lib
+      -DENABLE_TESTS=OFF
+      -DENABLE_DOCUMENTATION=OFF
+      -DENABLE_UTILS=OFF
+      -DENABLE_EXAMPLES=OFF
+      -DENABLE_MULTITHREADING=OFF
+      -DENABLE_NFS4_2=ON
+      -DENABLE_TLS=OFF
+      -DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=TRUE
+  )
+
+  ExternalProject_Add(win_sync_libssh2
+    DOWNLOAD_DIR "${_win_sync_dl}"
+    URL https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz
+    URL_HASH SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+    CMAKE_ARGS ${_win_sync_common}
+      -DCMAKE_INSTALL_LIBDIR=lib
+      -DBUILD_STATIC_LIBS=ON
+      -DBUILD_EXAMPLES=OFF
+      -DBUILD_TESTING=OFF
+      -DENABLE_ZLIB_COMPRESSION=OFF
+      -DCRYPTO_BACKEND=mbedTLS
+      -DMBEDTLS_INCLUDE_DIR=${_win_sync_stage}/include
+      -DMBEDCRYPTO_LIBRARY=${_win_sync_stage}/lib/libmbedcrypto.a
+  )
+  ExternalProject_Add_StepDependencies(win_sync_libssh2 configure win_sync_mbedtls)
+  list(APPEND _win_sync_dep_targets win_sync_mbedtls win_sync_libsmb2 win_sync_libnfs win_sync_libssh2)
+endif()
+
+set(_win_sync_dll_args
+  -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+  -DCMAKE_INSTALL_PREFIX=${_win_sync_stage}
+  -DCMAKE_PREFIX_PATH=${_win_sync_stage}
+  -DCMAKE_C_FLAGS=-D_WIN32_WINNT=0x0601
+  -DALICEHUB_SYNC_TLS_BACKEND=mbedTLS
+  -DALICEHUB_SYNC_BUILD_SHARED=ON
+  -DALICEHUB_SYNC_INSTALL=ON
+)
+if(CMAKE_MAKE_PROGRAM)
+  list(APPEND _win_sync_dll_args -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM})
+endif()
+
+ExternalProject_Add(alicehub_sync_transport_dll
+  SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../sync"
+  CMAKE_ARGS ${_win_sync_dll_args}
+  BUILD_ALWAYS YES
+)
+if(_win_sync_dep_targets)
+  ExternalProject_Add_StepDependencies(alicehub_sync_transport_dll configure ${_win_sync_dep_targets})
+endif()
+
+install(FILES "${_win_sync_stage}/bin/alicehub_sync_transport.dll"
+  DESTINATION bin)
 
 # Build the Hub (when enabled) and all three native engines into a unified install tree.
 if(ALICEHUB_BUILD_SDL_HUB)
@@ -123,10 +243,13 @@ else()
       SDL.txt SDL2_mixer.txt minimp3.txt dr_flac.txt cglm.txt freetype.txt
       libarchive.txt xz.txt zlib.txt bzip2.txt zstd.txt libffi.txt
       libjpeg-turbo.txt libogg.txt libopus.txt libpng.txt libsndfile.txt
-      libvorbis.txt libwebp.txt flac.txt brotli.txt)
+      libvorbis.txt libwebp.txt flac.txt brotli.txt
+      libsmb2.txt libnfs.txt libssh2.txt)
     configure_file("${_tp}/${_lic}" "${_win_staged_share}/support/${_lic}" COPYONLY)
   endforeach()
   install(TARGETS xsystem4 RUNTIME DESTINATION bin)
+  install(FILES "${_win_sync_stage}/share/licenses/mbedtls.txt"
+    DESTINATION share/alicehub/support)
   install(DIRECTORY "${_win_staged_share}/"
     DESTINATION share/alicehub
     PATTERN "mincho.ttf" EXCLUDE)

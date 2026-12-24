@@ -29,9 +29,12 @@ fi
 
 cmake --install "${BUILD_DIR}" --prefix "${ENGINES_DIR}"
 
-# Move installed engine executables to the root of ENGINES_DIR so they share one DLL search path.
+# Move installed engine executables and DLLs to the root of ENGINES_DIR so they share one DLL search path.
 if [ -d "${ENGINES_DIR}/bin" ]; then
   mv "${ENGINES_DIR}"/bin/*.exe "${ENGINES_DIR}/"
+  if compgen -G "${ENGINES_DIR}/bin/*.dll" > /dev/null; then
+    mv "${ENGINES_DIR}"/bin/*.dll "${ENGINES_DIR}/"
+  fi
   rmdir "${ENGINES_DIR}/bin" 2>/dev/null || true
 fi
 
@@ -142,6 +145,14 @@ if [ -n "${WINUI_PUBLISH_DIR}" ]; then
     cp -L "${LIBARCHIVE_DLL}" "${ENGINES_DIR}/libarchive-13.dll"
   fi
   collect_dlls "${ENGINES_DIR}/libarchive-13.dll"
+  if [ ! -f "${ENGINES_DIR}/alicehub_sync_transport.dll" ]; then
+    echo "ERROR: missing WinUI multi-protocol sync library alicehub_sync_transport.dll" >&2
+    exit 1
+  fi
+  collect_dlls "${ENGINES_DIR}/alicehub_sync_transport.dll"
+  if [ -f "${ENGINES_DIR}/share/alicehub/support/mbedtls.txt" ] && [ -d "${APP_DIR}/Licenses" ]; then
+    cp "${ENGINES_DIR}/share/alicehub/support/mbedtls.txt" "${APP_DIR}/Licenses/mbedtls.txt"
+  fi
   if [ -f "${ENGINES_DIR}/libcurl-4.dll" ]; then
     echo "ERROR: unexpected dead dependency libcurl-4.dll in ${ENGINES_DIR}" >&2
     exit 1

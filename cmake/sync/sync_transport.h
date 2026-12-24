@@ -196,6 +196,62 @@ ALICE_SYNC_API AliceSyncResult alice_sync_delete(AliceSyncSession *sess,
 
 ALICE_SYNC_API void alice_sync_free(void *ptr);
 
+/* Flat parameter & opaque entry-list helpers for FFI / P/Invoke bindings */
+ALICE_SYNC_API AliceSyncSession *alice_sync_session_open_params(AliceSyncProtocol protocol,
+                                                                const char *server_url,
+                                                                const char *username,
+                                                                const char *password,
+                                                                const char *remote_path,
+                                                                const char *smb_domain,
+                                                                const char *ssh_private_key,
+                                                                bool tls_insecure,
+                                                                int timeout_ms,
+                                                                AliceSyncCancelFn cancel_fn,
+                                                                void *cancel_ctx,
+                                                                int *out_rc,
+                                                                char *err,
+                                                                size_t err_cap);
+
+ALICE_SYNC_API AliceSyncResult alice_sync_test_params(AliceSyncProtocol protocol,
+                                                      const char *server_url,
+                                                      const char *username,
+                                                      const char *password,
+                                                      const char *remote_path,
+                                                      const char *smb_domain,
+                                                      const char *ssh_private_key,
+                                                      bool tls_insecure,
+                                                      int timeout_ms,
+                                                      AliceSyncCancelFn cancel_fn,
+                                                      void *cancel_ctx,
+                                                      char *err,
+                                                      size_t err_cap);
+
+ALICE_SYNC_API AliceSyncEntryList *alice_sync_entry_list_new(void);
+ALICE_SYNC_API void alice_sync_entry_list_destroy(AliceSyncEntryList *list);
+ALICE_SYNC_API size_t alice_sync_entry_list_count(const AliceSyncEntryList *list);
+ALICE_SYNC_API bool alice_sync_entry_list_get(const AliceSyncEntryList *list,
+                                              size_t index,
+                                              const char **out_name,
+                                              const char **out_rel_path,
+                                              bool *out_is_dir,
+                                              int64_t *out_size,
+                                              int64_t *out_mtime_sec,
+                                              const char **out_meta_tag);
+
+ALICE_SYNC_API AliceSyncResult alice_sync_upload_flat(AliceSyncSession *sess,
+                                                      const char *rel_path,
+                                                      const unsigned char *data,
+                                                      size_t len,
+                                                      const char *expected_meta_tag,
+                                                      bool create_only,
+                                                      char *out_meta_tag,
+                                                      size_t out_meta_cap,
+                                                      int64_t *out_mtime_sec,
+                                                      AliceSyncCancelFn cancel_fn,
+                                                      void *cancel_ctx,
+                                                      char *err,
+                                                      size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif
