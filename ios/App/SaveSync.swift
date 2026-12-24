@@ -1883,6 +1883,7 @@ final class WebDavClient: RemoteSaveTransport {
 }
 
 final class NativeSyncTransport: RemoteSaveTransport {
+    private static let maxFileBytes = 64 * 1024 * 1024
     private let config: WebDavConfig
     private let timeoutMs: Int32
 #if ALICEHUB_HAS_SYNC_TRANSPORT
@@ -1898,17 +1899,10 @@ final class NativeSyncTransport: RemoteSaveTransport {
         return Unmanaged<CancelBox>.fromOpaque(ctx).takeUnretainedValue().fn()
     }
 
-    private static func copyCString(_ str: String, into buffer: UnsafeMutableRawBufferPointer) {
-        guard buffer.count > 0 else { return }
-        buffer.initializeMemory(as: UInt8.self, repeating: 0)
-        let bytes = Array(str.utf8)
-        let copyLen = min(bytes.count, buffer.count - 1)
-        if copyLen > 0 {
-            bytes.withUnsafeBytes { src in
-                if let base = src.baseAddress {
-                    buffer.copyMemory(from: UnsafeRawBufferPointer(start: base, count: copyLen))
-                }
-            }
+    private static func withCancelContext<T>(_ isCancelled: () -> Bool, _ body: (UnsafeMutableRawPointer) throws -> T) rethrows -> T {
+        try withoutActuallyEscaping(isCancelled) { escapable in
+            let box = CancelBox(escapable)
+            return try body(Unmanaged.passUnretained(box).toOpaque())
         }
     }
 
@@ -1933,16 +1927,34 @@ final class NativeSyncTransport: RemoteSaveTransport {
 
     private func buildEndpoint(remoteRootOverride: String? = nil) -> AliceSyncEndpoint {
         var ep = AliceSyncEndpoint()
-        ep.protocol = Self.cProtocol(config.syncProtocol)
-        withUnsafeMutableBytes(of: &ep.server_url) { Self.copyCString(config.normalizedServerUrl(), into: $0) }
-        withUnsafeMutableBytes(of: &ep.username) { Self.copyCString(config.username.trimmingCharacters(in: .whitespacesAndNewlines), into: $0) }
-        withUnsafeMutableBytes(of: &ep.password) { Self.copyCString(config.password, into: $0) }
+        let url = config.normalizedServerUrl()
+        let user = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let remotePath = remoteRootOverride.map { WebDavClient.normalizeRemotePath($0) } ?? config.normalizedRemotePath()
-        withUnsafeMutableBytes(of: &ep.remote_path) { Self.copyCString(remotePath, into: $0) }
-        withUnsafeMutableBytes(of: &ep.smb_domain) { Self.copyCString(config.smbDomain.trimmingCharacters(in: .whitespacesAndNewlines), into: $0) }
-        withUnsafeMutableBytes(of: &ep.ssh_private_key) { Self.copyCString(config.sshPrivateKey, into: $0) }
-        ep.tls_insecure = config.tlsInsecure
-        ep.timeout_ms = timeoutMs
+        let domain = config.smbDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+        url.withCString { cUrl in
+            user.withCString { cUser in
+                config.password.withCString { cPass in
+                    remotePath.withCString { cRemote in
+                        domain.withCString { cDomain in
+                            config.sshPrivateKey.withCString { cKey in
+                                alice_sync_endpoint_init(
+                                    &ep,
+                                    Self.cProtocol(config.syncProtocol),
+                                    cUrl,
+                                    cUser,
+                                    cPass,
+                                    cRemote,
+                                    cDomain,
+                                    cKey,
+                                    config.tlsInsecure,
+                                    timeoutMs
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return ep
     }
 
@@ -1967,14 +1979,9 @@ final class NativeSyncTransport: RemoteSaveTransport {
         if let session { return session }
         var ep = buildEndpoint()
         var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
-        let box = CancelBox(isCancelled)
-        let opened = alice_sync_session_open(
-            &ep,
-            Self.cancelTrampoline,
-            Unmanaged.passUnretained(box).toOpaque(),
-            &err,
-            err.count
-        )
+        let opened = Self.withCancelContext(isCancelled) { ctx in
+            alice_sync_session_open(&ep, Self.cancelTrampoline, ctx, &err, err.count)
+        }
         guard let opened else {
             let msg = String(cString: err).trimmingCharacters(in: .whitespacesAndNewlines)
             if msg.lowercased().contains("auth") || msg.contains("530") || msg.lowercased().contains("password") {
@@ -2019,9 +2026,10 @@ final class NativeSyncTransport: RemoteSaveTransport {
         let sess = try requireSession(isCancelled: isCancelled)
         let clean = relativeDirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
-        let box = CancelBox(isCancelled)
-        let rc = clean.withCString { cdir in
-            alice_sync_ensure_dir(sess, cdir, Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count)
+        let rc = Self.withCancelContext(isCancelled) { ctx in
+            clean.withCString { cdir in
+                alice_sync_ensure_dir(sess, cdir, Self.cancelTrampoline, ctx, &err, err.count)
+            }
         }
         if rc != ALICE_SYNC_OK {
             throw Self.mapError(rc, errBuf: err, op: "MKCOL")
@@ -2039,10 +2047,11 @@ final class NativeSyncTransport: RemoteSaveTransport {
         var list = AliceSyncEntryList()
         defer { alice_sync_entry_list_free(&list) }
         var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
-        let box = CancelBox(isCancelled)
-        let rc = cleanDir.withCString { cdir in
-            cleanParent.withCString { cparent in
-                alice_sync_list_dir(sess, cdir, cparent, &list, Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count)
+        let rc = Self.withCancelContext(isCancelled) { ctx in
+            cleanDir.withCString { cdir in
+                cleanParent.withCString { cparent in
+                    alice_sync_list_dir(sess, cdir, cparent, &list, Self.cancelTrampoline, ctx, &err, err.count)
+                }
             }
         }
         if rc == ALICE_SYNC_ERR_NOT_FOUND { return nil }
@@ -2082,19 +2091,20 @@ final class NativeSyncTransport: RemoteSaveTransport {
         var outLen: Int = 0
         defer { if let outPtr { alice_sync_free(outPtr) } }
         var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
-        let box = CancelBox(isCancelled)
-        let rc = clean.withCString { cpath in
-            alice_sync_download(
-                sess,
-                cpath,
-                Int(ALICE_SYNC_MAX_FILE_BYTES),
-                &outPtr,
-                &outLen,
-                Self.cancelTrampoline,
-                Unmanaged.passUnretained(box).toOpaque(),
-                &err,
-                err.count
-            )
+        let rc = Self.withCancelContext(isCancelled) { ctx in
+            clean.withCString { cpath in
+                alice_sync_download(
+                    sess,
+                    cpath,
+                    Self.maxFileBytes,
+                    &outPtr,
+                    &outLen,
+                    Self.cancelTrampoline,
+                    ctx,
+                    &err,
+                    err.count
+                )
+            }
         }
         if rc != ALICE_SYNC_OK {
             throw Self.mapError(rc, errBuf: err, op: "GET")
@@ -2116,23 +2126,24 @@ final class NativeSyncTransport: RemoteSaveTransport {
         let clean = relativeFilePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var entry = AliceSyncEntry()
         var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
-        let box = CancelBox(isCancelled)
         let expectedTag = expectedEtag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rc: AliceSyncResult = clean.withCString { cpath in
-            expectedTag.withCString { cexpected in
-                let expPtr: UnsafePointer<CChar>? = expectedTag.isEmpty ? nil : cexpected
-                if data.isEmpty {
-                    return alice_sync_upload(
-                        sess, cpath, nil, 0, expPtr, createOnly, &entry,
-                        Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count
-                    )
-                }
-                return data.withUnsafeBytes { raw in
-                    let ptr = raw.bindMemory(to: UInt8.self).baseAddress
-                    return alice_sync_upload(
-                        sess, cpath, ptr, data.count, expPtr, createOnly, &entry,
-                        Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count
-                    )
+        let rc: AliceSyncResult = Self.withCancelContext(isCancelled) { ctx in
+            clean.withCString { cpath in
+                expectedTag.withCString { cexpected in
+                    let expPtr: UnsafePointer<CChar>? = expectedTag.isEmpty ? nil : cexpected
+                    if data.isEmpty {
+                        return alice_sync_upload(
+                            sess, cpath, nil, 0, expPtr, createOnly, &entry,
+                            Self.cancelTrampoline, ctx, &err, err.count
+                        )
+                    }
+                    return data.withUnsafeBytes { raw in
+                        let ptr = raw.bindMemory(to: UInt8.self).baseAddress
+                        return alice_sync_upload(
+                            sess, cpath, ptr, data.count, expPtr, createOnly, &entry,
+                            Self.cancelTrampoline, ctx, &err, err.count
+                        )
+                    }
                 }
             }
         }

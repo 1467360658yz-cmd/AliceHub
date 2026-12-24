@@ -271,6 +271,37 @@ void alice_sync_entry_list_free(AliceSyncEntryList *list)
     memset(list, 0, sizeof(*list));
 }
 
+void alice_sync_endpoint_init(AliceSyncEndpoint *ep,
+                              AliceSyncProtocol protocol,
+                              const char *server_url,
+                              const char *username,
+                              const char *password,
+                              const char *remote_path,
+                              const char *smb_domain,
+                              const char *ssh_private_key,
+                              bool tls_insecure,
+                              int timeout_ms)
+{
+    if (!ep)
+        return;
+    memset(ep, 0, sizeof(*ep));
+    ep->protocol = protocol;
+    if (server_url)
+        snprintf(ep->server_url, sizeof(ep->server_url), "%s", server_url);
+    if (username)
+        snprintf(ep->username, sizeof(ep->username), "%s", username);
+    if (password)
+        snprintf(ep->password, sizeof(ep->password), "%s", password);
+    if (remote_path)
+        snprintf(ep->remote_path, sizeof(ep->remote_path), "%s", remote_path);
+    if (smb_domain)
+        snprintf(ep->smb_domain, sizeof(ep->smb_domain), "%s", smb_domain);
+    if (ssh_private_key)
+        snprintf(ep->ssh_private_key, sizeof(ep->ssh_private_key), "%s", ssh_private_key);
+    ep->tls_insecure = tls_insecure;
+    ep->timeout_ms = timeout_ms > 0 ? timeout_ms : ALICE_SYNC_DEFAULT_TIMEOUT_MS;
+}
+
 void alice_sync_free(void *ptr)
 {
     free(ptr);

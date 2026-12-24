@@ -114,6 +114,17 @@ ALICE_SYNC_API bool alice_sync_normalize_remote_path(const char *raw,
 
 ALICE_SYNC_API void alice_sync_entry_list_free(AliceSyncEntryList *list);
 
+ALICE_SYNC_API void alice_sync_endpoint_init(AliceSyncEndpoint *ep,
+                                             AliceSyncProtocol protocol,
+                                             const char *server_url,
+                                             const char *username,
+                                             const char *password,
+                                             const char *remote_path,
+                                             const char *smb_domain,
+                                             const char *ssh_private_key,
+                                             bool tls_insecure,
+                                             int timeout_ms);
+
 /* Session lifecycle & transport operations (SMB, SFTP, FTP/FTPS, NFS).
    WebDAV continues to use each platform's dedicated WebDAV client. */
 ALICE_SYNC_API AliceSyncSession *alice_sync_session_open(const AliceSyncEndpoint *ep,
