@@ -956,6 +956,7 @@ static void parts_set_state(struct parts *p, int st) { p->state = st; }
 static void parts_set_posf(struct parts *p, SDL_FPoint pos) { p->local.pos = pos; p->x = (int)pos.x; p->y = (int)pos.y; }
 static void parts_input_reset_part(struct parts *p) { if (drag_parts == p) drag_parts = NULL; }
 static void parts_check_touch_hover_transition(void) {}
+static bool input_is_touch_hover_suppressed(void) { return false; }
 static bool parts_needs_mouse_hittest(struct parts *p) { (void)p; return true; }
 static bool parts_hittest(struct parts *p, int st, Point pos)
 {

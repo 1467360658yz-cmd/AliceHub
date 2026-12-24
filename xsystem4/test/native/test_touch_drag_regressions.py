@@ -85,7 +85,10 @@ def build_input_harness(body: str, *, extra_helpers: str = "") -> str:
         extract_function("src/input.c", "reconcile_stale_touch_fingers"),
         extract_function("src/input.c", "is_touch_pointer_idle"),
         extract_function("src/input.c", "maybe_apply_pending_touch_hover_clear"),
+        extract_function("src/input.c", "request_idle_touch_hover_mode"),
         extract_function("src/input.c", "input_clear_idle_touch_hover"),
+        extract_function("src/input.c", "input_suppress_idle_touch_parts_hover"),
+        extract_function("src/input.c", "input_is_touch_hover_suppressed"),
         extract_function("src/input.c", "key_is_down"),
         extract_function("src/input.c", "key_clear_flag"),
         extract_function("src/input.c", "mouse_get_pos"),
@@ -254,9 +257,14 @@ static uint32_t synthetic_mouse_release_pos_tick = 0;
 static int synthetic_mouse_press_x = 0;
 static int synthetic_mouse_press_y = 0;
 static bool has_synthetic_mouse_pos = false;
-static bool touch_hover_cleared = false;
-static bool pending_touch_hover_clear = false;
-static bool touch_hover_cleared_before_gesture = false;
+enum touch_hover_clear_mode {{
+    TOUCH_HOVER_ACTIVE = 0,
+    TOUCH_HOVER_PARTS_SUPPRESSED = 1,
+    TOUCH_HOVER_CLEARED = 2,
+}};
+static enum touch_hover_clear_mode touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 static bool touch_scroll_wheel_unobserved = false;
 static int synthetic_mouse_x = 0;
 static int synthetic_mouse_y = 0;
@@ -401,9 +409,9 @@ static void reset_test_state(void) {{
     synthetic_mouse_press_x = 0;
     synthetic_mouse_press_y = 0;
     has_synthetic_mouse_pos = false;
-    touch_hover_cleared = false;
-    pending_touch_hover_clear = false;
-    touch_hover_cleared_before_gesture = false;
+    touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+    pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+    touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
     touch_scroll_wheel_unobserved = false;
     synthetic_mouse_x = 0;
     synthetic_mouse_y = 0;
@@ -2183,9 +2191,14 @@ static bool synthetic_mouse_release_queued_before_down_obs = false;
 static uint32_t synthetic_mouse_release_pos_tick = 0;
 static int synthetic_mouse_press_x = 0, synthetic_mouse_press_y = 0;
 static bool has_synthetic_mouse_pos = false;
-static bool touch_hover_cleared = false;
-static bool pending_touch_hover_clear = false;
-static bool touch_hover_cleared_before_gesture = false;
+enum touch_hover_clear_mode {{
+    TOUCH_HOVER_ACTIVE = 0,
+    TOUCH_HOVER_PARTS_SUPPRESSED = 1,
+    TOUCH_HOVER_CLEARED = 2,
+}};
+static enum touch_hover_clear_mode touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 static bool touch_scroll_wheel_unobserved = false;
 static int synthetic_mouse_x = 0, synthetic_mouse_y = 0;
 static bool synthetic_mouse_warped = false;
@@ -2838,7 +2851,9 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
     mouse_get_pos(&mx, &my);
     assert(mx == 200 && my == 190);
 
-    // Scenario C: Same-controller button hide & part-number reuse clear hover.
+    // Scenario C: Same-controller button hide & part-number reuse suppress PartsEngine
+    // hover on newly revealed parts while preserving mouse_get_pos() for hover-kept
+    // inline popups (e.g. Rance 10 BattleCardButton@IsInsideButton).
     struct parts btn_old = { .no=20, .controller_no=0, .x=780, .y=480, .w=120, .h=60,
         .enable_input=true, .visible=true, .clickable=true, .linked_from=-1 };
     struct parts btn_new = { .no=21, .controller_no=0, .x=780, .y=480, .w=120, .h=60,
@@ -2852,8 +2867,9 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
     btn_new.visible = true;
     fake_ticks += 16;
     PE_UpdateInputState(16);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
     mouse_get_pos(&mx, &my);
-    assert(mx == -1 && my == -1);
+    assert(mx == 820 && my == 500);
     assert(!btn_new.is_hovered && btn_new.state == PARTS_STATE_DEFAULT);
 
     // Part-number reuse: release #21 via parts_input_reset_part and keep #21 live as replacement.
@@ -2862,9 +2878,21 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
     parts_input_reset_part(&btn_new);
     fake_ticks += 16;
     PE_UpdateInputState(16);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    mouse_get_pos(&mx, &my);
+    assert(mx == 820 && my == 500);
+    assert(!btn_new.is_hovered && btn_new.state == PARTS_STATE_DEFAULT);
+
+    // A full screen transition upgrades PARTS_SUPPRESSED -> CLEARED, and a subsequent
+    // same-controller part suppression never downgrades CLEARED back to PARTS_SUPPRESSED.
+    input_clear_idle_touch_hover();
+    assert(touch_hover_cleared == TOUCH_HOVER_CLEARED);
     mouse_get_pos(&mx, &my);
     assert(mx == -1 && my == -1);
-    assert(!btn_new.is_hovered && btn_new.state == PARTS_STATE_DEFAULT);
+    input_suppress_idle_touch_parts_hover();
+    assert(touch_hover_cleared == TOUCH_HOVER_CLEARED);
+    mouse_get_pos(&mx, &my);
+    assert(mx == -1 && my == -1);
 
     // Scenario D: In-place controller replacement at SAME stack index (active=1, ids[1]: 1002 -> 1099).
     ctrl_stack.active = 1;
@@ -2994,8 +3022,8 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
 
     // Scenario G: Physical mouse & gamepad cursor are unaffected by screen transitions.
     has_synthetic_mouse_pos = false;
-    touch_hover_cleared = false;
-    pending_touch_hover_clear = false;
+    touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+    pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
     fake_sdl_mouse_x = 1170;
     fake_sdl_mouse_y = 685;
     ctrl_stack.active = 1;
@@ -3035,9 +3063,148 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
 
     // Focus loss also clears stale idle touch hover.
     reset_input_on_focus_loss();
-    assert(touch_hover_cleared);
+    assert(touch_hover_cleared == TOUCH_HOVER_CLEARED);
     mouse_get_pos(&mx, &my);
     assert(mx == -1 && my == -1);
+
+    // Scenario J: Rance 10 battle card skill menu (BattleCardButton + BattleCardButtonCollection).
+    // Tapping a card hides its clickTargetParts on the same controller and fades in
+    // LargeSkillButton parts over the card while OnUpdate() polls AFL_Mouse_GetPos()
+    // every frame to keep the skill menu open while the pointer remains inside the card.
+    sdl.viewport = (SDL_Rect){ 0, 0, 1280, 720 };
+    ctrl_stack.active = 0;
+    struct parts r10_card = { .no=40, .controller_no=0, .x=300, .y=200, .w=208, .h=312,
+        .enable_input=true, .visible=true, .clickable=true, .linked_from=-1 };
+    struct parts r10_skill0 = { .no=41, .controller_no=0, .x=310, .y=240, .w=188, .h=90,
+        .enable_input=true, .visible=false, .clickable=true, .linked_from=-1 };
+    struct parts r10_skill1 = { .no=42, .controller_no=0, .x=310, .y=350, .w=188, .h=90,
+        .enable_input=true, .visible=false, .clickable=true, .linked_from=-1 };
+    scene_parts[nr_scene_parts++] = &r10_card;
+    scene_parts[nr_scene_parts++] = &r10_skill0;
+    scene_parts[nr_scene_parts++] = &r10_skill1;
+    fake_ticks += 16; PE_UpdateInputState(16);
+
+    // 1. Tap Sill's card at (400, 290), overlapping where LargeSkillButton[0] will appear.
+    sim_full_touch_tap(400, 290, 50);
+    assert(part_clicks[40] == 1);
+    r10_card.visible = false;
+    r10_skill0.visible = true;
+    r10_skill1.visible = true;
+
+    // 2. Across idle frames, AFL_Mouse_GetPos() stays at (400, 290) so IsInsideButton()
+    //    keeps the skill menu open, while PartsEngine hover on r10_skill0 stays suppressed.
+    for (int f = 0; f < 10; f++) {
+        fake_ticks += 16;
+        PE_UpdateInputState(16);
+        assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+        mouse_get_pos(&mx, &my);
+        bool inside_card = (mx >= r10_card.x && mx <= r10_card.x + r10_card.w &&
+                            my >= r10_card.y && my <= r10_card.y + r10_card.h);
+        assert(mx == 400 && my == 290 && inside_card);
+        assert(!r10_skill0.is_hovered && r10_skill0.state == PARTS_STATE_DEFAULT);
+        assert(!r10_skill1.is_hovered && r10_skill1.state == PARTS_STATE_DEFAULT);
+    }
+
+    // 3. Two-finger right-click tap cancels the skill menu without flashing hover on skill0.
+    int rclicks_j = whole_clicks[VK_RBUTTON];
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 51, 400.0f / 1280.0f, 290.0f / 720.0f, true);
+    sim_touch_down(400, 290);
+    fake_num_touch_fingers = 2;
+    sim_finger_event(1, 52, 700.0f / 1280.0f, 290.0f / 720.0f, true);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    fake_ticks += 20;
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 52, 700.0f / 1280.0f, 290.0f / 720.0f, false);
+    fake_num_touch_fingers = 0;
+    sim_finger_event(1, 51, 400.0f / 1280.0f, 290.0f / 720.0f, false);
+    for (int f = 0; f < 4; f++) {
+        fake_ticks += 16;
+        PE_UpdateInputState(16);
+        assert(!r10_skill0.is_hovered && r10_skill0.state == PARTS_STATE_DEFAULT);
+    }
+    assert(whole_clicks[VK_RBUTTON] == rclicks_j + 1);
+    r10_card.visible = true;
+    r10_skill0.visible = false;
+    r10_skill1.visible = false;
+
+    // 4. Re-open under out-of-order MOUSEBUTTONUP before FINGERUP: still keeps (400, 290).
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 53, 400.0f / 1280.0f, 290.0f / 720.0f, true);
+    sim_touch_down(400, 290);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    sim_touch_up(400, 290);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(part_clicks[40] == 2);
+    r10_card.visible = false;
+    r10_skill0.visible = true;
+    r10_skill1.visible = true;
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(pending_touch_hover_clear == TOUCH_HOVER_PARTS_SUPPRESSED);
+    fake_num_touch_fingers = 0;
+    sim_finger_event(1, 53, 400.0f / 1280.0f, 290.0f / 720.0f, false);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    mouse_get_pos(&mx, &my);
+    assert(mx == 400 && my == 290);
+    assert(!r10_skill0.is_hovered && r10_skill0.state == PARTS_STATE_DEFAULT);
+
+    // 5. Tapping LargeSkillButton[0] at the exact same (400, 290) clicks it on the first tap.
+    sim_full_touch_tap(400, 290, 54);
+    assert(part_clicks[41] == 1);
+    r10_card.visible = true;
+    r10_skill0.visible = false;
+    r10_skill1.visible = false;
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    assert(!r10_card.is_hovered && r10_card.state == PARTS_STATE_DEFAULT);
+
+    // 6. Tapping empty space outside the card moves mouse_get_pos() outside the card rect.
+    sim_full_touch_tap(400, 290, 55);
+    assert(part_clicks[40] == 3);
+    r10_card.visible = false;
+    r10_skill0.visible = true;
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    sim_full_touch_tap(100, 100, 56);
+    mouse_get_pos(&mx, &my);
+    assert(mx == 100 && my == 100);
+    assert(!(mx >= r10_card.x && mx <= r10_card.x + r10_card.w &&
+             my >= r10_card.y && my <= r10_card.y + r10_card.h));
+
+    // 7. Two-finger scrolling from PARTS_SUPPRESSED delivers wheel events and restores
+    //    PARTS_SUPPRESSED (not CLEARED) once lifted and consumed.
+    r10_card.visible = true;
+    r10_skill0.visible = false;
+    sim_full_touch_tap(400, 290, 57);
+    r10_card.visible = false;
+    r10_skill0.visible = true;
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    int wheels_before_j = part_wheels[30];
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 58, 600.0f / 1280.0f, 360.0f / 720.0f, true);
+    sim_touch_down(600, 360);
+    fake_num_touch_fingers = 2;
+    sim_finger_event(1, 59, 620.0f / 1280.0f, 360.0f / 720.0f, true);
+    SDL_MultiGestureEvent mg_j0 = { .numFingers=2, .x=610.0f / 1280.0f, .y=0.50f };
+    SDL_MultiGestureEvent mg_j1 = { .numFingers=2, .x=610.0f / 1280.0f, .y=0.40f };
+    handle_touch_multigesture(&mg_j0);
+    handle_touch_multigesture(&mg_j1);
+    assert(touch_hover_cleared == TOUCH_HOVER_ACTIVE &&
+           pending_touch_hover_clear == TOUCH_HOVER_PARTS_SUPPRESSED);
+    fake_num_touch_fingers = 1;
+    sim_finger_event(1, 59, 620.0f / 1280.0f, 0.40f, false);
+    fake_num_touch_fingers = 0;
+    sim_finger_event(1, 58, 600.0f / 1280.0f, 0.40f, false);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(part_wheels[30] == wheels_before_j + 1);
+    mouse_clear_wheel();
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED &&
+           pending_touch_hover_clear == TOUCH_HOVER_ACTIVE);
+    fake_ticks += 16; PE_UpdateInputState(16);
+    assert(!wheel_list.is_hovered && wheel_list.state == PARTS_STATE_DEFAULT);
 """, extra_helpers=helpers))
 
 

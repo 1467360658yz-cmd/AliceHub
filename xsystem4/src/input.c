@@ -690,9 +690,14 @@ static uint32_t synthetic_mouse_release_pos_tick = 0;
 static int synthetic_mouse_press_x = 0;
 static int synthetic_mouse_press_y = 0;
 static bool has_synthetic_mouse_pos = false;
-static bool touch_hover_cleared = false;
-static bool pending_touch_hover_clear = false;
-static bool touch_hover_cleared_before_gesture = false;
+enum touch_hover_clear_mode {
+	TOUCH_HOVER_ACTIVE = 0,
+	TOUCH_HOVER_PARTS_SUPPRESSED = 1,
+	TOUCH_HOVER_CLEARED = 2,
+};
+static enum touch_hover_clear_mode touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+static enum touch_hover_clear_mode touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 static bool touch_scroll_wheel_unobserved = false;
 static int synthetic_mouse_x = 0;
 static int synthetic_mouse_y = 0;
@@ -743,7 +748,7 @@ void input_notify_parts_poll(bool allow_press, bool clicking)
 		if (!synthetic_mouse_down_observed) {
 			synthetic_mouse_down_observed = true;
 			synthetic_mouse_down_observed_tick = SDL_GetTicks();
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 		}
 		if (key_state[VK_LBUTTON])
 			mouse_down_unobserved[VK_LBUTTON] = false;
@@ -762,8 +767,8 @@ void input_notify_parts_poll(bool allow_press, bool clicking)
 			synthetic_mouse_warped = false;
 			synthetic_mouse_hover_observed = true;
 			if (deferred_synthetic_mouse_events[0].button == SDL_BUTTON_LEFT) {
-				touch_hover_cleared = false;
-				pending_touch_hover_clear = false;
+				touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+				pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 			}
 		} else {
 			maybe_apply_pending_touch_hover_clear();
@@ -895,7 +900,7 @@ static void reconcile_stale_touch_fingers(void)
 			two_finger_tap_candidate = false;
 			two_finger_scrolled = false;
 			scroll_gesture_y = -1.0f;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			maybe_apply_pending_touch_hover_clear();
 		}
 	}
@@ -919,30 +924,49 @@ static bool is_touch_pointer_idle(void)
 
 static void maybe_apply_pending_touch_hover_clear(void)
 {
-	if (!pending_touch_hover_clear)
+	if (pending_touch_hover_clear == TOUCH_HOVER_ACTIVE)
 		return;
 	if (!has_synthetic_mouse_pos || gamepad_cursor_active) {
-		pending_touch_hover_clear = false;
+		pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 		return;
 	}
 	if (is_touch_pointer_idle()) {
-		touch_hover_cleared = true;
-		pending_touch_hover_clear = false;
+		if (touch_hover_cleared < pending_touch_hover_clear)
+			touch_hover_cleared = pending_touch_hover_clear;
+		pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	}
+}
+
+static void request_idle_touch_hover_mode(enum touch_hover_clear_mode mode)
+{
+	if (!has_synthetic_mouse_pos || gamepad_cursor_active) {
+		pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+		return;
+	}
+	if (is_touch_pointer_idle()) {
+		if (touch_hover_cleared < mode)
+			touch_hover_cleared = mode;
+		if (pending_touch_hover_clear <= touch_hover_cleared)
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	} else if (pending_touch_hover_clear < mode) {
+		pending_touch_hover_clear = mode;
 	}
 }
 
 void input_clear_idle_touch_hover(void)
 {
-	if (!has_synthetic_mouse_pos || gamepad_cursor_active) {
-		pending_touch_hover_clear = false;
-		return;
-	}
-	if (is_touch_pointer_idle()) {
-		touch_hover_cleared = true;
-		pending_touch_hover_clear = false;
-	} else {
-		pending_touch_hover_clear = true;
-	}
+	request_idle_touch_hover_mode(TOUCH_HOVER_CLEARED);
+}
+
+void input_suppress_idle_touch_parts_hover(void)
+{
+	request_idle_touch_hover_mode(TOUCH_HOVER_PARTS_SUPPRESSED);
+}
+
+bool input_is_touch_hover_suppressed(void)
+{
+	return has_synthetic_mouse_pos && !gamepad_cursor_active &&
+		touch_hover_cleared != TOUCH_HOVER_ACTIVE;
 }
 
 static enum sact_keycode sdl_to_sact_button(int button)
@@ -980,7 +1004,7 @@ bool key_is_down(enum sact_keycode code)
 		if ((code == VK_LBUTTON || code == VK_RBUTTON) && !synthetic_mouse_down_observed) {
 			synthetic_mouse_down_observed = true;
 			synthetic_mouse_down_observed_tick = SDL_GetTicks();
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 		}
 	}
 	return key_state[code];
@@ -1109,7 +1133,7 @@ void mouse_get_pos(int *x, int *y)
 			}
 		}
 	}
-	if (has_synthetic_mouse_pos && touch_hover_cleared && !gamepad_cursor_active) {
+	if (has_synthetic_mouse_pos && touch_hover_cleared == TOUCH_HOVER_CLEARED && !gamepad_cursor_active) {
 		*x = -1;
 		*y = -1;
 		return;
@@ -1122,9 +1146,9 @@ void mouse_set_pos(int x, int y)
 {
 	int wx = x * sdl.viewport.w / sdl.w + sdl.viewport.x;
 	int wy = y * sdl.viewport.h / sdl.h + sdl.viewport.y;
-	touch_hover_cleared = false;
-	pending_touch_hover_clear = false;
-	touch_hover_cleared_before_gesture = false;
+	touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+	pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 	touch_scroll_wheel_unobserved = false;
 	sync_gamepad_cursor_norm_from_window(wx, wy);
 	if (has_synthetic_mouse_pos) {
@@ -2398,9 +2422,9 @@ static void emit_emu_cmd_to_ui(int cmd)
 		gamepad_cursor_visible = !gamepad_cursor_visible;
 		if (gamepad_cursor_visible) {
 			has_synthetic_mouse_pos = true;
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 			gamepad_cursor_active = true;
 			last_cursor_move_tick = SDL_GetTicks();
@@ -2433,9 +2457,9 @@ static void apply_action_output(const struct input_action_spec *act, bool active
 		if (active) {
 			vk_down_arr[vk] = true;
 			has_synthetic_mouse_pos = true;
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 			if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
 				synthetic_mouse_x = sdl.viewport.x + (int)(gamepad_cursor_norm_x * max(1, sdl.viewport.w - 1));
@@ -2883,9 +2907,9 @@ static void process_gamepad_frame(void)
 		if (cursor_reset_vis) {
 			gamepad_cursor_active = true;
 			has_synthetic_mouse_pos = true;
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 			last_cursor_move_tick = now;
 			if (sdl.viewport.w > 0 && sdl.viewport.h > 0) {
@@ -3066,16 +3090,16 @@ static void process_gamepad_frame(void)
 		pad_vk_down[VK_LEFT] = raw_phys[PAD_SLOT_DPAD_LEFT];
 		pad_vk_down[VK_RIGHT] = raw_phys[PAD_SLOT_DPAD_RIGHT];
 		if (pad_vk_down[VK_LBUTTON] || pad_vk_down[VK_RBUTTON]) {
-			if ((!has_synthetic_mouse_pos || gamepad_cursor_active || touch_hover_cleared) &&
+			if ((!has_synthetic_mouse_pos || gamepad_cursor_active || touch_hover_cleared == TOUCH_HOVER_CLEARED) &&
 			    sdl.viewport.w > 0 && sdl.viewport.h > 0) {
 				synthetic_mouse_x = sdl.viewport.x + (int)(gamepad_cursor_norm_x * max(1, sdl.viewport.w - 1));
 				synthetic_mouse_y = sdl.viewport.y + (int)(gamepad_cursor_norm_y * max(1, sdl.viewport.h - 1));
 				has_synthetic_mouse_pos = true;
 				synthetic_mouse_warped = false;
 			}
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 #ifdef __vita__
 			gamepad_cursor_active = true;
@@ -3214,9 +3238,9 @@ static void process_gamepad_frame(void)
 				synthetic_mouse_warped = false;
 				synthetic_mouse_hover_observed = true;
 			}
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 			gamepad_cursor_active = true;
 			gamepad_cursor_visible = true;
@@ -3380,9 +3404,9 @@ void input_end_session(void)
 	synthetic_mouse_release_queued_before_down_obs = false;
 	synthetic_mouse_release_pos_tick = 0;
 	has_synthetic_mouse_pos = false;
-	touch_hover_cleared = false;
-	pending_touch_hover_clear = false;
-	touch_hover_cleared_before_gesture = false;
+	touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+	pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 	touch_scroll_wheel_unobserved = false;
 	synthetic_mouse_warped = false;
 	has_last_touch_down_pos = false;
@@ -3468,8 +3492,8 @@ static void pop_deferred_synthetic_mouse_event(uint32_t now)
 		synthetic_mouse_press_y = ev->y;
 		synthetic_mouse_down_observed = false;
 		if (ev->button == SDL_BUTTON_LEFT) {
-			touch_hover_cleared = false;
-			pending_touch_hover_clear = false;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 		}
 	} else {
 		synthetic_mouse_up_observed = false;
@@ -3514,8 +3538,8 @@ static void fire_deferred_events(bool from_parts_poll, bool allow_press)
 						has_synthetic_mouse_pos = true;
 						synthetic_mouse_warped = false;
 						if (ev->button == SDL_BUTTON_LEFT) {
-							touch_hover_cleared = false;
-							pending_touch_hover_clear = false;
+							touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+							pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 						}
 					} else {
 						pop_deferred_synthetic_mouse_event(now);
@@ -3543,8 +3567,8 @@ static void fire_deferred_events(bool from_parts_poll, bool allow_press)
 				has_synthetic_mouse_pos = true;
 				synthetic_mouse_warped = false;
 				if (ev->button == SDL_BUTTON_LEFT) {
-					touch_hover_cleared = false;
-					pending_touch_hover_clear = false;
+					touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+					pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 				}
 				ready = (now - ev->timestamp) >= SYNTHETIC_MOUSE_EVENT_DELAY ||
 					(synthetic_mouse_hover_observed &&
@@ -3678,8 +3702,8 @@ static void reset_pointer_input(void)
 	synthetic_mouse_release_queued_before_down_obs = false;
 	synthetic_mouse_warped = false;
 	has_last_touch_down_pos = false;
-	pending_touch_hover_clear = false;
-	touch_hover_cleared_before_gesture = false;
+	pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 	touch_scroll_wheel_unobserved = false;
 #ifdef __ANDROID__
 	black_edge_touch_active = false;
@@ -3694,7 +3718,7 @@ static void reset_inputs_on_movie_start(void)
 {
 	reset_pointer_input();
 	if (has_synthetic_mouse_pos && !gamepad_cursor_active)
-		touch_hover_cleared = true;
+		touch_hover_cleared = TOUCH_HOVER_CLEARED;
 	movie_pad_holding = false;
 	for (int s = 0; s < NR_PAD_SLOTS; s++) {
 		if (phys_slot_prev_raw[s])
@@ -3878,7 +3902,7 @@ static void reset_input_on_focus_loss(void)
 	clear_active_touch_fingers();
 	multi_touch_active = false;
 	if (has_synthetic_mouse_pos && !gamepad_cursor_active)
-		touch_hover_cleared = true;
+		touch_hover_cleared = TOUCH_HOVER_CLEARED;
 	reset_gamepad_transient_state(true);
 	reset_movie_hold_state();
 }
@@ -4077,8 +4101,8 @@ static void enqueue_synthetic_mouse_button(const SDL_MouseButtonEvent *btn)
 				if (btn->button == SDL_BUTTON_LEFT) {
 					if (!single_touch_down)
 						touch_hover_cleared_before_gesture = touch_hover_cleared;
-					touch_hover_cleared = false;
-					pending_touch_hover_clear = false;
+					touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+					pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 				}
 			}
 		} else {
@@ -4146,7 +4170,7 @@ static void handle_touch_mouse_button(SDL_MouseButtonEvent *btn)
 		last_touch_down_pos.x = btn->x;
 		last_touch_down_pos.y = btn->y;
 		has_last_touch_down_pos = true;
-		pending_touch_hover_clear = false;
+		pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 		touch_scroll_wheel_unobserved = false;
 		sync_gamepad_cursor_from_window(btn->x, btn->y);
 	} else {
@@ -4190,7 +4214,7 @@ static void handle_touch_mouse_button(SDL_MouseButtonEvent *btn)
 	if (btn->state == SDL_PRESSED && btn->button != SDL_BUTTON_LEFT &&
 	    nr_deferred_synthetic_mouse_events == 1 &&
 	    !key_state[VK_LBUTTON] && !key_state[VK_RBUTTON]) {
-		touch_hover_cleared = false;
+		touch_hover_cleared = TOUCH_HOVER_ACTIVE;
 	}
 }
 
@@ -4230,10 +4254,11 @@ static void handle_touch_finger_event(const SDL_TouchFingerEvent *tfinger, bool 
 				synthetic_mouse_release_queued_before_down_obs = false;
 				synthetic_mouse_warped = false;
 			}
-			if (touch_hover_cleared_before_gesture && !synthetic_mouse_down_observed) {
-				touch_hover_cleared = true;
+			if (touch_hover_cleared_before_gesture != TOUCH_HOVER_ACTIVE && !synthetic_mouse_down_observed) {
+				if (touch_hover_cleared < touch_hover_cleared_before_gesture)
+					touch_hover_cleared = touch_hover_cleared_before_gesture;
 			}
-			touch_hover_cleared_before_gesture = false;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			has_last_touch_down_pos = false;
 #ifdef __ANDROID__
 			black_edge_touch_active = false;
@@ -4259,7 +4284,7 @@ static void handle_touch_finger_event(const SDL_TouchFingerEvent *tfinger, bool 
 			gamepad_cursor_visible = false;
 			if (nr_deferred_synthetic_mouse_events == 0)
 				touch_hover_cleared_before_gesture = touch_hover_cleared;
-			pending_touch_hover_clear = false;
+			pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = false;
 			if (movie_has_active_playback()) {
 				movie_touch_hold_eligible = true;
@@ -4305,7 +4330,7 @@ static void handle_touch_finger_event(const SDL_TouchFingerEvent *tfinger, bool 
 		single_touch_down = false;
 		movie_touch_hold_eligible = false;
 		multi_touch_active = false;
-		touch_hover_cleared_before_gesture = false;
+		touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 		if (movie_has_active_playback() || suppress_touch_until_release) {
 			if (suppress_touch_until_release && movie_has_active_playback())
 				movie_early_release_hint = true;
@@ -4383,10 +4408,11 @@ static void handle_touch_multigesture(const SDL_MultiGestureEvent *mgesture)
 				sync_gamepad_cursor_norm_from_window(gx, gy);
 			}
 			gamepad_cursor_active = false;
-			if (touch_hover_cleared)
-				pending_touch_hover_clear = true;
-			touch_hover_cleared = false;
-			touch_hover_cleared_before_gesture = false;
+			if (touch_hover_cleared != TOUCH_HOVER_ACTIVE &&
+			    pending_touch_hover_clear < touch_hover_cleared)
+				pending_touch_hover_clear = touch_hover_cleared;
+			touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+			touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 			touch_scroll_wheel_unobserved = true;
 		}
 	}
@@ -4501,11 +4527,11 @@ void input_drain_stale_taps_after_wait(void)
 	synthetic_mouse_release_pos_obs_count = 0;
 	synthetic_mouse_release_queued_before_down_obs = false;
 	has_last_touch_down_pos = false;
-	pending_touch_hover_clear = false;
-	touch_hover_cleared_before_gesture = false;
+	pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+	touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 	touch_scroll_wheel_unobserved = false;
 	if (has_synthetic_mouse_pos && !gamepad_cursor_active)
-		touch_hover_cleared = true;
+		touch_hover_cleared = TOUCH_HOVER_CLEARED;
 #ifdef __ANDROID__
 	black_edge_touch_active = false;
 	black_edge_tap_pending = false;
@@ -4754,9 +4780,9 @@ void handle_events(void)
 #endif
 			if (e.motion.which != SDL_TOUCH_MOUSEID) {
 				has_synthetic_mouse_pos = false;
-				touch_hover_cleared = false;
-				pending_touch_hover_clear = false;
-				touch_hover_cleared_before_gesture = false;
+				touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+				pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+				touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 				touch_scroll_wheel_unobserved = false;
 				synthetic_mouse_warped = false;
 				int dx = e.motion.x, dy = e.motion.y;
@@ -4782,9 +4808,9 @@ void handle_events(void)
 #endif
 			} else {
 				has_synthetic_mouse_pos = false;
-				touch_hover_cleared = false;
-				pending_touch_hover_clear = false;
-				touch_hover_cleared_before_gesture = false;
+				touch_hover_cleared = TOUCH_HOVER_ACTIVE;
+				pending_touch_hover_clear = TOUCH_HOVER_ACTIVE;
+				touch_hover_cleared_before_gesture = TOUCH_HOVER_ACTIVE;
 				touch_scroll_wheel_unobserved = false;
 				synthetic_mouse_warped = false;
 				int dx = e.button.x, dy = e.button.y;

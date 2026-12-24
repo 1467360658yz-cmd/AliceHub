@@ -917,7 +917,8 @@ static int parts_current_controller_id(void)
 
 static void parts_check_touch_hover_transition(void)
 {
-	bool transition = false;
+	bool screen_transition = false;
+	bool clicked_part_invalidated = false;
 	int cur_ctrl_index = ctrl_stack.active;
 	int cur_ctrl_id = parts_current_controller_id();
 	uint32_t cur_ui_gen = parts_current_ui_transition_gen();
@@ -926,7 +927,7 @@ static void parts_check_touch_hover_transition(void)
 		if (cur_ctrl_index != parts_last_input_ctrl_index
 				|| cur_ctrl_id != parts_last_input_ctrl_id
 				|| cur_ui_gen != parts_last_ui_transition_gen) {
-			transition = true;
+			screen_transition = true;
 		}
 	}
 	parts_last_input_ctrl_index = cur_ctrl_index;
@@ -936,7 +937,7 @@ static void parts_check_touch_hover_transition(void)
 
 	if (last_clicked_parts_gone) {
 		last_clicked_parts_gone = false;
-		transition = true;
+		clicked_part_invalidated = true;
 	} else if (last_clicked_parts_no > 0 && !prev_clicking) {
 		struct parts *clicked = parts_try_get(last_clicked_parts_no);
 		if (!clicked || !clicked->enable_input
@@ -944,14 +945,22 @@ static void parts_check_touch_hover_transition(void)
 				|| !parts_is_visible(clicked)
 				|| (parts_v2 && clicked->controller_no != ctrl_stack.active)) {
 			last_clicked_parts_no = 0;
-			transition = true;
+			clicked_part_invalidated = true;
 		}
 	}
 
-	if (transition) {
+	if (screen_transition) {
 		last_clicked_parts_no = 0;
 		last_clicked_parts_gone = false;
 		input_clear_idle_touch_hover();
+	} else if (clicked_part_invalidated) {
+		last_clicked_parts_no = 0;
+		last_clicked_parts_gone = false;
+		// Keep mouse_get_pos() intact on same-controller part hide/disable/release
+		// so hover-kept inline menus (e.g. Rance 10 BattleCardButton@IsInsideButton
+		// polling AFL_Mouse_GetPos()) stay open, while still suppressing stale
+		// PartsEngine hover highlights on newly revealed parts at the same coords.
+		input_suppress_idle_touch_parts_hover();
 	}
 }
 
@@ -977,7 +986,7 @@ void PE_UpdateInputState(int passed_time)
 	int wheel_forward, wheel_back;
 	mouse_get_wheel(&wheel_forward, &wheel_back);
 
-	bool hover_consumed = false;
+	bool hover_consumed = !cur_clicking && !prev_clicking && input_is_touch_hover_suppressed();
 	bool click_consumed = false;
 	if (parts_began_click && cur_clicking && !prev_clicking) {
 		last_clicked_parts_no = 0;
