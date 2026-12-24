@@ -36,12 +36,15 @@
 
 ## Key Features
 
-- **Automatic three-engine detection**: Bundles `system3-sdl2` (System 1–3), `xsystem35` (System 3.5–3.9), and `xsystem4` (System 4.x), automatically detecting the engine and launch entry (`AliceStart.CHS`, `AliceStart2.ini`, `AliceStart.ini`, `System40.ini`, etc.) on import.
-- **Multi-format import & external directories**: Supports folders, `.zip` / `.rar` / `.7z` archives, and `.iso` / `.mdf` disc images with multi-disc merging, filename encoding repair, external folder / SD card linking, and custom public storage directories on Android.
-- **PC-compatible saves, Quick Saves & cloud sync**: Isolates saves per game with **Windows PC-compatible** export, 10-slot **Quick Saves** (with thumbnail previews and delete confirmation), multi-platform **WebDAV cloud sync**, and All-CG save packs; iOS also supports Files / iCloud.
-- **Non-destructive MODs, patches & typography**: Automatically backs up original files before overwriting for one-click install and rollback of MODs, translation patches, and uncensored patches; supports System 4 multiple boot entries and multi-instance folders; supports custom fonts and UI/scrollbar scaling, plus per-font size, letter spacing, line spacing, and overflow guard on Android.
-- **Real-time upscaling, audio mixer & live AI translation**: Built-in Anime4K / AMD FSR / CAS / Lanczos upscaling with in-game hot switching (plus strength, vibrance, and gamma tuning); persistent cross-platform 4-bus audio mixer (Master / BGM / Voice / SE); built-in in-game AI translation compatible with OpenAI, DeepSeek, Claude, Gemini, Ollama, and more.
-- **Touch, controller & in-game tools**: Visual virtual-gamepad editor (with **ABXY / BAYX** layout toggle), Bluetooth/USB controller mapping, one-tap clean screenshots, in-game modifiers, Quick Restart / Quick Close Game, independent game task / multi-window support on Android, and unified three-card detail pages ("Official Store / Local Files / Game Tools") across platforms.
+- **Native three-engine runtime**: Bundles `system3-sdl2`, `xsystem35`, and `xsystem4` with no Wine or translation layer, automatically detecting the engine and multiple launch entries.
+- **10+ platforms & instant Web play**: Runs across mobile, desktop, handhelds, and browsers; the WebAssembly player adds multi-threaded streaming preload, in-game anti-stutter buffering, and mobile auto-landscape.
+- **Multi-format import & flexible storage**: Supports folders, `.zip`/`.rar`/`.7z` archives, `.iso`/`.mdf` images (multi-disc merging & garbled filename repair), external folder / SD card linking, plus Android / HarmonyOS public directories and two-way storage migration.
+- **Saves, Quick Saves & cloud sync**: Per-game isolated saves with **Windows PC-compatible** export · 10-slot **Quick Saves** (thumbnails + delete confirmation) · cross-platform **WebDAV** sync · iOS Files / iCloud · one-tap All-CG save packs.
+- **Non-destructive MODs & official links**: Automatic backup before overwrite for one-click install/rollback of MODs, translation patches, and uncensored patches; multi-instance folder support; built-in official store links on game pages.
+- **Real-time upscaling & typography**: Hot-swappable Anime4K / AMD FSR / CAS / Lanczos upscaling (strength, vibrance & gamma tuning) · custom fonts & text encoding · UI/scrollbar scaling · per-font size, letter/line spacing, and overflow guard.
+- **Live AI translation**: Real-time in-game translation with rolling prefetch, compatible with OpenAI, DeepSeek, Claude, Gemini, Ollama, and other OpenAI-compatible APIs.
+- **Built-in modifiers & in-game tools**: Live value locks and searchable item/card pickers for popular titles (Rance series, Dohna Dohna, Evenicle 1/2, etc.); persistent 4-bus audio mixer · speed control & Ctrl skip · one-tap clean screenshots · long-press reorderable floating menu · Quick Restart / Quick Close.
+- **Controls & system polish**: Visual virtual gamepad editor (**ABXY / BAYX** toggle & drag layout) · Bluetooth/USB controller remapping · independent Android game tasks & split-screen multi-window · high-refresh-rate library & self-hosted store auto-updates.
 
 ## Download & Repositories
 
