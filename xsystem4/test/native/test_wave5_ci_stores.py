@@ -199,7 +199,7 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertEqual(self.build_doc["name"], "Build")
         jobs = self.build_doc["jobs"]
         expected_jobs = {
-            "build",
+            "android",
             "switch",
             "psvita",
             "ios",
@@ -219,8 +219,9 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertEqual(set(jobs.keys()), expected_jobs)
         self.assertEqual(
             jobs["release"]["needs"],
-            ["build", "switch", "psvita", "ios", "harmonyos", "steamdeck", "macos", "macos-intel", "windows", "linux-test", "linux-flatpak", "wasm"],
+            ["android", "switch", "psvita", "ios", "harmonyos", "steamdeck", "macos", "macos-intel", "windows", "linux-test", "linux-flatpak", "wasm"],
         )
+        self.assertEqual(jobs["android"]["name"], "Build Android APK")
         self.assertEqual(jobs["stores"]["needs"], "release")
         self.assertEqual(jobs["site"]["needs"], ["release", "stores"])
 
@@ -264,7 +265,7 @@ class WorkflowValidationTests(unittest.TestCase):
         self.assertIn("!ios/build/iphoneos/system3-prefix", path)
 
     def test_android_gradle_and_externalproject_caches_present(self) -> None:
-        android_job = self.build_doc["jobs"]["build"]
+        android_job = self.build_doc["jobs"]["android"]
         cache_steps = _find_cache_steps(android_job)
         self.assertGreaterEqual(len(cache_steps), 2)
 

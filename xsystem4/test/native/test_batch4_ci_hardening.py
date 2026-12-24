@@ -177,7 +177,7 @@ class WorkflowHardeningAndSpeedTests(unittest.TestCase):
         self.assertIn("git -C .cache/emsdk checkout --detach FETCH_HEAD", run)
 
     def test_android_short_sha_and_safe_restore_keys_across_caches(self) -> None:
-        android = self.build_doc["jobs"]["build"]
+        android = self.build_doc["jobs"]["android"]
         apk_step = next(s for s in android["steps"] if s.get("id") == "build_apk")
         self.assertIn('SHORT_SHA="${GITHUB_SHA:0:7}"', apk_step["run"])
         self.assertNotIn("git rev-parse --short HEAD", apk_step["run"])

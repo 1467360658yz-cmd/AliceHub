@@ -62,7 +62,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  android:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     env:
@@ -1406,7 +1407,7 @@ jobs:
   # are wired up explicitly below.
   release:
     name: Publish GitHub Release
-    needs: [build, switch, psvita, ios, harmonyos, steamdeck, macos, macos-intel, windows, linux-test, linux-flatpak, wasm]
+    needs: [android, switch, psvita, ios, harmonyos, steamdeck, macos, macos-intel, windows, linux-test, linux-flatpak, wasm]
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && inputs.release) ||
