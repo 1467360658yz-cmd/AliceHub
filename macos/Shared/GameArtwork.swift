@@ -13,16 +13,31 @@ private enum GameArtworkStore {
 
     private static let stateLock = NSLock()
     private static var missingBundledKeys: Set<String> = []
-    private static var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
+    // Every waiter and pending job is protected by stateLock. ImageIO and
+    // directory scans run outside the lock on a bounded, non-cooperative pool.
+    private final class PendingLoad: @unchecked Sendable {
+        var waiters: [UUID: CheckedContinuation<NSImage?, Never>] = [:]
+        var started = false
+    }
+    private static var inFlight: [String: PendingLoad] = [:]
+    private static let decodeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "AliceHub.GameArtwork"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
     private static var cacheGeneration: UInt64 = 0
 
     static func clearCache() {
-        imageCache.removeAllObjects()
         stateLock.lock()
         cacheGeneration &+= 1
+        imageCache.removeAllObjects()
         missingBundledKeys.removeAll()
-        inFlightTasks.removeAll()
+        let cancelled = inFlight.values.flatMap { $0.waiters.values }
+        inFlight.removeAll()
         stateLock.unlock()
+        for waiter in cancelled { waiter.resume(returning: nil) }
         GameExecutableIcon.clearCache()
     }
 
@@ -109,22 +124,20 @@ private enum GameArtworkStore {
         let cost = cgImage.bytesPerRow * cgImage.height
         let image = NSImage(cgImage: cgImage, size: .zero)
         stateLock.lock()
-        let isCurrent = cacheGeneration == generation
-        stateLock.unlock()
-        if isCurrent {
+        if cacheGeneration == generation {
             imageCache.setObject(image, forKey: nsKey, cost: cost)
         }
+        stateLock.unlock()
         return image
     }
 
     private static func cacheFallbackImage(_ raw: NSImage, forKey nsKey: NSString, generation: UInt64) -> NSImage {
         let cost = Int(raw.size.width * raw.size.height) * 4
         stateLock.lock()
-        let isCurrent = cacheGeneration == generation
-        stateLock.unlock()
-        if isCurrent {
+        if cacheGeneration == generation {
             imageCache.setObject(raw, forKey: nsKey, cost: cost)
         }
+        stateLock.unlock()
         return raw
     }
 
@@ -170,31 +183,62 @@ private enum GameArtworkStore {
         return cacheCGImage(cgImage, forKey: nsKey, generation: generation)
     }
 
-    private static func finishInFlight(dedupKey: String, generation: UInt64) {
-        stateLock.lock()
-        if cacheGeneration == generation {
-            inFlightTasks.removeValue(forKey: dedupKey)
-        }
-        stateLock.unlock()
-    }
-
-    private static func sharedLoadTask(
+    private static func sharedLoad(
         dedupKey: String,
         work: @escaping @Sendable (UInt64) -> NSImage?
-    ) -> Task<NSImage?, Never> {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        if let existing = inFlightTasks[dedupKey] {
-            return existing
-        }
-        let gen = cacheGeneration
-        let created = Task.detached(priority: .utility) { () -> NSImage? in
-            let image = work(gen)
-            finishInFlight(dedupKey: dedupKey, generation: gen)
-            return image
-        }
-        inFlightTasks[dedupKey] = created
-        return created
+    ) async -> NSImage? {
+        let token = UUID()
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (waiter: CheckedContinuation<NSImage?, Never>) in
+                stateLock.lock()
+                guard !Task.isCancelled else {
+                    stateLock.unlock()
+                    waiter.resume(returning: nil)
+                    return
+                }
+                if let job = inFlight[dedupKey] {
+                    job.waiters[token] = waiter
+                    stateLock.unlock()
+                    return
+                }
+                let generation = cacheGeneration
+                let job = PendingLoad()
+                job.waiters[token] = waiter
+                inFlight[dedupKey] = job
+                stateLock.unlock()
+
+                decodeQueue.addOperation {
+                    stateLock.lock()
+                    guard inFlight[dedupKey] === job else {
+                        stateLock.unlock()
+                        return
+                    }
+                    job.started = true
+                    stateLock.unlock()
+                    let image = autoreleasepool { work(generation) }
+                    stateLock.lock()
+                    // A cache purge may already have resumed all old waiters.
+                    guard inFlight[dedupKey] === job else {
+                        stateLock.unlock()
+                        return
+                    }
+                    inFlight.removeValue(forKey: dedupKey)
+                    let waiters = job.waiters.values
+                    stateLock.unlock()
+                    for waiter in waiters { waiter.resume(returning: image) }
+                }
+            }
+        }, onCancel: {
+            stateLock.lock()
+            let job = inFlight[dedupKey]
+            let waiter = job?.waiters.removeValue(forKey: token)
+            // Running decodes may finish and serve a row that reappears.
+            if let job, !job.started, job.waiters.isEmpty {
+                inFlight.removeValue(forKey: dedupKey)
+            }
+            stateLock.unlock()
+            waiter?.resume(returning: nil)
+        })
     }
 
     static func loadArtwork(key: String?, gameURL: URL?, maxPixelSize: Int) async -> NSImage? {
@@ -203,22 +247,24 @@ private enum GameArtworkStore {
         }
         if let key, !isBundledKeyMissing(key) {
             let bundledKey = "b:\(maxPixelSize):" + key
-            let task = sharedLoadTask(dedupKey: bundledKey) { gen in
+            let bundled = await sharedLoad(dedupKey: bundledKey) { gen in
                 loadBundledImage(forKey: key, maxPixelSize: maxPixelSize, generation: gen)
             }
-            if let bundled = await task.value {
+            if let bundled {
                 return bundled
             }
+            // A purge can also complete a pending load with nil. Only a
+            // confirmed miss should initiate a directory scan.
+            guard isBundledKeyMissing(key) else { return nil }
         }
-        guard let gameURL else { return nil }
+        guard !Task.isCancelled, let gameURL else { return nil }
         let exeKey = "e:\(maxPixelSize):" + gameURL.standardizedFileURL.path
         if let cached = imageCache.object(forKey: exeKey as NSString) {
             return cached
         }
-        let task = sharedLoadTask(dedupKey: exeKey) { gen in
+        return await sharedLoad(dedupKey: exeKey) { gen in
             loadExecutableImage(in: gameURL, maxPixelSize: maxPixelSize, generation: gen)
         }
-        return await task.value
     }
 }
 
@@ -227,8 +273,11 @@ struct GameArtwork: View {
     var catalogID: String? = nil
     var size: CGFloat = 64
     @Environment(\.displayScale) private var displayScale
-    @State private var loadedArtwork: NSImage?
-    @State private var loadedTaskID: ArtworkTaskID?
+    private struct LoadedArtwork {
+        let id: ArtworkTaskID
+        let image: NSImage
+    }
+    @State private var loaded: LoadedArtwork?
 
     init(game: Game? = nil, catalogID: String? = nil, size: CGFloat = 64) {
         self.game = game
@@ -264,7 +313,7 @@ struct GameArtwork: View {
 
     var body: some View {
         let taskID = currentTaskID
-        let displayArtwork = memoryCachedArtwork ?? (loadedTaskID == taskID ? loadedArtwork : nil)
+        let displayArtwork = loaded?.id == taskID ? loaded?.image : memoryCachedArtwork
         ZStack {
             HubTheme.variant
             if let displayArtwork {
@@ -283,21 +332,19 @@ struct GameArtwork: View {
             .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
             .accessibilityHidden(true)
             .task(id: taskID) {
-                if let cached = memoryCachedArtwork {
-                    loadedTaskID = taskID
-                    loadedArtwork = cached
+                guard loaded?.id != taskID, !Task.isCancelled,
+                      taskID.key != nil || taskID.url != nil else { return }
+                // Retain a warm hit for the visible cell even if NSCache
+                // evicts it. Publish the identity and image in one update.
+                if let displayArtwork {
+                    loaded = LoadedArtwork(id: taskID, image: displayArtwork)
                     return
                 }
-                loadedTaskID = nil
-                loadedArtwork = nil
-                let key = taskID.key
-                let url = taskID.url
-                let targetPixels = taskID.maxPixelSize
-                guard key != nil || url != nil else { return }
-                let image = await GameArtworkStore.loadArtwork(key: key, gameURL: url, maxPixelSize: targetPixels)
-                guard !Task.isCancelled else { return }
-                loadedTaskID = taskID
-                loadedArtwork = image
+                let image = await GameArtworkStore.loadArtwork(
+                    key: taskID.key, gameURL: taskID.url, maxPixelSize: taskID.maxPixelSize
+                )
+                guard !Task.isCancelled, let image else { return }
+                loaded = LoadedArtwork(id: taskID, image: image)
             }
     }
 }

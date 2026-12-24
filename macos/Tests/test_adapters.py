@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check reproducibility, required adapter markers and package dependency validation."""
 from pathlib import Path
-import importlib.util,json,subprocess,sys,unittest,re,plistlib
+import importlib.util,json,subprocess,sys,unittest,re,plistlib,tempfile
 from unittest.mock import patch
 root=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(root/'macos/Scripts'))
@@ -36,6 +36,18 @@ class AdapterChecks(unittest.TestCase):
     def test_missing_or_duplicate_marker_fails(self):
         for source in ['unrelated', 'marker marker']:
             with self.assertRaises(ValueError):replace_required(source,'marker','replacement')
+    @unittest.skipUnless(sys.platform == "darwin", "requires AppKit")
+    def test_artwork_queue_cancels_only_unobserved_rows(self):
+        store = (root / "macos/Shared/GameArtwork.swift").read_text().split("struct GameArtwork: View {")[0]
+        checks = (root / "macos/Tests/ArtworkChecks.swift").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "ArtworkStore.swift"
+            source.write_text(store + checks)
+            binary = Path(tmp) / "ArtworkChecks"
+            subprocess.run(["xcrun", "swiftc", "-parse-as-library", str(source),
+                            str(root / "ios/App/GameExecutableIcon.swift"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=20)
+
     def test_generation_is_reproducible(self):
         def snapshot():return {p.name:p.read_bytes() for p in (root/'macos/Shared').glob('*.swift')}
         before=snapshot();subprocess.run([sys.executable,str(root/'macos/Scripts/port-pages.py')],check=True)

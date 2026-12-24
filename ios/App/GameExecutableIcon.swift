@@ -78,12 +78,15 @@ enum GameExecutableIcon {
         directoryScanCountValue += 1
         negativeLock.unlock()
 
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: keys
+            at: directory, includingPropertiesForKeys: []
         )) ?? []
-        let regular = files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        // Most game files are assets. Only stat and sort possible artwork.
+        let regular = files.filter { file in
+            let ext = file.pathExtension.lowercased()
+            guard ext == "ico" || ext == "exe" else { return false }
+            return (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
 
         for file in regular where file.pathExtension.lowercased() == "ico" {
             let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
