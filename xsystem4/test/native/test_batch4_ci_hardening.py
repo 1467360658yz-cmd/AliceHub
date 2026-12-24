@@ -234,9 +234,12 @@ class WorkflowHardeningAndSpeedTests(unittest.TestCase):
         self.assertEqual(self.flatpak_doc["app-id"], "org.alicehub.AliceHub")
         self.assertEqual(self.flatpak_doc["runtime-version"], "6.11")
         modules = self.flatpak_doc["modules"]
-        self.assertEqual([m["name"] for m in modules], ["libsecret", "qtkeychain", "alicehub-engines", "alicehub-linux"])
+        self.assertEqual(
+            [m["name"] for m in modules],
+            ["libsecret", "qtkeychain", "libsmb2", "libnfs", "libssh2", "alicehub-engines", "alicehub-linux"],
+        )
 
-        engines = modules[2]
+        engines = next(m for m in modules if m["name"] == "alicehub-engines")
         cmds = "\n".join(engines["build-commands"])
         self.assertIn("-DALICEHUB_APP_VERSION=flatpak", cmds)
         self.assertIn('--parallel "${FLATPAK_BUILDER_N_JOBS:-$(nproc)}"', cmds)

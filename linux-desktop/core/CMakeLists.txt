@@ -54,6 +54,9 @@ target_link_libraries(alicehub_desktop_save_codec PUBLIC alicehub_desktop_libsys
 
 set_source_files_properties("${XS4_DIR}/src/modifier.c" PROPERTIES COMPILE_DEFINITIONS "MODIFIER_OFFLINE_ONLY;ALICEHUB_DESKTOP_POSIX")
 
+# Shared multi-protocol save sync transport (SMB2/3, SFTP, FTP/FTPS, NFSv3/v4)
+add_subdirectory("${ALICEHUB_REPO_ROOT}/cmake/sync" "${CMAKE_CURRENT_BINARY_DIR}/sync_transport")
+
 add_library(alicehub_desktop_core STATIC
   ${HUB_CORE_SOURCES}
   "${XS4_DIR}/src/modifier.c"
@@ -64,9 +67,9 @@ target_include_directories(alicehub_desktop_core
   PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${HUB_DIR}/.." "${XS4_DIR}/src")
 # ALICEHUB_HUB_APP enables the hub-only half of platform_linux.c (sha256, CA bundle, locale, engine
 # lookup); the three HubApp UI hooks it references are provided by desktop_shim.c.
-target_compile_definitions(alicehub_desktop_core PUBLIC ALICEHUB_LINUX PRIVATE ALICEHUB_HUB_APP _GNU_SOURCE
+target_compile_definitions(alicehub_desktop_core PUBLIC ALICEHUB_LINUX ALICEHUB_HAS_SYNC_TRANSPORT=1 PRIVATE ALICEHUB_HUB_APP _GNU_SOURCE
   ALICEHUB_APP_VERSION="${PROJECT_VERSION}" ALICEHUB_GIT_COMMIT="${ALICEHUB_GIT_COMMIT}" ALICEHUB_GIT_TIMESTAMP=0LL)
 target_compile_options(alicehub_desktop_core PRIVATE -ffunction-sections -fdata-sections -w)
 target_link_libraries(alicehub_desktop_core
-  PUBLIC alicehub_desktop_save_codec alicehub_desktop_libsys4 CURL::libcurl LibArchive::LibArchive ZLIB::ZLIB Threads::Threads PkgConfig::SDL2 m)
+  PUBLIC alicehub_desktop_save_codec alicehub_desktop_libsys4 alicehub_sync_transport CURL::libcurl LibArchive::LibArchive ZLIB::ZLIB Threads::Threads PkgConfig::SDL2 m)
 target_link_options(alicehub_desktop_core INTERFACE -Wl,--gc-sections)

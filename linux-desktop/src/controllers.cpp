@@ -823,8 +823,20 @@ QString WebDavController::secretKey(const QVariantMap &cfg)
     return QStringLiteral("webdav:%1@%2").arg(cfg.value("username").toString(), cfg.value("serverUrl").toString());
 }
 
+QString WebDavController::sshKeySecretKey(const QVariantMap &cfg)
+{
+    return QStringLiteral("sync-sshkey:%1@%2").arg(cfg.value("username").toString(), cfg.value("serverUrl").toString());
+}
+
 QString WebDavController::password() const { return m_secrets ? m_secrets->read(secretKey(m_cfg)) : QString(); }
 bool WebDavController::hasPassword() const { return !password().isEmpty(); }
+QString WebDavController::sshKey() const { return m_secrets ? m_secrets->read(sshKeySecretKey(m_cfg)) : QString(); }
+bool WebDavController::hasSshKey() const { return !sshKey().isEmpty(); }
+QStringList WebDavController::supportedProtocols() const { return Core::supportedSyncProtocols(); }
+QString WebDavController::normalizeUrl(const QString &protocol, const QString &rawUrl) const
+{
+    return Core::syncNormalizeUrl(protocol, rawUrl);
+}
 
 void WebDavController::reload()
 {
@@ -842,10 +854,22 @@ QString WebDavController::save(const QVariantMap &in)
 {
     QVariantMap cfg = m_cfg;
     for (auto it = in.begin(); it != in.end(); ++it) cfg[it.key()] = it.value();
+    const QString protocol = cfg.value("protocol", QStringLiteral("webdav")).toString().trimmed().toLower();
+    cfg["protocol"] = protocol.isEmpty() ? QStringLiteral("webdav") : protocol;
     const QString url = cfg.value("serverUrl").toString().trimmed();
     if (!url.isEmpty()) {
-        const QString norm = Core::webdavNormalizeUrl(url);
-        if (norm.isEmpty()) return tr("Invalid server URL (https:// or http:// required)");
+        const QString norm = Core::syncNormalizeUrl(cfg["protocol"].toString(), url);
+        if (norm.isEmpty()) {
+            if (cfg["protocol"].toString() == QLatin1String("smb"))
+                return tr("Invalid SMB address (smb://host/share required)");
+            if (cfg["protocol"].toString() == QLatin1String("sftp"))
+                return tr("Invalid SFTP address (sftp://host[:port] required)");
+            if (cfg["protocol"].toString() == QLatin1String("ftp"))
+                return tr("Invalid FTP address (ftp://, ftpes://, or ftps:// required)");
+            if (cfg["protocol"].toString() == QLatin1String("nfs"))
+                return tr("Invalid NFS address (nfs://host/export required)");
+            return tr("Invalid server URL (https:// or http:// required)");
+        }
         cfg["serverUrl"] = norm;
     }
     const QString oldKey = secretKey(m_cfg), newKey = secretKey(cfg);
@@ -853,7 +877,12 @@ QString WebDavController::save(const QVariantMap &in)
         const QString pw = m_secrets->read(oldKey);
         if (!pw.isEmpty()) { m_secrets->write(newKey, pw); m_secrets->remove(oldKey); }
     }
-    if (!Core::webdavSave(Paths::dataRoot(), cfg)) return tr("Could not write WebDAV settings");
+    const QString oldSsh = sshKeySecretKey(m_cfg), newSsh = sshKeySecretKey(cfg);
+    if (oldSsh != newSsh && m_secrets) {
+        const QString key = m_secrets->read(oldSsh);
+        if (!key.isEmpty()) { m_secrets->write(newSsh, key); m_secrets->remove(oldSsh); }
+    }
+    if (!Core::webdavSave(Paths::dataRoot(), cfg)) return tr("Could not write save sync settings");
     m_cfg = cfg;
     emit changed();
     return {};
@@ -867,13 +896,42 @@ void WebDavController::setPassword(const QString &pw)
     emit changed();
 }
 
+void WebDavController::setSshKey(const QString &pem)
+{
+    if (!m_secrets) return;
+    const QString trimmed = pem.trimmed();
+    if (trimmed.isEmpty()) m_secrets->remove(sshKeySecretKey(m_cfg));
+    else m_secrets->write(sshKeySecretKey(m_cfg), trimmed);
+    emit changed();
+}
+
+QString WebDavController::importSshKeyFile(const QString &pathOrUrl)
+{
+    QString path = pathOrUrl.trimmed();
+    if (path.startsWith(QStringLiteral("file://")))
+        path = QUrl(path).toLocalFile();
+    if (path.isEmpty())
+        return tr("No key file selected");
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return tr("Could not read key file");
+    const QByteArray bytes = f.read(HUB_WEBDAV_SSH_KEY_SIZE);
+    if (bytes.isEmpty() || bytes.size() >= HUB_WEBDAV_SSH_KEY_SIZE)
+        return tr("Invalid or oversized SSH private key file");
+    const QString pem = QString::fromUtf8(bytes).trimmed();
+    if (!pem.contains(QStringLiteral("PRIVATE KEY")))
+        return tr("File does not look like a PEM/OpenSSH private key");
+    setSshKey(pem);
+    return {};
+}
+
 void WebDavController::test()
 {
     if (m_busy) return;
     m_busy = true; m_status = tr("Testing…"); emit changed();
-    const QVariantMap cfg = m_cfg; const QString pw = password();
+    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString key = sshKey();
     struct R { bool ok; QString error; };
-    runAsync(this, [cfg, pw] { R r; r.ok = Core::webdavTest(cfg, pw, &r.error); return r; }, [this](const R &r) {
+    runAsync(this, [cfg, pw, key] { R r; r.ok = Core::webdavTest(cfg, pw, &r.error, key); return r; }, [this](const R &r) {
         m_busy = false;
         m_status = r.ok ? tr("Connection OK") : (r.error.isEmpty() ? tr("Connection failed") : r.error);
         emit changed();
@@ -896,8 +954,8 @@ void WebDavController::syncNow(bool uploadOnly)
     auto stopFlag = std::make_shared<std::atomic_bool>(false);
     m_stop = stopFlag;
     m_busy = true; m_status = tr("Syncing…"); emit changed();
-    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
-    runAsync(this, [cfg, pw, root, uploadOnly, stopFlag] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, stopFlag.get()); },
+    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString key = sshKey(); const QString root = Paths::dataRoot();
+    runAsync(this, [cfg, pw, key, root, uploadOnly, stopFlag] { return Core::webdavSyncAll(root, cfg, pw, uploadOnly, stopFlag.get(), key); },
         [this](const Core::WebDavResult &r) {
             releaseGlobalSyncLock();
             m_busy = false;
@@ -975,10 +1033,11 @@ bool WebDavController::resolveConflict(int engine, const QString &name, const QS
     emit changed();
     const QVariantMap cfg = m_cfg;
     const QString pw = password();
+    const QString key = sshKey();
     struct R { bool ok = false; QString error; };
-    runAsync(this, [root, cfg, pw, engine, name, relPath, keepCloud, stopFlag] {
+    runAsync(this, [root, cfg, pw, key, engine, name, relPath, keepCloud, stopFlag] {
         R r;
-        r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, stopFlag.get());
+        r.ok = Core::webdavResolveConflict(root, cfg, pw, engine, name, relPath, keepCloud, &r.error, stopFlag.get(), key);
         return r;
     }, [this, relPath, keepCloud](const R &r) {
         releaseGameLock();
@@ -999,16 +1058,17 @@ bool WebDavController::resolveConflict(int engine, const QString &name, const QS
 
 void WebDavController::syncGame(int engine, const QString &name, bool uploadOnly, SyncDone done)
 {
-    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString root = Paths::dataRoot();
+    const QVariantMap cfg = m_cfg; const QString pw = password(); const QString key = sshKey(); const QString root = Paths::dataRoot();
+    const QString protoLabel = cfg.value("protocol", QStringLiteral("webdav")).toString().toUpper();
     auto stop = std::make_shared<std::atomic_bool>(false);
     struct R { Core::WebDavResult r; bool skipped = true; };
-    runAsync(this, [cfg, pw, root, engine, name, uploadOnly, stop] {
-            R out; out.r = Core::webdavSyncGame(root, cfg, pw, engine, name, uploadOnly, &out.skipped, stop.get()); return out; },
-        [this, done, name](const R &o) {
+    runAsync(this, [cfg, pw, key, root, engine, name, uploadOnly, stop] {
+            R out; out.r = Core::webdavSyncGame(root, cfg, pw, engine, name, uploadOnly, &out.skipped, stop.get(), key); return out; },
+        [this, done, name, protoLabel](const R &o) {
             QString msg;
             if (!o.skipped) {
-                msg = o.r.ok ? tr("%1: WebDAV %2 pulled, %3 pushed, %4 conflicts").arg(name).arg(o.r.pulled).arg(o.r.pushed).arg(o.r.conflicts)
-                             : tr("%1: WebDAV sync failed: %2").arg(name, o.r.error);
+                msg = o.r.ok ? tr("%1: %2 %3 pulled, %4 pushed, %5 conflicts").arg(name, protoLabel).arg(o.r.pulled).arg(o.r.pushed).arg(o.r.conflicts)
+                             : tr("%1: %2 sync failed: %3").arg(name, protoLabel, o.r.error);
                 m_status = msg;
                 if (o.r.ok) { m_cfg["lastSyncTime"] = QDateTime::currentSecsSinceEpoch(); Core::webdavSave(Paths::dataRoot(), m_cfg); }
                 emit changed();

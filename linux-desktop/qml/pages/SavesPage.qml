@@ -313,7 +313,12 @@ Kirigami.ScrollablePage {
                 },
                 Kirigami.Action { text: I18n.tr("打开管理目录", "Open manager folder", "管理フォルダーを開く"); icon.name: "folder-open"
                     onTriggered: { page.run("prepare"); Launcher.openFolder(Saves.managerDir(page.current.engine, page.current.name)) } },
-                Kirigami.Action { text: I18n.tr("WebDAV 同步", "WebDAV sync", "WebDAV 同期"); icon.name: "folder-cloud"; enabled: !!WebDav.config.serverUrl && !WebDav.busy; onTriggered: WebDav.syncNow(false) },
+                Kirigami.Action {
+                    text: (WebDav.config.protocol || "webdav").toUpperCase() + I18n.tr(" 同步", " sync", " 同期")
+                    icon.name: "folder-cloud"
+                    enabled: !!WebDav.config.serverUrl && !WebDav.busy
+                    onTriggered: WebDav.syncNow(false)
+                },
                 Kirigami.Action {
                     text: I18n.tr("处理冲突", "Resolve conflicts", "競合を解決") + " (" + page.conflicts.length + ")"
                     icon.name: "dialog-warning"

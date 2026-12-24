@@ -147,6 +147,7 @@ qt_add_qml_module(alicehub-linux
         qml/pages/SavesPage.qml
         qml/pages/ImportPage.qml
         qml/pages/SettingsPage.qml
+        qml/pages/CloudSyncPage.qml
         qml/pages/DeveloperPage.qml
         qml/pages/HelpPage.qml
         qml/pages/RuntimePage.qml

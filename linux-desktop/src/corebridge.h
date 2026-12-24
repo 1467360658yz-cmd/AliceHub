@@ -115,20 +115,25 @@ using StepFn = std::function<void(const QString &step, quint64 done, quint64 tot
 OnlinePlanInfo onlineInspect(const QString &id, const StopFn &stop);
 OnlinePlanInfo onlineInstall(const QString &id, const StopFn &stop, const StepFn &step);
 
-// ---- WebDAV (password is injected by the caller from the Secret Service) ----
-QVariantMap webdavLoad(const QString &root);       // password field is never returned
-bool webdavSave(const QString &root, const QVariantMap &cfg);  // never writes the password to disk
-QString webdavNormalizeUrl(const QString &url);     // empty if invalid
-bool webdavTest(const QVariantMap &cfg, const QString &password, QString *error);
+// ---- Cloud Save Sync (WebDAV / SMB / SFTP / FTP / NFS; secrets injected by caller) ----
+QVariantMap webdavLoad(const QString &root);       // password/sshKey fields are never returned
+bool webdavSave(const QString &root, const QVariantMap &cfg);  // never writes secrets to disk
+QString webdavNormalizeUrl(const QString &url);     // WebDAV-only; empty if invalid
+QString syncNormalizeUrl(const QString &protocol, const QString &url); // protocol-aware; empty if invalid
+QStringList supportedSyncProtocols();
+bool webdavTest(const QVariantMap &cfg, const QString &password, QString *error,
+                const QString &sshPrivateKey = QString());
 struct WebDavResult { bool ok = false; unsigned pulled = 0, pushed = 0, conflicts = 0, skipped = 0; QString error; };
 WebDavResult webdavSyncAll(const QString &root, const QVariantMap &cfg, const QString &password,
-                           bool uploadOnly, const std::atomic_bool *stop);
+                           bool uploadOnly, const std::atomic_bool *stop,
+                           const QString &sshPrivateKey = QString());
 
-// Per-game automatic WebDAV sync (mirrors hub_webdav_sync_before_launch / hub_webdav_start_exit_upload):
+// Per-game automatic sync (mirrors hub_webdav_sync_before_launch / hub_webdav_start_exit_upload):
 // only runs when the config is enabled + auto, and the game is selected (or "sync all").
 // skipped=true when auto sync does not apply to this game.
 WebDavResult webdavSyncGame(const QString &root, const QVariantMap &cfg, const QString &password, int engine,
-                            const QString &name, bool uploadOnly, bool *skipped, const std::atomic_bool *stop);
+                            const QString &name, bool uploadOnly, bool *skipped, const std::atomic_bool *stop,
+                            const QString &sshPrivateKey = QString());
 QString webdavGameKey(const QString &root, int engine, const QString &name);
 
 struct WebDavConflict {
@@ -143,7 +148,8 @@ QList<WebDavConflict> webdavListConflicts(const QString &root, const QVariantMap
                                           int engine, const QString &name);
 bool webdavResolveConflict(const QString &root, const QVariantMap &cfg, const QString &password,
                            int engine, const QString &name, const QString &relPath,
-                           bool keepCloud, QString *error, const std::atomic_bool *stop = nullptr);
+                           bool keepCloud, QString *error, const std::atomic_bool *stop = nullptr,
+                           const QString &sshPrivateKey = QString());
 
 // ---- mods / translation patches / uncensored overlays (mods_catalog.c + mods_install.c) ----
 struct ModRelease { int kind = 0; QString id, version, group, name, key, sha256; quint64 size = 0; bool patch = false; int fileId = 0, baseId = 0; };

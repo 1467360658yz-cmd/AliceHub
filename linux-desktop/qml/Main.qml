@@ -44,7 +44,8 @@ Kirigami.ApplicationWindow {
     // Sub-pages opened from a game (runtime controls, mods, save editor, input, translation)
     readonly property var subUrls: ({
         runtime: "pages/RuntimePage.qml", mods: "pages/ModsPage.qml", saveeditor: "pages/SaveEditorPage.qml",
-        input: "pages/InputPage.qml", translation: "pages/TranslationPage.qml"
+        input: "pages/InputPage.qml", translation: "pages/TranslationPage.qml",
+        cloudsync: "pages/CloudSyncPage.qml"
     })
     function openSub(kind, props) {
         if (!(kind in subUrls)) return null
@@ -175,6 +176,7 @@ Kirigami.ApplicationWindow {
         }
         case "mods": case "saveeditor": if (g) openSub(StartView, { game: g }); break
         case "input": case "translation": openSub(StartView, { game: g }); break
+        case "cloudsync": openSub("cloudsync"); break
         case "": break
         default: {
             const page = pageStack.currentItem
