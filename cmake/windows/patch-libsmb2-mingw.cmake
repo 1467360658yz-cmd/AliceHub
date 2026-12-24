@@ -46,6 +46,10 @@ replace_exact("${SOURCE_DIR}/lib/socket.c"
   "#if defined(_WINDOWS) || defined(_XBOX)\n                if (err == WSANOTINITIALISED)"
   "#if defined(_WINDOWS) || defined(__MINGW32__) || defined(_XBOX)\n                if (err == WSANOTINITIALISED)")
 
+replace_exact("${SOURCE_DIR}/lib/libsmb2.c"
+  "#if defined(_WIN32) || defined(_XBOX) || defined(__AROS__)\n#include \"asprintf.h\""
+  "#if (defined(_WIN32) && !defined(__MINGW32__)) || defined(_XBOX) || defined(__AROS__)\n#include \"asprintf.h\"")
+
 replace_exact("${SOURCE_DIR}/CMakeLists.txt"
   "    if(CMAKE_SYSTEM_NAME MATCHES Windows)\n      list(APPEND CORE_LIBRARIES ws2_32.lib)\n      add_definitions(-DWIN32_LEAN_AND_MEAN -D_CRT_SECURE_NO_WARNINGS -DHAVE_LINGER -DNEED_GETLOGIN_R -DNEED_GETPID -DNEED_RANDOM -DNEED_SRANDOM)"
   "    if(CMAKE_SYSTEM_NAME MATCHES Windows)\n      if(MINGW)\n        list(APPEND CORE_LIBRARIES ws2_32)\n        add_definitions(-DWIN32_LEAN_AND_MEAN -D_CRT_SECURE_NO_WARNINGS -DHAVE_LINGER -DNEED_GETLOGIN_R -DNEED_RANDOM -DNEED_SRANDOM)\n      else()\n        list(APPEND CORE_LIBRARIES ws2_32.lib)\n        add_definitions(-DWIN32_LEAN_AND_MEAN -D_CRT_SECURE_NO_WARNINGS -DHAVE_LINGER -DNEED_GETLOGIN_R -DNEED_GETPID -DNEED_RANDOM -DNEED_SRANDOM)\n      endif()")
