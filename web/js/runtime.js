@@ -1434,8 +1434,8 @@ export async function launchGameRuntime({
     if (game.engine === ENGINES.XSYSTEM4 && typeof wasmModule._alicehub_xsystem4_modifier_get_state_json === 'function') {
       return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._alicehub_xsystem4_modifier_get_state_json()));
     }
-    if (game.engine === ENGINES.XSYSTEM35 && typeof wasmModule._xsystem35_modifier_live_state_json === 'function') {
-      return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._xsystem35_modifier_live_state_json()));
+    if (game.engine === ENGINES.XSYSTEM35 && typeof wasmModule._xsystem35_modifier_live_state === 'function') {
+      return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._xsystem35_modifier_live_state()));
     }
     if (game.engine === ENGINES.SYSTEM3 && typeof wasmModule._system3_mod_get_live_state_json === 'function') {
       return safeParseJson(readOwnedWasmString(wasmModule, wasmModule._system3_mod_get_live_state_json()));

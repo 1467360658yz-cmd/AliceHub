@@ -16,6 +16,38 @@
 #define IMPORT_ARC_BUF 65536u
 #define IMPORT_ARC_FAT32_LIMIT UINT64_C(4294967295)
 
+static int import_fseek64(FILE *fp, uint64_t off)
+{
+#ifdef _WIN32
+    return _fseeki64(fp, (__int64)off, SEEK_SET);
+#else
+    return fseeko(fp, (off_t)off, SEEK_SET);
+#endif
+}
+
+static bool import_zero_fill(FILE *out, uint64_t *written, uint64_t target,
+                             struct archive *a, const ImportCallbacks *cb,
+                             const char *rel, uint64_t total_size)
+{
+    unsigned char zero_buf[4096];
+    memset(zero_buf, 0, sizeof(zero_buf));
+    uint64_t since_check = 0;
+    while (*written < target) {
+        uint64_t gap = target - *written;
+        size_t step = gap > sizeof(zero_buf) ? sizeof(zero_buf) : (size_t)gap;
+        if (fwrite(zero_buf, 1, step, out) != step)
+            return false;
+        *written += step;
+        since_check += step;
+        if (since_check >= IMPORT_ARC_BUF) {
+            since_check = 0;
+            if (!import_update(cb, rel, (uint64_t)archive_filter_bytes(a, -1), total_size))
+                return false;
+        }
+    }
+    return true;
+}
+
 #ifdef ALICEHUB_VITA
 typedef struct {
     SceUID fd;
@@ -273,6 +305,7 @@ bool import_archive(const char *source, const char *dest, const ImportCallbacks 
             break;
         }
         uint64_t written = 0;
+        uint64_t file_size = 0;
         const void *chunk = NULL;
         size_t chunk_len = 0;
         la_int64_t chunk_off = 0;
@@ -284,21 +317,59 @@ bool import_archive(const char *source, const char *dest, const ImportCallbacks 
                 ok = false;
                 break;
             }
-            if (chunk_len > 0) {
-                if (written > IMPORT_ARC_FAT32_LIMIT - chunk_len) {
-                    errno = EFBIG;
+            if (chunk_off < 0 || (uint64_t)chunk_off > IMPORT_ARC_FAT32_LIMIT ||
+                chunk_len > IMPORT_ARC_FAT32_LIMIT - (uint64_t)chunk_off) {
+                errno = EFBIG;
+                ok = false;
+                break;
+            }
+            uint64_t target_off = (uint64_t)chunk_off;
+            if (target_off > file_size) {
+                /* Materialize sparse holes explicitly with zeros so FAT32 / Switch /
+                 * Vita filesystems never drop or misalign sparse archive blocks. */
+                if (written != file_size) {
+                    if (import_fseek64(out, file_size) != 0) {
+                        ok = false;
+                        break;
+                    }
+                    written = file_size;
+                }
+                if (!import_zero_fill(out, &written, target_off, a, cb, rel, total_size)) {
                     ok = false;
                     break;
                 }
+                file_size = written;
+            } else if (target_off != written) {
+                if (import_fseek64(out, target_off) != 0) {
+                    ok = false;
+                    break;
+                }
+                written = target_off;
+            }
+            if (chunk_len > 0) {
                 if (fwrite(chunk, 1, chunk_len, out) != chunk_len) {
                     ok = false;
                     break;
                 }
                 written += chunk_len;
+                if (written > file_size)
+                    file_size = written;
             }
             if (!import_update(cb, rel, (uint64_t)archive_filter_bytes(a, -1), total_size)) {
                 ok = false;
                 break;
+            }
+        }
+        if (ok && archive_entry_size_is_set(entry)) {
+            la_int64_t esz = archive_entry_size(entry);
+            if (esz > 0 && (uint64_t)esz > file_size) {
+                if (written < file_size && import_fseek64(out, file_size) != 0) {
+                    ok = false;
+                } else {
+                    written = file_size;
+                    if (!import_zero_fill(out, &written, (uint64_t)esz, a, cb, rel, total_size))
+                        ok = false;
+                }
             }
         }
         if (fclose(out) != 0)

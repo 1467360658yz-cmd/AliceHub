@@ -552,7 +552,9 @@ void ff_movie_play(struct ff_movie *mc, int volume)
 		mc->audio.finished = true;
 		return;
 	}
-	if (mixer_stream_play(&mc->sts_stream, volume) < 0)
+	if (!mixer_has_audio_clock())
+		mixer_try_recover_audio_device();
+	if (!mixer_has_audio_clock() || mixer_stream_play(&mc->sts_stream, volume) < 0)
 		mc->audio.finished = true;
 }
 
@@ -744,6 +746,12 @@ bool ff_movie_draw(struct ff_movie *mc, struct sact_sprite *sprite)
 
 bool ff_movie_is_end(struct ff_movie *mc)
 {
+	if (mc->video.finished && !mc->audio.finished && !mixer_has_audio_clock()) {
+		if (!mixer_try_recover_audio_device()) {
+			mixer_stream_stop_stream(&mc->sts_stream);
+			mc->audio.finished = true;
+		}
+	}
 	return mc->video.finished && mc->audio.finished;
 }
 

@@ -195,12 +195,25 @@ bool hub_ai_config_save(const char *root, const HubAiTranslateConfig *cfg)
         remove(tmp);
         return false;
     }
-#ifdef _WIN32
-    remove(path);
-#endif
     if (rename(tmp, path) != 0) {
-        remove(tmp);
-        return false;
+        /* Switch fsdev, PS Vita ux0:, and Windows do not overwrite an existing
+         * destination via rename(). Swap safely through a backup path so a
+         * failed replace never discards the previous config. */
+        char bak[HUB_PATH_SIZE + 16];
+        int bn = snprintf(bak, sizeof(bak), "%s.bak", path);
+        bool had_bak = false;
+        if (bn > 0 && (size_t)bn < sizeof(bak)) {
+            remove(bak);
+            had_bak = (rename(path, bak) == 0);
+        }
+        if (rename(tmp, path) != 0) {
+            if (had_bak)
+                rename(bak, path);
+            remove(tmp);
+            return false;
+        }
+        if (had_bak)
+            remove(bak);
     }
     return true;
 }

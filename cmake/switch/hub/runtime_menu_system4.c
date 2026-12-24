@@ -566,9 +566,10 @@ static void ai_apply_and_persist(void)
     }
 #endif
     char json[128];
+    bool inject_enabled = s_ai_enabled && s_ai_inject_mode;
     snprintf(json, sizeof(json),
              "{\"aiTranslate\":{\"enabled\":%s,\"prefetch\":false,\"textCapture\":%s}}",
-             s_ai_enabled ? "true" : "false", s_ai_enabled ? "true" : "false");
+             inject_enabled ? "true" : "false", s_ai_enabled ? "true" : "false");
     modifier_api_apply_live_action(json);
 }
 

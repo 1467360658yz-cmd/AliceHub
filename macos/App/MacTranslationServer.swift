@@ -234,14 +234,28 @@ final class MacTranslationServer: @unchecked Sendable {
                 writeFramed(fd: fd, text: hit)
             }
         case UInt8(ascii: "I"):
+            final class LockedTranslationBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var value: String?
+                func set(_ v: String?) {
+                    lock.lock()
+                    value = v
+                    lock.unlock()
+                }
+                func get() -> String? {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return value
+                }
+            }
             let sem = DispatchSemaphore(value: 0)
-            var result: String?
+            let box = LockedTranslationBox()
             Task.detached(priority: .userInitiated) {
-                result = try? await AiTranslateClient.shared.translate(text, config: cfg)
+                box.set(try? await AiTranslateClient.shared.translate(text, config: cfg))
                 sem.signal()
             }
-            _ = sem.wait(timeout: .now() + 20)
-            if let translated = result, !translated.isEmpty {
+            if sem.wait(timeout: .now() + 20) == .success,
+               let translated = box.get(), !translated.isEmpty {
                 writeFramed(fd: fd, text: translated)
             }
         case UInt8(ascii: "S"):

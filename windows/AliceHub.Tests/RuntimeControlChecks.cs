@@ -287,10 +287,14 @@ internal static class RuntimeControlChecks
               ddDef.EffectiveCharGroups.Count == 2 &&
               ddDef.EffectiveCharGroups[0].EditKey == "ddPlayerEdit" &&
               ddDef.EffectiveCharGroups[0].IndexKey == "target" &&
+              ddDef.EffectiveCharGroups[0].Fields.Any(f => f.Key == "level") &&
+              ddDef.EffectiveCharGroups[0].Fields.Any(f => f.Key == "alterPow") &&
+              !ddDef.EffectiveCharGroups[0].Fields.Any(f => f.Key == "lv" || f.Key == "atk" || f.Key == "def") &&
               ddDef.EffectiveCharGroups[1].EditKey == "ddWorkerEdit" &&
               ddDef.EffectiveCharGroups[1].IndexKey == "index" &&
-              ddDef.EffectiveCharGroups[1].ScopeKey == "scope",
-            "Dohna Dohna catalog exposes money stateKey and both ddPlayerEdit/ddWorkerEdit char groups");
+              ddDef.EffectiveCharGroups[1].ScopeKey == "scope" &&
+              ddDef.EffectiveCharGroups[1].Fields.Any(f => f.Key == "rarity"),
+            "Dohna Dohna catalog exposes money stateKey and verified ddPlayerEdit/ddWorkerEdit fields");
         check(srDef is not null &&
               srDef.ResourceFields.Any(r => r.Key == "srGold" && r.EffectiveStateKey == "gold") &&
               srDef.EffectiveCharGroups.Count == 1 &&

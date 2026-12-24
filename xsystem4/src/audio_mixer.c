@@ -2265,7 +2265,7 @@ void mixer_reset_user_volumes(void)
 
 int mixer_stream_play(sts_mixer_stream_t* stream, int volume)
 {
-	if (!master || !stream)
+	if (!master || !stream || !audio_clock_available())
 		return -1;
 	audio_lock();
 	float gain = clamp(0.0f, 1.0f, (float)volume / 100.0f);

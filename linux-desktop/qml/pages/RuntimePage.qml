@@ -77,6 +77,7 @@ Kirigami.ScrollablePage {
     }
     property int pendingDeleteQuickSaveSlot: 0
     property int selectedCharId: -1
+    property int selectedCharScope: -1
     property int srItemCategory: 0
     property int selectedSrItemId: -1
     property string pendingSrBatchKind: ""
@@ -180,9 +181,17 @@ Kirigami.ScrollablePage {
         if (!list || list.length === 0) return
         let idx = 0
         for (let i = 0; i < list.length; ++i) {
-            if (list[i] && list[i].index === page.selectedCharId) { idx = i; break }
+            const c = list[i]
+            if (!c) continue
+            const cScope = c.scope !== undefined ? c.scope : -1
+            if (c.index === page.selectedCharId && cScope === page.selectedCharScope) { idx = i; break }
         }
         if (charBox.currentIndex !== idx) charBox.currentIndex = idx
+        const cur = list[idx]
+        if (cur) {
+            page.selectedCharId = cur.index !== undefined ? cur.index : -1
+            page.selectedCharScope = cur.scope !== undefined ? cur.scope : -1
+        }
     }
     function loc(o, base) { const k = base || ""; return I18n.tr(o[k + "zh"] || o.zh, o[k + "en"] || o.en, o[k + "ja"] || o.ja) }
     function formatBytes(bytes) {
@@ -751,6 +760,7 @@ Kirigami.ScrollablePage {
                 implicitWidth: Kirigami.Units.gridUnit * 16
                 onActivated: {
                     page.selectedCharId = -1
+                    page.selectedCharScope = -1
                     if (page.session) page.session.setCharGroupIndex(currentIndex)
                 }
             }
@@ -763,6 +773,7 @@ Kirigami.ScrollablePage {
                 onActivated: {
                     const ch = page.selectedCharacter()
                     page.selectedCharId = ch && ch.index !== undefined ? ch.index : -1
+                    page.selectedCharScope = ch && ch.scope !== undefined ? ch.scope : -1
                 }
             }
             GridLayout {

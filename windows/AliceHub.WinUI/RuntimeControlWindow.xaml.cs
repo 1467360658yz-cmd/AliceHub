@@ -134,6 +134,7 @@ public sealed partial class RuntimeControlWindow : Window
     private ModifierGameDefinition? _renderedDef;
     private int _currentLockMask;
     private int _selectedCharTarget = -1;
+    private int _selectedCharScope = -1;
     private (int Font, int LetterSpacing, int LineSpacing, bool OverflowGuard, int Scrollbar)? _pendingFontAdj;
     private bool _uiScaleSending;
     private GameUpscalingConfig? _pendingUpscaler;
@@ -768,6 +769,7 @@ public sealed partial class RuntimeControlWindow : Window
         _filteredSrItems.Clear();
         _selectedCharGroupIndex = 0;
         _selectedCharTarget = -1;
+        _selectedCharScope = -1;
         _selectedSrItemId = -1;
         LocksListPanel.Children.Clear();
         ResourcesFieldsPanel.Children.Clear();
@@ -925,6 +927,7 @@ public sealed partial class RuntimeControlWindow : Window
         _charInputs.Clear();
         _liveCharacters.Clear();
         _selectedCharTarget = -1;
+        _selectedCharScope = -1;
         CharacterFieldsPanel.Children.Clear();
         CharacterSelectorCombo.Items.Clear();
 
@@ -1064,13 +1067,15 @@ public sealed partial class RuntimeControlWindow : Window
                         for (int i = 0; i < _liveCharacters.Count; i++)
                         {
                             CharacterSelectorCombo.Items.Add(_liveCharacters[i].Label);
-                            if (_liveCharacters[i].Index == _selectedCharTarget)
+                            if (_liveCharacters[i].Index == _selectedCharTarget &&
+                                _liveCharacters[i].Scope == _selectedCharScope)
                                 selectedComboIdx = i;
                         }
                         if (CharacterSelectorCombo.Items.Count > 0)
                         {
                             CharacterSelectorCombo.SelectedIndex = selectedComboIdx;
                             _selectedCharTarget = _liveCharacters[selectedComboIdx].Index;
+                            _selectedCharScope = _liveCharacters[selectedComboIdx].Scope;
                         }
                     }
                     finally
@@ -1081,7 +1086,8 @@ public sealed partial class RuntimeControlWindow : Window
 
                 if (_selectedCharTarget >= 0)
                 {
-                    var selected = _liveCharacters.FirstOrDefault(c => c.Index == _selectedCharTarget);
+                    var selected = _liveCharacters.FirstOrDefault(c =>
+                        c.Index == _selectedCharTarget && c.Scope == _selectedCharScope);
                     if (selected.Values is not null)
                     {
                         foreach (var kv in _charInputs)
@@ -1114,6 +1120,7 @@ public sealed partial class RuntimeControlWindow : Window
 
         var selected = _liveCharacters[comboIdx];
         _selectedCharTarget = selected.Index;
+        _selectedCharScope = selected.Scope;
         foreach (var kv in _charInputs)
         {
             if (_selectedCharTarget < 0)

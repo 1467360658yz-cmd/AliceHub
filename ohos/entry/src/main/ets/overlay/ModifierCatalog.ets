@@ -51,6 +51,7 @@ export class CatalogCharGroupSpec {
   idProp: string;
   fields: CatalogFieldSpec[];
   boostPayloadJson: string;
+  scopeProp: string;
   constructor(
     groupKey: string,
     title: string,
@@ -59,7 +60,8 @@ export class CatalogCharGroupSpec {
     targetProp: string,
     idProp: string,
     fields: CatalogFieldSpec[],
-    boostPayloadJson: string = ''
+    boostPayloadJson: string = '',
+    scopeProp: string = ''
   ) {
     this.groupKey = groupKey;
     this.title = title;
@@ -69,6 +71,7 @@ export class CatalogCharGroupSpec {
     this.idProp = idProp;
     this.fields = fields;
     this.boostPayloadJson = boostPayloadJson;
+    this.scopeProp = scopeProp;
   }
 }
 
@@ -113,7 +116,7 @@ const CATALOG_ENTRIES: CatalogGameEntry[] = [
     new CatalogActionSpec('dohnadohna_a0', '资金增加 100 万', '{"ddCheatAddMoney":1000000}', false), new CatalogActionSpec('dohnadohna_a1', '在籍战斗成员全员状态回满', '{"ddCheatPartyFullHeal":true}', false), new CatalogActionSpec('dohnadohna_a2', '全体春销人材状态回满并治愈异常', '{"ddCheatWorkersHeal":true}', false)
   ], [
   ], [
-    new CatalogCharGroupSpec('players', '战斗成员属性', 'ddPlayers', 'ddPlayerEdit', 'target', 'index', [new CatalogFieldSpec('level', 'level', '等级 Lv', '1~99', 1, 99, 1), new CatalogFieldSpec('exp', 'exp', '经验值', '0~9999999', 0, 9999999, 0), new CatalogFieldSpec('hp', 'hp', '当前 HP', '0~99999', 0, 99999, 100), new CatalogFieldSpec('mp', 'mp', '当前 MP', '0~9999', 0, 9999, 50), new CatalogFieldSpec('vp', 'vp', '当前 VP', '0~999', 0, 999, 100), new CatalogFieldSpec('feel', 'feel', '干劲', '0~100', 0, 100, 100), new CatalogFieldSpec('alterHp', 'alterHp', '强化 HP', '0~9999', 0, 9999, 0), new CatalogFieldSpec('alterMp', 'alterMp', '强化 MP', '0~9999', 0, 9999, 0), new CatalogFieldSpec('alterPow', 'alterPow', '强化攻击 POW', '0~999', 0, 999, 0), new CatalogFieldSpec('alterSpd', 'alterSpd', '强化速度 SPD', '0~999', 0, 999, 0), new CatalogFieldSpec('alterTec', 'alterTec', '强化技巧 TEC', '0~999', 0, 999, 0)], '{"level":99,"alterHp":999,"alterMp":999,"alterPow":999,"alterSpd":999,"alterTec":999,"feel":100}'), new CatalogCharGroupSpec('workers', '春销人材属性', 'ddWorkers', 'ddWorkerEdit', 'target', 'index', [new CatalogFieldSpec('looks', 'looks', '外貌 LOOKS', '0~999', 0, 999, 50), new CatalogFieldSpec('technic', 'technic', '技巧 TECHNIC', '0~999', 0, 999, 50), new CatalogFieldSpec('mental', 'mental', '精神 MENTAL', '0~999', 0, 999, 50), new CatalogFieldSpec('rank', 'rank', '评级 RANK', '0~9', 0, 9, 1), new CatalogFieldSpec('rarity', 'rarity', '稀有度', '0~5', 0, 5, 1), new CatalogFieldSpec('pill', 'pill', '避孕药', '0~99', 0, 99, 1), new CatalogFieldSpec('virgin', 'virgin', '处女标记 (0/1)', '0~1', 0, 1, 0), new CatalogFieldSpec('pregnance', 'pregnance', '怀孕状态 (0/1)', '0~1', 0, 1, 0), new CatalogFieldSpec('insane', 'insane', '崩溃状态 (0/1)', '0~1', 0, 1, 0)], '{"looks":999,"technic":999,"mental":999,"pill":99,"insane":0,"pregnance":0}')
+    new CatalogCharGroupSpec('players', '战斗成员属性', 'ddPlayers', 'ddPlayerEdit', 'target', 'index', [new CatalogFieldSpec('level', 'level', '等级 Lv', '1~99', 1, 99, 1), new CatalogFieldSpec('exp', 'exp', '经验值', '0~9999999', 0, 9999999, 0), new CatalogFieldSpec('hp', 'hp', '当前 HP', '0~99999', 0, 99999, 100), new CatalogFieldSpec('mp', 'mp', '当前 MP', '0~9999', 0, 9999, 50), new CatalogFieldSpec('vp', 'vp', '当前 VP', '0~999', 0, 999, 100), new CatalogFieldSpec('feel', 'feel', '干劲', '0~100', 0, 100, 100), new CatalogFieldSpec('alterHp', 'alterHp', '强化 HP', '0~9999', 0, 9999, 0), new CatalogFieldSpec('alterMp', 'alterMp', '强化 MP', '0~9999', 0, 9999, 0), new CatalogFieldSpec('alterPow', 'alterPow', '强化攻击 POW', '0~999', 0, 999, 0), new CatalogFieldSpec('alterSpd', 'alterSpd', '强化速度 SPD', '0~999', 0, 999, 0), new CatalogFieldSpec('alterTec', 'alterTec', '强化技巧 TEC', '0~999', 0, 999, 0)], '{"level":99,"alterHp":999,"alterMp":999,"alterPow":999,"alterSpd":999,"alterTec":999,"feel":100}'), new CatalogCharGroupSpec('workers', '春销人材属性', 'ddWorkers', 'ddWorkerEdit', 'index', 'index', [new CatalogFieldSpec('looks', 'looks', '外貌 LOOKS', '0~999', 0, 999, 50), new CatalogFieldSpec('technic', 'technic', '技巧 TECHNIC', '0~999', 0, 999, 50), new CatalogFieldSpec('mental', 'mental', '精神 MENTAL', '0~999', 0, 999, 50), new CatalogFieldSpec('rank', 'rank', '评级 RANK', '0~9', 0, 9, 1), new CatalogFieldSpec('rarity', 'rarity', '稀有度', '0~5', 0, 5, 1), new CatalogFieldSpec('pill', 'pill', '避孕药', '0~99', 0, 99, 1), new CatalogFieldSpec('virgin', 'virgin', '处女标记 (0/1)', '0~1', 0, 1, 0), new CatalogFieldSpec('pregnance', 'pregnance', '怀孕状态 (0/1)', '0~1', 0, 1, 0), new CatalogFieldSpec('insane', 'insane', '崩溃状态 (0/1)', '0~1', 0, 1, 0)], '{"looks":999,"technic":999,"mental":999,"pill":99,"insane":0,"pregnance":0}', 'scope')
   ], false),
   new CatalogGameEntry('evenicle', 'system4', [
     new CatalogLockSpec(1, '禁止随机遇敌 · 安全步数锁定满值'), new CatalogLockSpec(2, '我方全员满 HP 锁定'), new CatalogLockSpec(4, '无限技能点 · SkillP 至少 99'), new CatalogLockSpec(8, '无限 BP · 战斗 BP 满 5 格'), new CatalogLockSpec(16, '战斗敌方全员 1 血秒杀'), new CatalogLockSpec(32, '无限所持金 · 保底 9999999')
@@ -144,7 +147,7 @@ const CATALOG_ENTRIES: CatalogGameEntry[] = [
   ], [
   ], [
   ], [
-    new CatalogCharGroupSpec('generals', '武将属性编辑', 'srCharacters', 'srCharEdit', 'charIdx', 'charIdx', [new CatalogFieldSpec('troops', 'troops', '当前兵力', '0~99999', 0, 99999, 100), new CatalogFieldSpec('troopsMax', 'troopsMax', '兵力上限', '1~99999', 1, 99999, 100), new CatalogFieldSpec('atk', 'atk', '攻击', '0~99', 0, 99, 5), new CatalogFieldSpec('def', 'def', '防御', '0~99', 0, 99, 5), new CatalogFieldSpec('intel', 'intel', '智力', '0~99', 0, 99, 5), new CatalogFieldSpec('spd', 'spd', '速度', '0~99', 0, 99, 5), new CatalogFieldSpec('wazaNow', 'wazaNow', '当前技能次数', '0~99', 0, 99, 1), new CatalogFieldSpec('wazaMax', 'wazaMax', '最大技能次数', '0~99', 0, 99, 1), new CatalogFieldSpec('love', 'love', '好感度', '0~999', 0, 999, 0)], '{"troops":9999,"troopsMax":9999,"atk":9,"def":9,"intel":9,"spd":9,"wazaNow":9,"wazaMax":9,"resetAction":true}')
+    new CatalogCharGroupSpec('generals', '武将属性编辑', 'srCharacters', 'srCharEdit', 'charIdx', 'charIdx', [new CatalogFieldSpec('troops', 'troops', '当前兵力', '0~99999', 0, 99999, 100), new CatalogFieldSpec('troopsMax', 'troopsMax', '兵力上限', '1~99999', 1, 99999, 100), new CatalogFieldSpec('atk', 'atk', '攻击', '0~99', 0, 99, 5), new CatalogFieldSpec('def', 'def', '防御', '0~99', 0, 99, 5), new CatalogFieldSpec('intel', 'intel', '智力', '0~99', 0, 99, 5), new CatalogFieldSpec('spd', 'spd', '速度', '0~99', 0, 99, 5), new CatalogFieldSpec('wazaNow', 'wazaNow', '当前技能次数', '0~99', 0, 99, 1), new CatalogFieldSpec('wazaMax', 'wazaMax', '最大技能次数', '0~99', 0, 99, 1), new CatalogFieldSpec('love', 'love', '好感度', '0~999', 0, 999, 0)], '{"troops":9999,"troopsMax":9999,"atk":9,"def":9,"intel":9,"spd":9,"wazaNow":9,"wazaMax":9,"resetAction":true}', 'factionIdx')
   ], false),
   new CatalogGameEntry('rance01', 'system4', [
     new CatalogLockSpec(1, '锁定我方满 HP'), new CatalogLockSpec(2, '敌方 1 血秒杀'), new CatalogLockSpec(4, '锁定无限所持金'), new CatalogLockSpec(8, '宝箱与卡片必掉'), new CatalogLockSpec(16, '免疫异常状态')

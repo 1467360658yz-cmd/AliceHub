@@ -322,11 +322,13 @@ function parseStrictInt(raw: string): number | null {
 
 class LiveCharEntry {
   targetId: number;
+  scope: number;
   displayName: string;
   values: Record<string, number>;
 
-  constructor(targetId: number, displayName: string, values: Record<string, number>) {
+  constructor(targetId: number, scope: number, displayName: string, values: Record<string, number>) {
     this.targetId = targetId;
+    this.scope = scope;
     this.displayName = displayName;
     this.values = values;
   }
@@ -846,6 +848,7 @@ export struct ModifierPanel {
   @State activeCharGroupIdx: number = 0;
   @State charEntries: LiveCharEntry[] = [];
   @State selectedCharTargetId: number = -1;
+  @State selectedCharScope: number = -1;
   @State charFormRevision: number = 0;
   @State showAdvanced: boolean = false;
   @State lastActionResult: string = '';
@@ -1263,6 +1266,7 @@ export struct ModifierPanel {
     }
     this.activeCharGroupIdx = idx;
     this.selectedCharTargetId = -1;
+    this.selectedCharScope = -1;
     this.charDraftValues.clear();
     this.charEditedFields.clear();
     this.rebuildCharEntriesForActiveGroup(this.lastParsedStateRec);
@@ -1270,6 +1274,7 @@ export struct ModifierPanel {
 
   private selectCharEntry(entry: LiveCharEntry): void {
     this.selectedCharTargetId = entry.targetId;
+    this.selectedCharScope = entry.scope;
     this.charDraftValues.clear();
     this.charEditedFields.clear();
     const grp: CatalogCharGroupSpec | null = this.activeCharGroup();
@@ -1293,6 +1298,7 @@ export struct ModifierPanel {
       this.charGroups = groups;
       this.activeCharGroupIdx = 0;
       this.selectedCharTargetId = -1;
+      this.selectedCharScope = -1;
       this.charDraftValues.clear();
       this.charEditedFields.clear();
     }
@@ -1321,10 +1327,20 @@ export struct ModifierPanel {
       const targetId: number = (typeof rawId === 'number' && !Number.isNaN(rawId as number))
         ? Math.floor(rawId as number)
         : i;
+      let scopeVal: number = -1;
+      if (grp.scopeProp.length > 0) {
+        const rawScope: Object | undefined = rec[grp.scopeProp];
+        if (typeof rawScope === 'number' && !Number.isNaN(rawScope as number)) {
+          scopeVal = Math.floor(rawScope as number);
+        }
+      }
       const rawName: Object | undefined = rec['name'];
-      const nameStr: string = (typeof rawName === 'string' && (rawName as string).trim().length > 0)
+      const baseName: string = (typeof rawName === 'string' && (rawName as string).trim().length > 0)
         ? (rawName as string).trim()
         : ('#' + targetId.toString());
+      const nameStr: string = (grp.scopeProp === 'scope' && scopeVal === 1)
+        ? (baseName + ' [待命]')
+        : baseName;
       const vals: Record<string, number> = {};
       for (let j = 0; j < grp.fields.length; j++) {
         const sk: string = grp.fields[j].stateKey;
@@ -1335,17 +1351,18 @@ export struct ModifierPanel {
           vals[sk] = (rv as boolean) ? 1 : 0;
         }
       }
-      parsed.push(new LiveCharEntry(targetId, nameStr, vals));
+      parsed.push(new LiveCharEntry(targetId, scopeVal, nameStr, vals));
     }
     this.charEntries = parsed;
 
     if (parsed.length === 0) {
       this.selectedCharTargetId = -1;
+      this.selectedCharScope = -1;
       return;
     }
     let current: LiveCharEntry | null = null;
     for (let i = 0; i < parsed.length; i++) {
-      if (parsed[i].targetId === this.selectedCharTargetId) {
+      if (parsed[i].targetId === this.selectedCharTargetId && parsed[i].scope === this.selectedCharScope) {
         current = parsed[i];
         break;
       }
@@ -1388,6 +1405,9 @@ export struct ModifierPanel {
     }
     const inner: Record<string, number> = {};
     inner[grp.targetProp] = this.selectedCharTargetId;
+    if (grp.scopeProp.length > 0 && this.selectedCharScope >= 0) {
+      inner[grp.scopeProp] = this.selectedCharScope;
+    }
     let count: number = 0;
     for (let i = 0; i < grp.fields.length; i++) {
       const f: CatalogFieldSpec = grp.fields[i];
@@ -1421,6 +1441,9 @@ export struct ModifierPanel {
     try {
       const parsed: Record<string, Object> = JSON.parse(grp.boostPayloadJson) as Record<string, Object>;
       parsed[grp.targetProp] = this.selectedCharTargetId;
+      if (grp.scopeProp.length > 0 && this.selectedCharScope >= 0) {
+        parsed[grp.scopeProp] = this.selectedCharScope;
+      }
       const wrapper: Record<string, Object> = {};
       wrapper[grp.actionKey] = parsed;
       this.charEditedFields.clear();
@@ -2010,14 +2033,14 @@ export struct ModifierPanel {
                         .height(30)
                         .padding({ left: 12, right: 12 })
                         .fontSize(11.5)
-                        .fontWeight(this.selectedCharTargetId === entry.targetId ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.selectedCharTargetId === entry.targetId ? this.accentInk() : this.palette.textPrimary)
-                        .backgroundColor(this.selectedCharTargetId === entry.targetId ? this.accentColor : this.palette.surfaceVariant)
+                        .fontWeight(this.selectedCharTargetId === entry.targetId && this.selectedCharScope === entry.scope ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.selectedCharTargetId === entry.targetId && this.selectedCharScope === entry.scope ? this.accentInk() : this.palette.textPrimary)
+                        .backgroundColor(this.selectedCharTargetId === entry.targetId && this.selectedCharScope === entry.scope ? this.accentColor : this.palette.surfaceVariant)
                         .onClick(() => {
                           this.selectCharEntry(entry);
                         })
                     },
-                    (entry: LiveCharEntry) => 'char_' + entry.targetId.toString()
+                    (entry: LiveCharEntry) => 'char_' + entry.scope.toString() + '_' + entry.targetId.toString()
                   )
                 }
               }

@@ -1450,7 +1450,7 @@ export const SYS4_FULL_CATALOG = Object.freeze({
         "ja": "戦闘メンバー",
         "fields": [
           {
-            "key": "lv",
+            "key": "level",
             "zh": "等级",
             "en": "Level",
             "ja": "レベル"
@@ -1468,22 +1468,10 @@ export const SYS4_FULL_CATALOG = Object.freeze({
             "ja": "現在 HP"
           },
           {
-            "key": "hpMax",
-            "zh": "最大 HP",
-            "en": "Max HP",
-            "ja": "最大 HP"
-          },
-          {
             "key": "mp",
             "zh": "当前 MP",
             "en": "Current MP",
             "ja": "現在 MP"
-          },
-          {
-            "key": "mpMax",
-            "zh": "最大 MP",
-            "en": "Max MP",
-            "ja": "最大 MP"
           },
           {
             "key": "vp",
@@ -1492,28 +1480,46 @@ export const SYS4_FULL_CATALOG = Object.freeze({
             "ja": "VP"
           },
           {
-            "key": "atk",
-            "zh": "攻击",
-            "en": "ATK",
-            "ja": "攻撃"
+            "key": "feel",
+            "zh": "干劲",
+            "en": "Feel",
+            "ja": "やる気"
           },
           {
-            "key": "spd",
-            "zh": "速度",
-            "en": "SPD",
-            "ja": "速度"
+            "key": "alterHp",
+            "zh": "强化 HP",
+            "en": "Alter HP",
+            "ja": "強化 HP"
           },
           {
-            "key": "tec",
-            "zh": "技巧",
-            "en": "TEC",
-            "ja": "技巧"
+            "key": "alterMp",
+            "zh": "强化 MP",
+            "en": "Alter MP",
+            "ja": "強化 MP"
           },
           {
-            "key": "def",
-            "zh": "防御",
-            "en": "DEF",
-            "ja": "防御"
+            "key": "alterVp",
+            "zh": "强化 VP",
+            "en": "Alter VP",
+            "ja": "強化 VP"
+          },
+          {
+            "key": "alterPow",
+            "zh": "强化攻击 POW",
+            "en": "Alter POW",
+            "ja": "強化攻撃 POW"
+          },
+          {
+            "key": "alterTec",
+            "zh": "强化技巧 TEC",
+            "en": "Alter TEC",
+            "ja": "強化技巧 TEC"
+          },
+          {
+            "key": "alterSpd",
+            "zh": "强化速度 SPD",
+            "en": "Alter SPD",
+            "ja": "強化速度 SPD"
           }
         ]
       },
@@ -1531,6 +1537,12 @@ export const SYS4_FULL_CATALOG = Object.freeze({
             "zh": "等级",
             "en": "Rank",
             "ja": "ランク"
+          },
+          {
+            "key": "rarity",
+            "zh": "稀有度",
+            "en": "Rarity",
+            "ja": "レアリティ"
           },
           {
             "key": "looks",

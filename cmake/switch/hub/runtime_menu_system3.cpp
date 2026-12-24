@@ -311,7 +311,8 @@ void ai3_apply_and_persist()
             }
         }
     }
-    system3_modifier_apply_action(g_ai3_enabled ? "sys3_ai_enabled=1" : "sys3_ai_enabled=0");
+    const bool inject_enabled = g_ai3_enabled && g_ai3_inject_mode;
+    system3_modifier_apply_action(inject_enabled ? "sys3_ai_enabled=1" : "sys3_ai_enabled=0");
     system3_modifier_apply_action(g_ai3_enabled ? "sys3_text_capture=1" : "sys3_text_capture=0");
 }
 

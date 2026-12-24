@@ -3786,6 +3786,8 @@ void parts_activities_restore_native(const struct parts_native_activity *acts, i
 		}
 		for (int j = 0; j < src->nr_end_keys; j++)
 			PE_SetActivityEndKey(src->name, src->end_keys[j]);
+		if (a)
+			limit_evenicle_backlog_width(a);
 	}
 }
 

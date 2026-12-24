@@ -845,6 +845,16 @@ int main(void) {
     assert(PlayMovie_Load(s) && PlayMovie_Play());
     assert(movie_skip_active() && !audio && !PlayMovie_IsPlay());
     PlayMovie_Release();
+
+    // Unavailable audio device must not hang PlayMovie_IsPlay() or buffer audio packets indefinitely.
+    has_audio_clock = false;
+    assert(PlayMovie_Load(s) && PlayMovie_Play());
+    assert(!audio);
+    for (int i = 0; i < 3000 && PlayMovie_IsPlay(); i++, ticks++) {}
+    assert(movie_is_end(mc) && !PlayMovie_IsPlay());
+    PlayMovie_Release();
+    has_audio_clock = true;
+    uint32_t seq_after_silent = movie_get_playback_seq();
     // An ASF signature alone must not register an active movie or block the script.
     FILE *fp = fopen(s->text, "wb");
     assert(fp);
@@ -853,7 +863,7 @@ int main(void) {
     assert(fwrite(guid, 1, sizeof(guid), fp) == sizeof(guid));
     fclose(fp);
     assert(PlayMovie_Load(s) && PlayMovie_Play() && !PlayMovie_IsPlay());
-    assert(movie_get_playback_seq() == seq + 2 && !movie_has_active_playback());
+    assert(movie_get_playback_seq() == seq_after_silent && !movie_has_active_playback());
     PlayMovie_Release();
     free_string(s);
 
@@ -1001,9 +1011,12 @@ bool scene_is_dirty = false;
 static uint32_t ticks = 100;
 uint32_t SDL_GetTicks(void) { return ticks; }
 static sts_mixer_stream_t *audio;
+static bool has_audio_clock = true;
+bool mixer_has_audio_clock(void) { return has_audio_clock; }
+bool mixer_try_recover_audio_device(void) { return has_audio_clock; }
 void mixer_stream_stop_stream(sts_mixer_stream_t *s) { if (s == audio) audio = NULL; }
 bool mixer_stream_set_volume_stream(sts_mixer_stream_t *s, int v) { (void)s; (void)v; return true; }
-int mixer_stream_play(sts_mixer_stream_t *s, int v) { audio = s; return 0; }
+int mixer_stream_play(sts_mixer_stream_t *s, int v) { (void)v; if (!has_audio_clock) return -1; audio = s; return 0; }
 struct texture *sprite_get_texture(struct sact_sprite *sp) { (void)sp; return NULL; }
 char *gamedir_path_icase(const char *p) { return strdup(p); }
 

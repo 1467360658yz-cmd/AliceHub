@@ -43,6 +43,7 @@ internal object SharedStorageMigration {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile
     private var running: Session? = null
+    private var pendingManualResult: AppStorage.ManualResult? = null
 
     fun attach(activity: Activity, onComplete: () -> Unit): Boolean {
         val session = running ?: return false
@@ -69,7 +70,31 @@ internal object SharedStorageMigration {
     }
 
     fun showPendingFailureNotice(activity: Activity) {
+        pendingManualResult?.let { pending ->
+            if (showManualResultDialog(activity, pending)) {
+                pendingManualResult = null
+            }
+        }
         if (AppStorage.hasPendingPublicStorageFailureNotice(activity)) showFailureNotice(activity)
+    }
+
+    private fun showManualResultDialog(host: Activity, manualResult: AppStorage.ManualResult): Boolean {
+        if (host.isFinishing || host.isDestroyed) return false
+        return try {
+            val message = host.getString(manualResult.message, manualResult.detail)
+            AlertDialog.Builder(host)
+                .setTitle(R.string.manual_storage_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.ok, null)
+                .show().also {
+                    (host as? ThemedActivity)?.trackHostedDialog(it)
+                    HighRefreshRate.apply(it)
+                }
+            true
+        } catch (e: Throwable) {
+            Log.w("SharedStorageMigration", "Could not show manual migration result dialog", e)
+            false
+        }
     }
 
     private fun showFailureNotice(activity: Activity) {
@@ -85,6 +110,7 @@ internal object SharedStorageMigration {
         if (UncensoredPatchManager.isAnyDownloading()) return
         if (attach(activity, onComplete)) return
         val session = Session(manualToPublic != null)
+        if (session.manual) pendingManualResult = null
         running = session
         attach(activity, onComplete)
         val context = activity.applicationContext
@@ -117,6 +143,9 @@ internal object SharedStorageMigration {
             ErrorReportKit.markExistingCrashesSeen(context)
             handler.post {
                 running = null
+                val manualOutcome = if (session.manual) {
+                    result ?: AppStorage.ManualResult(R.string.manual_storage_failed)
+                } else null
                 onFinished()
                 var resultShown = false
                 val snapshot = session.dialogs.entries.toList()
@@ -130,22 +159,20 @@ internal object SharedStorageMigration {
                     }
                     if (host.isFinishing || host.isDestroyed) continue
                     if (!resultShown) {
-                        resultShown = true
-                        if (session.manual) {
-                            val message = result?.let { host.getString(it.message, it.detail) }
-                                ?: host.getString(R.string.manual_storage_failed)
-                            AlertDialog.Builder(host)
-                                .setTitle(R.string.manual_storage_title)
-                                .setMessage(message)
-                                .setPositiveButton(R.string.ok, null)
-                                .show().also {
-                                    (host as? ThemedActivity)?.trackHostedDialog(it)
-                                    HighRefreshRate.apply(it)
-                                }
-                        } else if (complete) Toast.makeText(host, R.string.public_storage_migration_done, Toast.LENGTH_LONG).show()
-                        else showFailureNotice(host)
+                        if (manualOutcome != null) {
+                            resultShown = showManualResultDialog(host, manualOutcome)
+                        } else if (complete) {
+                            Toast.makeText(host, R.string.public_storage_migration_done, Toast.LENGTH_LONG).show()
+                            resultShown = true
+                        } else {
+                            showFailureNotice(host)
+                            resultShown = true
+                        }
                     }
                     binding.onComplete()
+                }
+                if (manualOutcome != null && !resultShown) {
+                    pendingManualResult = manualOutcome
                 }
             }
         }, "AliceHub storage migration").start()

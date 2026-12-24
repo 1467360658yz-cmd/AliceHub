@@ -114,8 +114,15 @@ test('58-game modifier catalog covers all 41 System 4, 14 System 3.5, and 3 Syst
   assert.ok(sr.charGroups.some((g) => g.editKey === 'srCharEdit' && g.indexKey === 'charIdx'));
 
   const dd = getModifierSpec('xsystem4', 'dohnadohna');
-  assert.ok(dd.charGroups.some((g) => g.editKey === 'ddPlayerEdit' && g.indexKey === 'target'));
-  assert.ok(dd.charGroups.some((g) => g.editKey === 'ddWorkerEdit' && g.indexKey === 'index'));
+  const ddPlayers = dd.charGroups.find((g) => g.editKey === 'ddPlayerEdit' && g.indexKey === 'target');
+  const ddWorkers = dd.charGroups.find((g) => g.editKey === 'ddWorkerEdit' && g.indexKey === 'index');
+  assert.ok(ddPlayers);
+  assert.ok(ddWorkers);
+  assert.ok(ddPlayers.fields.some((f) => f.key === 'level'));
+  assert.ok(ddPlayers.fields.some((f) => f.key === 'alterPow'));
+  assert.ok(!ddPlayers.fields.some((f) => f.key === 'lv' || f.key === 'atk' || f.key === 'def'));
+  assert.ok(ddWorkers.fields.some((f) => f.key === 'technic' && ddWorkers.scopeKey === 'scope'));
+  assert.ok(ddWorkers.fields.some((f) => f.key === 'pill'));
 
   const s35Esc = getModifierSpec('xsystem35', 'escalayer');
   assert.ok(s35Esc && s35Esc.locksLocalized.length === 4);

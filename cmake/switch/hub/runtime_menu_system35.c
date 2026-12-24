@@ -613,7 +613,8 @@ static void ai35_apply_and_persist(void)
     char path[600];
     if (ai35_config_path(path, sizeof(path)))
         ai35_persist_json_bool_and_mode(path, s_ai35_enabled, s_ai35_inject_mode);
-    xsystem35_modifier_apply_action(s_ai35_enabled ? "sys35_ai_enabled=1" : "sys35_ai_enabled=0");
+    bool inject_enabled = s_ai35_enabled && s_ai35_inject_mode;
+    xsystem35_modifier_apply_action(inject_enabled ? "sys35_ai_enabled=1" : "sys35_ai_enabled=0");
     xsystem35_modifier_apply_action(s_ai35_enabled ? "sys35_text_capture=1" : "sys35_text_capture=0");
 }
 
