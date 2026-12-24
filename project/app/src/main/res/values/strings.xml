@@ -321,7 +321,7 @@
     <string name="font_setting_reset_default">Reset to default</string>
     <string name="font_setting_reset_done">Reset to the default value</string>
     <string name="font_settings_overflow_guard">Prevent text overflow</string>
-    <string name="font_settings_overflow_guard_desc">Wrap / shrink text automatically when a larger font would overflow the window (experimental)</string>
+    <string name="font_settings_overflow_guard_desc">Wrap / shrink text automatically when a larger font would overflow the window</string>
     <string name="font_settings_default_font_selected">Switched to the system default font</string>
     <string name="font_settings_saved_restart">Saved; takes effect on return to game or next launch</string>
     <string name="font_setting_size_applied">Font size set to %1$d%%; takes effect on return to game or next launch</string>

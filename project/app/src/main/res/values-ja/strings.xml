@@ -314,7 +314,7 @@
     <string name="font_setting_reset_default">標準に戻す</string>
     <string name="font_setting_reset_done">標準値に戻しました</string>
     <string name="font_settings_overflow_guard">文字のはみ出しを防ぐ</string>
-    <string name="font_settings_overflow_guard_desc">文字を大きくしたとき自動で折り返し・圧縮して、ウィンドウからはみ出さないようにします（実験的）</string>
+    <string name="font_settings_overflow_guard_desc">文字を大きくしたとき自動で折り返し・圧縮して、ウィンドウからはみ出さないようにします</string>
     <string name="font_settings_default_font_selected">システム標準フォントに切り替えました</string>
     <string name="font_settings_saved_restart">保存しました。ゲームに戻るか次回起動時に反映されます</string>
     <string name="font_setting_size_applied">文字サイズを %1$d%% に設定しました。ゲームに戻るか次回起動時に反映されます</string>

@@ -314,7 +314,7 @@
     <string name="font_setting_reset_default">恢复默认</string>
     <string name="font_setting_reset_done">已恢复默认值</string>
     <string name="font_settings_overflow_guard">防止文字溢出</string>
-    <string name="font_settings_overflow_guard_desc">放大字体时自动折行 / 压缩，避免文字超出窗口（实验性）</string>
+    <string name="font_settings_overflow_guard_desc">放大字体时自动折行 / 压缩，避免文字超出窗口</string>
     <string name="font_settings_default_font_selected">已切换为系统默认字体</string>
     <string name="font_settings_saved_restart">已保存，返回游戏或下次启动时生效</string>
     <string name="font_setting_size_applied">字体大小已设为 %1$d%%，返回游戏或下次启动时生效</string>
