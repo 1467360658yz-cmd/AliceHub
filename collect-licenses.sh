@@ -43,6 +43,12 @@ else
   cp "$build_dir/xz-prefix/src/xz/COPYING" "$dest_dir/xz"
 fi
 cp "$build_dir/libarchive-prefix/src/libarchive/COPYING" "$dest_dir/libarchive"
+if [ -f "$build_dir/mbedtls-prefix/src/mbedtls/LICENSE" ]; then
+  cp "$build_dir/mbedtls-prefix/src/mbedtls/LICENSE" "$dest_dir/mbedtls"
+fi
+cp "$source_dir/licenses/third_party/libsmb2.txt" "$dest_dir/libsmb2"
+cp "$source_dir/licenses/third_party/libnfs.txt" "$dest_dir/libnfs"
+cp "$source_dir/licenses/third_party/libssh2.txt" "$dest_dir/libssh2"
 
 xsystem4_deps_dir=$build_dir/xsystem4-prefix/src/xsystem4-build/_deps
 cp "$xsystem4_deps_dir/cglm-src/LICENSE" "$dest_dir/cglm"

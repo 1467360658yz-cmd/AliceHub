@@ -42,6 +42,33 @@ dependency(libarchive https://github.com/libarchive/libarchive/releases/download
   -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF -DENABLE_ICONV=OFF
   -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=ON -DENABLE_ZLIB=ON)
 ExternalProject_Add_StepDependencies(libarchive configure xz)
+dependency(mbedtls https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2 SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+  -DCMAKE_INSTALL_LIBDIR=lib
+  -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
+  -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+  -DMBEDTLS_FATAL_WARNINGS=OFF)
+dependency(libsmb2 https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+  -DLIB_SUFFIX= -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF
+  -DENABLE_LIBKRB5=OFF -DENABLE_GSSAPI=OFF -DENABLE_LIBDCERPC=OFF
+  -DENABLE_LIBQUIC=OFF -DENABLE_RDMA=OFF -DENABLE_OPENSSL=OFF)
+dependency(libnfs https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+  -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_TESTS=OFF -DENABLE_DOCUMENTATION=OFF
+  -DENABLE_UTILS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_MULTITHREADING=OFF
+  -DENABLE_NFS4_2=ON -DENABLE_TLS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=TRUE)
+dependency(libssh2 https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+  -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_STATIC_LIBS=ON -DBUILD_EXAMPLES=OFF
+  -DENABLE_ZLIB_COMPRESSION=OFF -DCRYPTO_BACKEND=mbedTLS
+  -DMBEDTLS_INCLUDE_DIR=${stage}/include
+  -DMBEDCRYPTO_LIBRARY=${stage}/lib/libmbedcrypto.a)
+ExternalProject_Add_StepDependencies(libssh2 configure mbedtls)
+ExternalProject_Add(alicehub_sync_transport
+  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../cmake/sync
+  CMAKE_ARGS ${common}
+    -DALICEHUB_SYNC_TLS_BACKEND=mbedTLS
+    -DALICEHUB_SYNC_BUILD_SHARED=OFF
+    -DALICEHUB_SYNC_INSTALL=ON
+  BUILD_ALWAYS YES)
+ExternalProject_Add_StepDependencies(alicehub_sync_transport configure mbedtls libsmb2 libnfs libssh2)
 dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
 ExternalProject_Add_StepDependencies(libvorbis configure libogg)
 dependency(libopus https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1

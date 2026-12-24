@@ -25,6 +25,7 @@ import {
   GamepadLayoutConfig,
   GlobalSettings,
   PerGameSettings,
+  SyncProtocol,
   TextEncoding,
   ThemeMode,
   UpscalerConfig,
@@ -84,6 +85,43 @@ interface RawGlobalSettings {
   webDavUsername?: string;
   webDavPassword?: string;
   webDavRemotePath?: string;
+  syncProtocol?: string;
+  syncSmbDomain?: string;
+  syncSshPrivateKey?: string;
+  syncTlsInsecure?: boolean;
+}
+
+function normalizeSyncProtocol(raw?: string, fallbackUrl?: string): SyncProtocol {
+  const clean: string = raw !== undefined ? raw.trim().toLowerCase() : '';
+  if (clean === 'smb' || clean === 'smb2' || clean === 'smb3') {
+    return 'smb';
+  }
+  if (clean === 'sftp' || clean === 'ssh') {
+    return 'sftp';
+  }
+  if (clean === 'ftp' || clean === 'ftps' || clean === 'ftpes') {
+    return 'ftp';
+  }
+  if (clean === 'nfs' || clean === 'nfs3' || clean === 'nfs4') {
+    return 'nfs';
+  }
+  if (clean === 'webdav') {
+    return 'webdav';
+  }
+  const u: string = fallbackUrl !== undefined ? fallbackUrl.trim().toLowerCase() : '';
+  if (u.startsWith('smb://')) {
+    return 'smb';
+  }
+  if (u.startsWith('sftp://')) {
+    return 'sftp';
+  }
+  if (u.startsWith('ftp://') || u.startsWith('ftps://') || u.startsWith('ftpes://')) {
+    return 'ftp';
+  }
+  if (u.startsWith('nfs://')) {
+    return 'nfs';
+  }
+  return 'webdav';
 }
 
 interface RawFontAdjustmentEntry {
@@ -430,7 +468,14 @@ export class SettingsService {
         webDavPassword: typeof parsed.webDavPassword === 'string' ? parsed.webDavPassword : '',
         webDavRemotePath: typeof parsed.webDavRemotePath === 'string' && parsed.webDavRemotePath.trim().length > 0
           ? parsed.webDavRemotePath.trim()
-          : defaults.webDavRemotePath
+          : defaults.webDavRemotePath,
+        syncProtocol: normalizeSyncProtocol(
+          typeof parsed.syncProtocol === 'string' ? parsed.syncProtocol : undefined,
+          typeof parsed.webDavUrl === 'string' ? parsed.webDavUrl : undefined
+        ),
+        syncSmbDomain: typeof parsed.syncSmbDomain === 'string' ? parsed.syncSmbDomain.trim() : '',
+        syncSshPrivateKey: typeof parsed.syncSshPrivateKey === 'string' ? parsed.syncSshPrivateKey : '',
+        syncTlsInsecure: parsed.syncTlsInsecure === true
       };
     } catch (_err) {
       this.globalCache = createDefaultGlobalSettings();
@@ -475,6 +520,10 @@ export class SettingsService {
     next.webDavUrl = next.webDavUrl.trim();
     next.webDavUsername = next.webDavUsername.trim();
     next.webDavRemotePath = next.webDavRemotePath.trim().length > 0 ? next.webDavRemotePath.trim() : '/AliceHub/Saves';
+    next.syncProtocol = normalizeSyncProtocol(next.syncProtocol, next.webDavUrl);
+    next.syncSmbDomain = next.syncSmbDomain.trim();
+    next.syncSshPrivateKey = next.syncSshPrivateKey.trim();
+    next.syncTlsInsecure = next.syncTlsInsecure === true;
     if (next.aiProviderPreset.trim().length === 0) {
       next.aiProviderPreset = 'deepseek';
     }

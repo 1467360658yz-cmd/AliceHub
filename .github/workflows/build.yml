@@ -125,10 +125,11 @@ jobs:
             build/arm64-v8a/.ninja_log
             build/arm64-v8a/.ninja_deps
             !build/arm64-v8a/archive_jni-prefix
+            !build/arm64-v8a/sync_jni-prefix
             !build/arm64-v8a/xsystem4-prefix
             !build/arm64-v8a/xsystem35-prefix
             !build/arm64-v8a/system3-prefix
-          key: android-native-v1-${{ runner.os }}-${{ env.ABI_NAMES }}-api${{ env.ANDROID_API_LEVEL }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('CMakeLists.txt', 'build-shared-libs.sh', 'cmake/patch-libsndfile-opus.cmake') }}
+          key: android-native-v1-${{ runner.os }}-${{ env.ABI_NAMES }}-api${{ env.ANDROID_API_LEVEL }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('CMakeLists.txt', 'build-shared-libs.sh', 'cmake/patch-libsndfile-opus.cmake', 'cmake/sync/**') }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-${{ env.ABI_NAMES }}-api${{ env.ANDROID_API_LEVEL }}-${{ steps.toolchain.outputs.id }}-
 
@@ -393,7 +394,8 @@ jobs:
             !ios/build/iphoneos/xsystem4-prefix
             !ios/build/iphoneos/xsystem35-prefix
             !ios/build/iphoneos/system3-prefix
-          key: ios-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/build-native.sh', 'ios/*.cmake', 'cmake/patch-libsndfile-opus.cmake') }}
+            !ios/build/iphoneos/alicehub_sync_transport-prefix
+          key: ios-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/build-native.sh', 'ios/*.cmake', 'cmake/patch-libsndfile-opus.cmake', 'cmake/sync/**') }}
           restore-keys: |
             ios-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
 
@@ -579,7 +581,7 @@ jobs:
           path: |
             build-macos-deps/stage
             build-macos-deps/*-prefix/src/*.tar.*
-          key: macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake') }}
+          key: macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake', 'cmake/sync/**') }}
           restore-keys: |
             macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-
             macos-deps-v1-${{ runner.os }}-${{ runner.arch }}-
@@ -695,7 +697,7 @@ jobs:
           path: |
             build-macos-deps/stage
             build-macos-deps/*-prefix/src/*.tar.*
-          key: macos-deps-v1-${{ runner.os }}-x86_64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake') }}
+          key: macos-deps-v1-${{ runner.os }}-x86_64-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/deps/CMakeLists.txt', 'cmake/macos/deps/patch-sdl-audio.py', 'cmake/patch-libsndfile-opus.cmake', 'cmake/sync/**') }}
           restore-keys: |
             macos-deps-v1-${{ runner.os }}-x86_64-${{ steps.toolchain.outputs.id }}-
             macos-deps-v1-${{ runner.os }}-x86_64-
@@ -1333,7 +1335,7 @@ jobs:
             !build/ohos-arm64-v8a/xsystem35-prefix
             !build/ohos-arm64-v8a/system3-prefix
             !build/ohos-arm64-v8a/alicehub_ohos-prefix
-          key: ohos-native-v1-${{ runner.os }}-${{ env.OHOS_CMDTOOLS_VERSION }}-${{ hashFiles('ohos/CMakeLists.txt', 'ohos/build-native.sh', 'ohos/*.cmake', 'cmake/patch-libsndfile-opus.cmake') }}
+          key: ohos-native-v1-${{ runner.os }}-${{ env.OHOS_CMDTOOLS_VERSION }}-${{ hashFiles('ohos/CMakeLists.txt', 'ohos/build-native.sh', 'ohos/*.cmake', 'cmake/patch-libsndfile-opus.cmake', 'cmake/sync/**') }}
           restore-keys: |
             ohos-native-v1-${{ runner.os }}-${{ env.OHOS_CMDTOOLS_VERSION }}-
 

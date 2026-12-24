@@ -107,8 +107,13 @@ struct HubSettingsView: View {
 
     private var webdavStatusLabel: String {
         if !webdavConfig.isConfigured { return localized("未配置") }
-        if !webdavConfig.enabled { return localized("已停用") }
-        return webdavConfig.autoSync ? localized("自动同步") : localized("手动同步")
+        let state: String
+        if !webdavConfig.enabled {
+            state = localized("已停用")
+        } else {
+            state = webdavConfig.autoSync ? localized("自动同步") : localized("手动同步")
+        }
+        return "\(webdavConfig.syncProtocol.displayName) · \(state)"
     }
 
     private func refreshWebDavStatus() {
@@ -258,7 +263,7 @@ struct HubSettingsView: View {
                                 .foregroundColor(HubTheme.primary)
                                 .frame(width: 42, height: 42).background(HubTheme.variant)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                            Text("WebDAV 存档同步").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
+                            Text("存档云同步").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
                             Spacer(minLength: 8)
                             Text(webdavStatusLabel)
                                 .font(.caption.weight(.medium))
@@ -464,6 +469,7 @@ private struct WebDavSettingsView: View {
     let canSync: Bool
     let onChanged: () -> Void
     @HubLocalizedText private var localized
+    @State private var syncProtocol: SyncProtocol = .webdav
     @State private var enabled = true
     @State private var autoSync = true
     @State private var syncAllGames = true
@@ -471,6 +477,9 @@ private struct WebDavSettingsView: View {
     @State private var serverUrl = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var smbDomain = ""
+    @State private var sshPrivateKey = ""
+    @State private var tlsInsecure = false
     @State private var remotePath = WebDavConfig.defaultRemotePath
     @State private var showPassword = false
     @State private var hasSavedConfig = false
@@ -485,6 +494,7 @@ private struct WebDavSettingsView: View {
         loadedOnce = true
         let cfg = WebDavSaveSync.loadConfig()
         hasSavedConfig = cfg.isConfigured
+        syncProtocol = cfg.syncProtocol
         enabled = cfg.isConfigured ? cfg.enabled : true
         autoSync = cfg.autoSync
         syncAllGames = cfg.syncAllGames
@@ -492,6 +502,9 @@ private struct WebDavSettingsView: View {
         serverUrl = cfg.serverUrl
         username = cfg.username
         password = cfg.password
+        smbDomain = cfg.smbDomain
+        sshPrivateKey = cfg.sshPrivateKey
+        tlsInsecure = cfg.tlsInsecure
         remotePath = cfg.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : cfg.remotePath
     }
 
@@ -505,8 +518,42 @@ private struct WebDavSettingsView: View {
             password: password,
             remotePath: trimmedPath.isEmpty ? WebDavConfig.defaultRemotePath : trimmedPath,
             syncAllGames: syncAllGames,
-            selectedGames: syncAllGames ? [] : Array(selectedGames).sorted()
+            selectedGames: syncAllGames ? [] : Array(selectedGames).sorted(),
+            syncProtocol: syncProtocol,
+            smbDomain: smbDomain.trimmingCharacters(in: .whitespacesAndNewlines),
+            sshPrivateKey: sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            tlsInsecure: tlsInsecure
         )
+    }
+
+    private func protocolColor(_ proto: SyncProtocol) -> Color {
+        switch proto {
+        case .smb: return Color(red: 0.10, green: 0.46, blue: 0.82)
+        case .sftp: return Color(red: 0.18, green: 0.49, blue: 0.20)
+        case .webdav: return Color(red: 0.96, green: 0.49, blue: 0.00)
+        case .ftp: return Color(red: 0.56, green: 0.14, blue: 0.67)
+        case .nfs: return Color(red: 0.00, green: 0.59, blue: 0.65)
+        }
+    }
+
+    private func protocolSymbol(_ proto: SyncProtocol) -> String {
+        switch proto {
+        case .smb: return "server.rack"
+        case .sftp: return "lock.fill"
+        case .webdav: return "globe"
+        case .ftp: return "tray.full.fill"
+        case .nfs: return "list.bullet.rectangle.fill"
+        }
+    }
+
+    private func protocolSubtitle(_ proto: SyncProtocol) -> String {
+        switch proto {
+        case .smb: return localized("Windows 共享、Mac 文件共享、Samba 与主流 NAS。")
+        case .sftp: return localized("SSH 文件传输：Linux 服务器、NAS 与开启远程登录的 Mac。")
+        case .webdav: return localized("群晖、威联通、坚果云等 WebDAV 服务器。")
+        case .ftp: return localized("FTP 与 FTPS 服务器、NAS 与主机空间。")
+        case .nfs: return localized("Linux、NAS 与 Unix 服务器的 NFS 网络文件系统。")
+        }
     }
 
     private func saveSettings() {
@@ -624,7 +671,47 @@ private struct WebDavSettingsView: View {
     var body: some View {
         List {
             Section {
-                Toggle("启用 WebDAV 同步", isOn: $enabled)
+                ForEach(SyncProtocol.uiOrder) { proto in
+                    Button {
+                        syncProtocol = proto
+                        feedbackText = nil
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: protocolSymbol(proto))
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(protocolColor(proto))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(proto.displayName)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(HubTheme.text)
+                                Text(protocolSubtitle(proto))
+                                    .font(.caption)
+                                    .foregroundColor(HubTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            if syncProtocol == proto {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(HubTheme.primary)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("同步协议")
+            } footer: {
+                Text("不确定？大多数局域网共享文件夹和 NAS 使用 SMB。")
+            }.listRowBackground(HubTheme.surface).disabled(busy)
+
+            Section {
+                Toggle("启用存档同步", isOn: $enabled)
                 Toggle("自动同步", isOn: $autoSync)
                 NavigationLink {
                     WebDavGamePickerView(
@@ -649,28 +736,57 @@ private struct WebDavSettingsView: View {
             Section("服务器") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("服务器地址").font(.caption).foregroundColor(HubTheme.secondary)
-                    TextField("", text: $serverUrl, prompt: Text(verbatim: "https://example.com/dav/"))
+                    TextField("", text: $serverUrl, prompt: Text(verbatim: syncProtocol.urlPlaceholder))
                         .disableAutocorrection(true).textInputAutocapitalization(.never)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("用户名").font(.caption).foregroundColor(HubTheme.secondary)
-                    TextField("", text: $username)
-                        .disableAutocorrection(true).textInputAutocapitalization(.never)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("密码").font(.caption).foregroundColor(HubTheme.secondary)
-                    HStack {
-                        if showPassword {
-                            TextField("", text: $password)
-                                .disableAutocorrection(true).textInputAutocapitalization(.never)
-                        } else {
-                            SecureField("", text: $password)
-                                .disableAutocorrection(true).textInputAutocapitalization(.never)
-                        }
-                        Button(localized(showPassword ? "隐藏密码" : "显示密码")) {
-                            showPassword.toggle()
-                        }.font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
+                if syncProtocol.supportsAuth {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("用户名").font(.caption).foregroundColor(HubTheme.secondary)
+                        TextField("", text: $username)
+                            .disableAutocorrection(true).textInputAutocapitalization(.never)
                     }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(syncProtocol == .sftp ? localized("密码 / 私钥口令") : localized("密码"))
+                            .font(.caption).foregroundColor(HubTheme.secondary)
+                        HStack {
+                            if showPassword {
+                                TextField("", text: $password)
+                                    .disableAutocorrection(true).textInputAutocapitalization(.never)
+                            } else {
+                                SecureField("", text: $password)
+                                    .disableAutocorrection(true).textInputAutocapitalization(.never)
+                            }
+                            Button(localized(showPassword ? "隐藏密码" : "显示密码")) {
+                                showPassword.toggle()
+                            }.font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
+                        }
+                    }
+                }
+                if syncProtocol.supportsSmbDomain {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("域 / 工作组（可选）").font(.caption).foregroundColor(HubTheme.secondary)
+                        TextField("", text: $smbDomain, prompt: Text(verbatim: "WORKGROUP"))
+                            .disableAutocorrection(true).textInputAutocapitalization(.never)
+                    }
+                }
+                if syncProtocol.supportsSshKey {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("SSH 私钥（可选）").font(.caption).foregroundColor(HubTheme.secondary)
+                            Spacer()
+                            if !sshPrivateKey.isEmpty {
+                                Button(localized("清除私钥")) { sshPrivateKey = "" }
+                                    .font(.caption.weight(.medium)).foregroundColor(HubTheme.primary)
+                            }
+                        }
+                        TextEditor(text: $sshPrivateKey)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(minHeight: 72, maxHeight: 120)
+                            .disableAutocorrection(true)
+                    }
+                }
+                if syncProtocol.supportsTlsInsecure {
+                    Toggle("允许自签名 TLS 证书", isOn: $tlsInsecure)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("远程路径").font(.caption).foregroundColor(HubTheme.secondary)
@@ -705,7 +821,7 @@ private struct WebDavSettingsView: View {
             }.listRowBackground(HubTheme.surface)
         }
         .listStyle(.insetGrouped).modifier(HubListStyle())
-        .navigationTitle("WebDAV 存档同步").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("存档云同步").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy)
         .onAppear { loadInitial() }
         .alert("清除配置", isPresented: $confirmClear) {

@@ -32,3 +32,4 @@ void alicehub_s3_set_ai_enabled(bool enabled, bool prefetch);
 void alicehub_s3_set_text_capture_enabled(bool enabled);
 char *alicehub_s3_poll_captured_text(int64_t after_seq);
 #include "modifier_api.h"
+#include "../../cmake/sync/sync_transport.h"

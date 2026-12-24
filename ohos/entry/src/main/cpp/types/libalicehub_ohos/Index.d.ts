@@ -116,3 +116,77 @@ export const writeLocalSaveMod: (path: string, modJson: string) => boolean;
 export const readGlobalSaveSummary: (globalPath: string, collectionPath: string) => string;
 export const writeGlobalSaveMod: (globalPath: string, collectionPath: string, modJson: string) => boolean;
 export const exportPcSaveFile: (srcPath: string, dstPath: string) => boolean;
+
+// Multi-protocol save sync transport (SMB2/3, SFTP, FTP/FTPS, NFSv3/v4)
+export interface NativeSyncResult {
+  ok: boolean;
+  code: number;
+  error: string;
+}
+
+export interface NativeSyncOpenResult {
+  ok: boolean;
+  code: number;
+  error: string;
+  sessionId: number;
+}
+
+export interface NativeSyncListResult {
+  ok: boolean;
+  code: number;
+  error: string;
+  notFound: boolean;
+  entriesJson: string;
+}
+
+export interface NativeSyncDownloadResult {
+  ok: boolean;
+  code: number;
+  error: string;
+  data: ArrayBuffer | null;
+}
+
+export interface NativeSyncUploadResult {
+  ok: boolean;
+  code: number;
+  error: string;
+  metaTag: string;
+  mtimeSec: number;
+}
+
+export const syncTestConnection: (
+  protocol: string,
+  serverUrl: string,
+  username: string,
+  password: string,
+  remotePath: string,
+  smbDomain: string,
+  sshPrivateKey: string,
+  tlsInsecure: boolean
+) => Promise<NativeSyncResult>;
+export const syncOpenSession: (
+  protocol: string,
+  serverUrl: string,
+  username: string,
+  password: string,
+  remotePath: string,
+  smbDomain: string,
+  sshPrivateKey: string,
+  tlsInsecure: boolean
+) => Promise<NativeSyncOpenResult>;
+export const syncCloseSession: (sessionId: number) => void;
+export const syncCancelSession: (sessionId: number) => void;
+export const syncEnsureDir: (sessionId: number, relDir: string) => Promise<NativeSyncResult>;
+export const syncListDir: (
+  sessionId: number,
+  relDir: string,
+  parentRel: string
+) => Promise<NativeSyncListResult>;
+export const syncDownload: (sessionId: number, relPath: string) => Promise<NativeSyncDownloadResult>;
+export const syncUpload: (
+  sessionId: number,
+  relPath: string,
+  data: ArrayBuffer,
+  expectedMetaTag: string,
+  createOnly: boolean
+) => Promise<NativeSyncUploadResult>;

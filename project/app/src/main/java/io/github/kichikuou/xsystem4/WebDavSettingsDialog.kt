@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.app.Dialog
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.TextUtils
@@ -107,6 +109,141 @@ internal object WebDavSettingsDialog {
             return Pair(row, sw)
         }
 
+        var selectedProtocol = initial.protocol
+
+        // 5-protocol picker card (SMB / SFTP / WebDAV / FTP / NFS)
+        root.addView(TextView(activity).apply {
+            setText(R.string.sync_protocols_section)
+            textSize = 12f
+            setTextColor(activity.getColor(R.color.ui_text_secondary))
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dpInt(activity, 6) }
+        })
+
+        val protocolCard = LinearLayout(activity).apply {
+            id = R.id.sync_protocol_picker
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(activity.getColor(R.color.ui_surface))
+                cornerRadius = UiKit.dpInt(activity, 14).toFloat()
+                setStroke(UiKit.dpInt(activity, 1), activity.getColor(R.color.ui_divider))
+            }
+            clipToOutline = true
+        }
+        val protocolRows = LinkedHashMap<SyncProtocol, Pair<LinearLayout, TextView>>()
+        fun protocolColor(p: SyncProtocol): Int = when (p) {
+            SyncProtocol.SMB -> Color.parseColor("#1976D2")
+            SyncProtocol.SFTP -> Color.parseColor("#2E7D32")
+            SyncProtocol.WEBDAV -> Color.parseColor("#F57C00")
+            SyncProtocol.FTP -> Color.parseColor("#8E24AA")
+            SyncProtocol.NFS -> Color.parseColor("#0097A7")
+        }
+        fun protocolBadgeText(p: SyncProtocol): String = when (p) {
+            SyncProtocol.SMB -> "SMB"
+            SyncProtocol.SFTP -> "SSH"
+            SyncProtocol.WEBDAV -> "DAV"
+            SyncProtocol.FTP -> "FTP"
+            SyncProtocol.NFS -> "NFS"
+        }
+        fun protocolDescRes(p: SyncProtocol): Int = when (p) {
+            SyncProtocol.SMB -> R.string.sync_proto_smb_desc
+            SyncProtocol.SFTP -> R.string.sync_proto_sftp_desc
+            SyncProtocol.WEBDAV -> R.string.sync_proto_webdav_desc
+            SyncProtocol.FTP -> R.string.sync_proto_ftp_desc
+            SyncProtocol.NFS -> R.string.sync_proto_nfs_desc
+        }
+
+        lateinit var applyProtocolSelection: (SyncProtocol) -> Unit
+
+        SyncProtocol.UI_ORDER.forEachIndexed { idx, proto ->
+            if (idx > 0) {
+                protocolCard.addView(View(activity).apply {
+                    setBackgroundColor(activity.getColor(R.color.ui_divider))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                        marginStart = UiKit.dpInt(activity, 54)
+                    }
+                })
+            }
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(
+                    UiKit.dpInt(activity, 12),
+                    UiKit.dpInt(activity, 9),
+                    UiKit.dpInt(activity, 12),
+                    UiKit.dpInt(activity, 9)
+                )
+                isClickable = true
+                isFocusable = true
+            }
+            val badge = TextView(activity).apply {
+                text = protocolBadgeText(proto)
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    setColor(protocolColor(proto))
+                    cornerRadius = UiKit.dpInt(activity, 9).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    UiKit.dpInt(activity, 34),
+                    UiKit.dpInt(activity, 34)
+                ).apply { marginEnd = UiKit.dpInt(activity, 10) }
+            }
+            val col = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = UiKit.dpInt(activity, 8)
+                }
+            }
+            col.addView(TextView(activity).apply {
+                text = proto.displayName
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(activity.getColor(R.color.ui_text_primary))
+            })
+            col.addView(TextView(activity).apply {
+                setText(protocolDescRes(proto))
+                textSize = 11.5f
+                setTextColor(activity.getColor(R.color.ui_text_secondary))
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val check = TextView(activity).apply {
+                text = "✓"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.accentOnSurface(activity, accent))
+                visibility = View.INVISIBLE
+            }
+            row.addView(badge)
+            row.addView(col)
+            row.addView(check)
+            row.setOnClickListener {
+                if (row.isEnabled) applyProtocolSelection(proto)
+            }
+            protocolRows[proto] = Pair(row, check)
+            protocolCard.addView(row)
+        }
+        root.addView(protocolCard)
+
+        root.addView(TextView(activity).apply {
+            setText(R.string.sync_proto_hint_smb)
+            textSize = 11.5f
+            setTextColor(activity.getColor(R.color.ui_text_secondary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = UiKit.dpInt(activity, 6)
+                bottomMargin = UiKit.dpInt(activity, 8)
+            }
+        })
+
         val (enableRow, switchEnable) = makeSwitchRow(
             R.string.webdav_enable,
             null,
@@ -179,7 +316,8 @@ internal object WebDavSettingsDialog {
         )
         root.addView(urlInput)
 
-        root.addView(makeFieldLabel(R.string.webdav_username))
+        val userLabel = makeFieldLabel(R.string.webdav_username)
+        root.addView(userLabel)
         val userInput = makeInput(
             R.string.webdav_username_hint,
             initial.username,
@@ -187,7 +325,8 @@ internal object WebDavSettingsDialog {
         )
         root.addView(userInput)
 
-        root.addView(makeFieldLabel(R.string.webdav_password))
+        val passLabel = makeFieldLabel(R.string.webdav_password)
+        root.addView(passLabel)
         val passRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -223,6 +362,63 @@ internal object WebDavSettingsDialog {
         passRow.addView(togglePassBtn)
         root.addView(passRow)
 
+        val smbDomainLabel = makeFieldLabel(R.string.sync_smb_domain)
+        val smbDomainInput = makeInput(
+            R.string.sync_smb_domain_hint,
+            initial.smbDomain,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        )
+        root.addView(smbDomainLabel)
+        root.addView(smbDomainInput)
+
+        val sshKeyHeader = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = gap }
+        }
+        sshKeyHeader.addView(TextView(activity).apply {
+            setText(R.string.sync_ssh_key)
+            textSize = 12f
+            setTextColor(activity.getColor(R.color.ui_text_secondary))
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val sshKeyInput = EditText(activity).apply {
+            setHint(R.string.sync_ssh_key_hint)
+            setText(initial.sshPrivateKey)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 2
+            maxLines = 4
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(activity.getColor(R.color.ui_text_primary))
+            setHintTextColor(activity.getColor(R.color.ui_text_tertiary))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val clearSshKeyBtn = TextView(activity).apply {
+            setText(R.string.sync_ssh_key_clear)
+            textSize = 12f
+            setTextColor(UiKit.accentOnSurface(activity, accent))
+            setPadding(UiKit.dpInt(activity, 8), UiKit.dpInt(activity, 4), 0, UiKit.dpInt(activity, 4))
+            setOnClickListener { sshKeyInput.setText("") }
+        }
+        sshKeyHeader.addView(clearSshKeyBtn)
+        root.addView(sshKeyHeader)
+        root.addView(sshKeyInput)
+
+        val (tlsInsecureRow, switchTlsInsecure) = makeSwitchRow(
+            R.string.sync_tls_insecure,
+            R.string.sync_tls_insecure_desc,
+            initial.tlsInsecure
+        )
+        root.addView(tlsInsecureRow)
+
         root.addView(makeFieldLabel(R.string.webdav_remote_path))
         val remotePathInput = makeInput(
             R.string.webdav_remote_path_hint,
@@ -230,6 +426,47 @@ internal object WebDavSettingsDialog {
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         )
         root.addView(remotePathInput)
+
+        val selectedBg = Color.argb(
+            26,
+            Color.red(accent),
+            Color.green(accent),
+            Color.blue(accent)
+        )
+        applyProtocolSelection = { proto ->
+            selectedProtocol = proto
+            for ((p, pair) in protocolRows) {
+                val (row, check) = pair
+                val isSel = (p == proto)
+                row.setBackgroundColor(if (isSel) selectedBg else Color.TRANSPARENT)
+                check.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
+            }
+            urlInput.setHint(
+                when (proto) {
+                    SyncProtocol.SMB -> R.string.sync_url_hint_smb
+                    SyncProtocol.SFTP -> R.string.sync_url_hint_sftp
+                    SyncProtocol.WEBDAV -> R.string.webdav_server_url_hint
+                    SyncProtocol.FTP -> R.string.sync_url_hint_ftp
+                    SyncProtocol.NFS -> R.string.sync_url_hint_nfs
+                }
+            )
+            val authVis = if (proto.supportsAuth) View.VISIBLE else View.GONE
+            userLabel.visibility = authVis
+            userInput.visibility = authVis
+            passLabel.visibility = authVis
+            passRow.visibility = authVis
+            passInput.setHint(
+                if (proto == SyncProtocol.SFTP) R.string.sync_password_hint_sftp else R.string.webdav_password_hint
+            )
+            val smbVis = if (proto.supportsSmbDomain) View.VISIBLE else View.GONE
+            smbDomainLabel.visibility = smbVis
+            smbDomainInput.visibility = smbVis
+            val sshVis = if (proto.supportsSshKey) View.VISIBLE else View.GONE
+            sshKeyHeader.visibility = sshVis
+            sshKeyInput.visibility = sshVis
+            tlsInsecureRow.visibility = if (proto.supportsTlsInsecure) View.VISIBLE else View.GONE
+        }
+        applyProtocolSelection(selectedProtocol)
 
         // Compact action buttons row (Test + Sync Now)
         val actionRow = LinearLayout(activity).apply {
@@ -304,7 +541,11 @@ internal object WebDavSettingsDialog {
                 .ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH },
             lastSyncTimeMs = initial.lastSyncTimeMs,
             syncAllGames = syncAllGames,
-            selectedGames = if (syncAllGames) emptySet() else LinkedHashSet(selectedGames)
+            selectedGames = if (syncAllGames) emptySet() else LinkedHashSet(selectedGames),
+            protocol = selectedProtocol,
+            smbDomain = smbDomainInput.text?.toString().orEmpty().trim(),
+            sshPrivateKey = sshKeyInput.text?.toString().orEmpty().trim(),
+            tlsInsecure = switchTlsInsecure.isChecked
         )
 
         var activeJob: Job? = null
@@ -314,9 +555,17 @@ internal object WebDavSettingsDialog {
             btnSyncNow.isEnabled = !busy
             gamesRow.isEnabled = !busy
             gamesRow.alpha = if (busy) 0.5f else 1f
+            for ((_, pair) in protocolRows) {
+                pair.first.isEnabled = !busy
+                pair.first.alpha = if (busy) 0.5f else 1f
+            }
             urlInput.isEnabled = !busy
             userInput.isEnabled = !busy
             passInput.isEnabled = !busy
+            smbDomainInput.isEnabled = !busy
+            sshKeyInput.isEnabled = !busy
+            clearSshKeyBtn.isEnabled = !busy
+            switchTlsInsecure.isEnabled = !busy
             remotePathInput.isEnabled = !busy
             switchEnable.isEnabled = !busy
             switchAuto.isEnabled = !busy

@@ -1249,7 +1249,87 @@ enum SaveSyncFolder {
     }
 }
 
-// MARK: - WebDAV Save Sync
+// MARK: - Multi-Protocol Cloud Save Sync (WebDAV / SMB / SFTP / FTP(S) / NFS)
+
+enum SyncProtocol: String, Codable, CaseIterable, Identifiable {
+    case webdav
+    case smb
+    case sftp
+    case ftp
+    case nfs
+
+    var id: String { rawValue }
+
+    static let uiOrder: [SyncProtocol] = [.smb, .sftp, .webdav, .ftp, .nfs]
+
+    var displayName: String {
+        switch self {
+        case .smb: return "SMB"
+        case .sftp: return "SFTP"
+        case .webdav: return "WebDAV"
+        case .ftp: return "FTP"
+        case .nfs: return "NFS"
+        }
+    }
+
+    var defaultScheme: String {
+        switch self {
+        case .smb: return "smb"
+        case .sftp: return "sftp"
+        case .webdav: return "https"
+        case .ftp: return "ftp"
+        case .nfs: return "nfs"
+        }
+    }
+
+    var urlPlaceholder: String {
+        switch self {
+        case .smb: return "smb://192.168.1.10/Share"
+        case .sftp: return "sftp://192.168.1.10:22"
+        case .webdav: return "https://example.com/dav/"
+        case .ftp: return "ftp://192.168.1.10:21"
+        case .nfs: return "nfs://192.168.1.10/export/saves"
+        }
+    }
+
+    var supportsAuth: Bool { self != .nfs }
+    var supportsSmbDomain: Bool { self == .smb }
+    var supportsSshKey: Bool { self == .sftp }
+    var supportsTlsInsecure: Bool { self == .ftp }
+
+    func normalizeServerUrl(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if self == .webdav {
+            return WebDavClient.normalizeServerUrl(trimmed)
+        }
+        let withScheme = trimmed.contains("://") ? trimmed : "\(defaultScheme)://\(trimmed)"
+        var out = withScheme
+        while out.hasSuffix("/") && !out.hasSuffix("://") {
+            out.removeLast()
+        }
+        return out
+    }
+
+    static func fromId(_ raw: String?) -> SyncProtocol {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "" {
+        case "smb", "smb2", "smb3": return .smb
+        case "sftp", "ssh": return .sftp
+        case "ftp", "ftps", "ftpes": return .ftp
+        case "nfs", "nfs3", "nfs4": return .nfs
+        default: return .webdav
+        }
+    }
+
+    static func fromUrl(_ url: String?) -> SyncProtocol {
+        let lower = url?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lower.hasPrefix("smb://") { return .smb }
+        if lower.hasPrefix("sftp://") { return .sftp }
+        if lower.hasPrefix("ftp://") || lower.hasPrefix("ftps://") || lower.hasPrefix("ftpes://") { return .ftp }
+        if lower.hasPrefix("nfs://") { return .nfs }
+        return .webdav
+    }
+}
 
 struct WebDavConfig: Codable, Equatable {
     static let defaultRemotePath = "/AliceHub/Saves"
@@ -1263,6 +1343,10 @@ struct WebDavConfig: Codable, Equatable {
     var lastSyncTime: TimeInterval = 0
     var syncAllGames: Bool = true
     var selectedGames: [String] = []
+    var syncProtocol: SyncProtocol = .webdav
+    var smbDomain: String = ""
+    var sshPrivateKey: String = ""
+    var tlsInsecure: Bool = false
 
     var isConfigured: Bool {
         !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1281,7 +1365,7 @@ struct WebDavConfig: Codable, Equatable {
     }
 
     func normalizedServerUrl() -> String {
-        WebDavClient.normalizeServerUrl(serverUrl)
+        syncProtocol.normalizeServerUrl(serverUrl)
     }
 
     func normalizedRemotePath() -> String {
@@ -1290,9 +1374,39 @@ struct WebDavConfig: Codable, Equatable {
     }
 
     func serverFingerprint() -> String {
-        let key = "\(normalizedServerUrl())|\(username.trimmingCharacters(in: .whitespacesAndNewlines))|\(normalizedRemotePath())"
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: String
+        if syncProtocol == .webdav {
+            key = "\(normalizedServerUrl())|\(user)|\(normalizedRemotePath())"
+        } else {
+            let domain = smbDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+            key = "\(syncProtocol.rawValue)|\(normalizedServerUrl())|\(user)|\(domain)|\(normalizedRemotePath())"
+        }
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return String(digest.prefix(16))
+    }
+}
+
+protocol RemoteSaveTransport: AnyObject {
+    func testConnection(remoteRoot: String) throws
+    func ensureDirectory(_ relativeDirPath: String, isCancelled: () -> Bool) throws
+    func listDirectory(_ relativeDirPath: String, parentRelPath: String, isCancelled: () -> Bool) throws -> [WebDavEntry]?
+    func download(_ relativeFilePath: String, expected: WebDavEntry, isCancelled: () -> Bool) throws -> Data
+    func upload(_ relativeFilePath: String, data: Data, expectedEtag: String?, createOnly: Bool,
+                isCancelled: () -> Bool) throws -> (etag: String?, lastModified: String?)
+}
+
+extension RemoteSaveTransport {
+    func ensureDirectory(_ relativeDirPath: String) throws {
+        try ensureDirectory(relativeDirPath, isCancelled: { false })
+    }
+
+    func listDirectory(_ relativeDirPath: String, isCancelled: () -> Bool = { false }) throws -> [WebDavEntry]? {
+        try listDirectory(relativeDirPath, parentRelPath: "", isCancelled: isCancelled)
+    }
+
+    func listDirectory(_ relativeDirPath: String, parentRelPath: String) throws -> [WebDavEntry]? {
+        try listDirectory(relativeDirPath, parentRelPath: parentRelPath, isCancelled: { false })
     }
 }
 
@@ -1328,7 +1442,7 @@ enum WebDavError: LocalizedError {
     }
 }
 
-final class WebDavClient {
+final class WebDavClient: RemoteSaveTransport {
     private static let propfindBody = Data(
         ("<?xml version=\"1.0\" encoding=\"utf-8\"?>"
             + "<D:propfind xmlns:D=\"DAV:\">"
@@ -1860,10 +1974,277 @@ final class WebDavClient {
     }
 }
 
+final class NativeSyncTransport: RemoteSaveTransport {
+    private let config: WebDavConfig
+    private let timeoutMs: Int32
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+    private var session: OpaquePointer?
+
+    private final class CancelBox {
+        let fn: () -> Bool
+        init(_ fn: @escaping () -> Bool) { self.fn = fn }
+    }
+
+    private static let cancelTrampoline: AliceSyncCancelFn = { ctx in
+        guard let ctx else { return false }
+        return Unmanaged<CancelBox>.fromOpaque(ctx).takeUnretainedValue().fn()
+    }
+
+    private static func copyCString(_ str: String, into buffer: UnsafeMutableRawBufferPointer) {
+        guard buffer.count > 0 else { return }
+        buffer.initializeMemory(as: UInt8.self, repeating: 0)
+        let bytes = Array(str.utf8)
+        let copyLen = min(bytes.count, buffer.count - 1)
+        if copyLen > 0 {
+            bytes.withUnsafeBytes { src in
+                if let base = src.baseAddress {
+                    buffer.copyMemory(from: UnsafeRawBufferPointer(start: base, count: copyLen))
+                }
+            }
+        }
+    }
+
+    private static func readCString<T>(_ value: T) -> String {
+        withUnsafeBytes(of: value) { raw in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return "" }
+            var len = 0
+            while len < raw.count && ptr[len] != 0 { len += 1 }
+            return String(decoding: UnsafeBufferPointer(start: ptr, count: len), as: UTF8.self)
+        }
+    }
+
+    private static func cProtocol(_ proto: SyncProtocol) -> AliceSyncProtocol {
+        switch proto {
+        case .webdav: return ALICE_SYNC_PROTO_WEBDAV
+        case .smb: return ALICE_SYNC_PROTO_SMB
+        case .sftp: return ALICE_SYNC_PROTO_SFTP
+        case .ftp: return ALICE_SYNC_PROTO_FTP
+        case .nfs: return ALICE_SYNC_PROTO_NFS
+        }
+    }
+
+    private func buildEndpoint(remoteRootOverride: String? = nil) -> AliceSyncEndpoint {
+        var ep = AliceSyncEndpoint()
+        ep.protocol = Self.cProtocol(config.syncProtocol)
+        withUnsafeMutableBytes(of: &ep.server_url) { Self.copyCString(config.normalizedServerUrl(), into: $0) }
+        withUnsafeMutableBytes(of: &ep.username) { Self.copyCString(config.username.trimmingCharacters(in: .whitespacesAndNewlines), into: $0) }
+        withUnsafeMutableBytes(of: &ep.password) { Self.copyCString(config.password, into: $0) }
+        let remotePath = remoteRootOverride.map { WebDavClient.normalizeRemotePath($0) } ?? config.normalizedRemotePath()
+        withUnsafeMutableBytes(of: &ep.remote_path) { Self.copyCString(remotePath, into: $0) }
+        withUnsafeMutableBytes(of: &ep.smb_domain) { Self.copyCString(config.smbDomain.trimmingCharacters(in: .whitespacesAndNewlines), into: $0) }
+        withUnsafeMutableBytes(of: &ep.ssh_private_key) { Self.copyCString(config.sshPrivateKey, into: $0) }
+        ep.tls_insecure = config.tlsInsecure
+        ep.timeout_ms = timeoutMs
+        return ep
+    }
+
+    private static func mapError(_ rc: AliceSyncResult, errBuf: [CChar], op: String) -> Error {
+        let msg = String(cString: errBuf).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch rc {
+        case ALICE_SYNC_ERR_AUTH:
+            return WebDavError.authenticationFailed(401)
+        case ALICE_SYNC_ERR_CONFLICT:
+            return WebDavError.httpStatus(412, op)
+        case ALICE_SYNC_ERR_CANCELLED:
+            return WebDavError.cancelled
+        case ALICE_SYNC_ERR_INVALID:
+            return msg.isEmpty ? WebDavError.invalidURL : WebDavError.network(msg)
+        default:
+            return WebDavError.network(msg.isEmpty ? hubText("服务器响应异常。") : msg)
+        }
+    }
+
+    private func requireSession(isCancelled: () -> Bool) throws -> OpaquePointer {
+        if isCancelled() { throw WebDavError.cancelled }
+        if let session { return session }
+        var ep = buildEndpoint()
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let box = CancelBox(isCancelled)
+        let opened = alice_sync_session_open(
+            &ep,
+            Self.cancelTrampoline,
+            Unmanaged.passUnretained(box).toOpaque(),
+            &err,
+            err.count
+        )
+        guard let opened else {
+            let msg = String(cString: err).trimmingCharacters(in: .whitespacesAndNewlines)
+            if msg.lowercased().contains("auth") || msg.contains("530") || msg.lowercased().contains("password") {
+                throw WebDavError.authenticationFailed(401)
+            }
+            throw WebDavError.network(msg.isEmpty ? hubText("服务器响应异常。") : msg)
+        }
+        session = opened
+        return opened
+    }
+#endif
+
+    init(config: WebDavConfig, timeout: TimeInterval = 15) throws {
+        guard config.isConfigured else { throw WebDavError.invalidURL }
+        self.config = config
+        self.timeoutMs = Int32(max(3000, Int(timeout * 1000)))
+    }
+
+    deinit {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        if let session {
+            alice_sync_session_close(session)
+        }
+#endif
+    }
+
+    func testConnection(remoteRoot: String) throws {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        var ep = buildEndpoint(remoteRootOverride: remoteRoot.isEmpty ? nil : remoteRoot)
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let rc = alice_sync_test(&ep, nil, nil, &err, err.count)
+        if rc != ALICE_SYNC_OK {
+            throw Self.mapError(rc, errBuf: err, op: "TEST")
+        }
+#else
+        throw WebDavError.network("Native sync transport unavailable in standalone test build")
+#endif
+    }
+
+    func ensureDirectory(_ relativeDirPath: String, isCancelled: () -> Bool) throws {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        let sess = try requireSession(isCancelled: isCancelled)
+        let clean = relativeDirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let box = CancelBox(isCancelled)
+        let rc = clean.withCString { cdir in
+            alice_sync_ensure_dir(sess, cdir, Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count)
+        }
+        if rc != ALICE_SYNC_OK {
+            throw Self.mapError(rc, errBuf: err, op: "MKCOL")
+        }
+#else
+        throw WebDavError.network("Native sync transport unavailable in standalone test build")
+#endif
+    }
+
+    func listDirectory(_ relativeDirPath: String, parentRelPath: String, isCancelled: () -> Bool) throws -> [WebDavEntry]? {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        let sess = try requireSession(isCancelled: isCancelled)
+        let cleanDir = relativeDirPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanParent = parentRelPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var list = AliceSyncEntryList()
+        defer { alice_sync_entry_list_free(&list) }
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let box = CancelBox(isCancelled)
+        let rc = cleanDir.withCString { cdir in
+            cleanParent.withCString { cparent in
+                alice_sync_list_dir(sess, cdir, cparent, &list, Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count)
+            }
+        }
+        if rc == ALICE_SYNC_ERR_NOT_FOUND { return nil }
+        if rc != ALICE_SYNC_OK {
+            throw Self.mapError(rc, errBuf: err, op: "LIST")
+        }
+        var out: [WebDavEntry] = []
+        out.reserveCapacity(list.count)
+        if let items = list.items {
+            for idx in 0..<list.count {
+                let item = items[idx]
+                let name = Self.readCString(item.name)
+                let rel = Self.readCString(item.rel_path)
+                let meta = Self.readCString(item.meta_tag)
+                let mtime = item.mtime_sec > 0 ? String(item.mtime_sec) : nil
+                out.append(WebDavEntry(
+                    name: name,
+                    relativePath: rel,
+                    isDirectory: item.is_dir,
+                    size: item.size,
+                    etag: meta.isEmpty ? nil : meta,
+                    lastModified: mtime
+                ))
+            }
+        }
+        return out
+#else
+        throw WebDavError.network("Native sync transport unavailable in standalone test build")
+#endif
+    }
+
+    func download(_ relativeFilePath: String, expected: WebDavEntry, isCancelled: () -> Bool) throws -> Data {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        let sess = try requireSession(isCancelled: isCancelled)
+        let clean = relativeFilePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var outPtr: UnsafeMutablePointer<UInt8>? = nil
+        var outLen: Int = 0
+        defer { if let outPtr { alice_sync_free(outPtr) } }
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let box = CancelBox(isCancelled)
+        let rc = clean.withCString { cpath in
+            alice_sync_download(
+                sess,
+                cpath,
+                Int(ALICE_SYNC_MAX_FILE_BYTES),
+                &outPtr,
+                &outLen,
+                Self.cancelTrampoline,
+                Unmanaged.passUnretained(box).toOpaque(),
+                &err,
+                err.count
+            )
+        }
+        if rc != ALICE_SYNC_OK {
+            throw Self.mapError(rc, errBuf: err, op: "GET")
+        }
+        let data = outPtr.map { Data(bytes: $0, count: outLen) } ?? Data()
+        if expected.size >= 0 && Int64(data.count) != expected.size {
+            throw WebDavError.network(hubText("服务器响应异常。"))
+        }
+        return data
+#else
+        throw WebDavError.network("Native sync transport unavailable in standalone test build")
+#endif
+    }
+
+    func upload(_ relativeFilePath: String, data: Data, expectedEtag: String?, createOnly: Bool,
+                isCancelled: () -> Bool) throws -> (etag: String?, lastModified: String?) {
+#if ALICEHUB_HAS_SYNC_TRANSPORT
+        let sess = try requireSession(isCancelled: isCancelled)
+        let clean = relativeFilePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var entry = AliceSyncEntry()
+        var err = [CChar](repeating: 0, count: Int(ALICE_SYNC_ERR_SIZE))
+        let box = CancelBox(isCancelled)
+        let expectedTag = expectedEtag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rc: AliceSyncResult = clean.withCString { cpath in
+            expectedTag.withCString { cexpected in
+                let expPtr: UnsafePointer<CChar>? = expectedTag.isEmpty ? nil : cexpected
+                if data.isEmpty {
+                    return alice_sync_upload(
+                        sess, cpath, nil, 0, expPtr, createOnly, &entry,
+                        Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count
+                    )
+                }
+                return data.withUnsafeBytes { raw in
+                    let ptr = raw.bindMemory(to: UInt8.self).baseAddress
+                    return alice_sync_upload(
+                        sess, cpath, ptr, data.count, expPtr, createOnly, &entry,
+                        Self.cancelTrampoline, Unmanaged.passUnretained(box).toOpaque(), &err, err.count
+                    )
+                }
+            }
+        }
+        if rc != ALICE_SYNC_OK {
+            throw Self.mapError(rc, errBuf: err, op: "PUT")
+        }
+        let meta = Self.readCString(entry.meta_tag)
+        let mtime = entry.mtime_sec > 0 ? String(entry.mtime_sec) : nil
+        return (meta.isEmpty ? nil : meta, mtime)
+#else
+        throw WebDavError.network("Native sync transport unavailable in standalone test build")
+#endif
+    }
+}
+
 enum WebDavSaveSync {
     private static let configFileName = "webdav_sync.json"
     private static let keychainService = "io.github.alicehub.webdav"
     private static let keychainAccount = "default"
+    private static let keychainSshKeyAccount = "ssh_private_key"
     private static let maxScanDepth = 16
     private static let diagnosticLogs: Set<String> = ["crash.log", "crash_history.log", "last_error.log"]
 
@@ -1877,6 +2258,10 @@ enum WebDavSaveSync {
         var lastSyncTime: TimeInterval
         var syncAllGames: Bool?
         var selectedGames: [String]?
+        var syncProtocol: String?
+        var smbDomain: String?
+        var sshPrivateKeyFallback: String?
+        var tlsInsecure: Bool?
     }
 
     struct ConflictEntry: Equatable, Identifiable {
@@ -1913,25 +2298,25 @@ enum WebDavSaveSync {
     }
 
     #if os(iOS) && canImport(Security)
-    private static func saveKeychainPassword(_ password: String) -> Bool {
+    private static func saveKeychainSecret(_ secret: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
-        guard !password.isEmpty else { return true }
+        guard !secret.isEmpty else { return true }
         var item = query
-        item[kSecValueData as String] = Data(password.utf8)
+        item[kSecValueData as String] = Data(secret.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func loadKeychainPassword() -> String? {
+    private static func loadKeychainSecret(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -1943,11 +2328,11 @@ enum WebDavSaveSync {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func deleteKeychainPassword() {
+    private static func deleteKeychainSecret(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
     }
@@ -1960,11 +2345,15 @@ enum WebDavSaveSync {
             return WebDavConfig()
         }
         var password = stored.passwordFallback ?? ""
+        var sshKey = stored.sshPrivateKeyFallback ?? ""
         #if os(iOS) && canImport(Security)
-        if support == nil, let kc = loadKeychainPassword() {
-            password = kc
+        if support == nil {
+            if let kc = loadKeychainSecret(account: keychainAccount) { password = kc }
+            if let sk = loadKeychainSecret(account: keychainSshKeyAccount) { sshKey = sk }
         }
         #endif
+        let proto = stored.syncProtocol.flatMap { $0.isEmpty ? nil : SyncProtocol.fromId($0) }
+            ?? SyncProtocol.fromUrl(stored.serverUrl)
         return WebDavConfig(
             enabled: stored.enabled,
             autoSync: stored.autoSync,
@@ -1974,7 +2363,11 @@ enum WebDavSaveSync {
             remotePath: stored.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : stored.remotePath,
             lastSyncTime: stored.lastSyncTime,
             syncAllGames: stored.syncAllGames ?? true,
-            selectedGames: (stored.selectedGames ?? []).filter { isSafeSegment($0) && !$0.hasPrefix(".") }
+            selectedGames: (stored.selectedGames ?? []).filter { isSafeSegment($0) && !$0.hasPrefix(".") },
+            syncProtocol: proto,
+            smbDomain: stored.smbDomain ?? "",
+            sshPrivateKey: sshKey,
+            tlsInsecure: stored.tlsInsecure ?? false
         )
     }
 
@@ -1982,13 +2375,21 @@ enum WebDavSaveSync {
         let normalizedUrl = config.normalizedServerUrl()
         let normalizedPath = config.normalizedRemotePath()
         let trimmedUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDomain = config.smbDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = config.sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSelected = Array(Set(config.selectedGames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { isSafeSegment($0) && !$0.hasPrefix(".") }))
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         var passwordFallback: String? = config.password
+        var sshKeyFallback: String? = trimmedKey.isEmpty ? nil : trimmedKey
         #if os(iOS) && canImport(Security)
-        if support == nil, saveKeychainPassword(config.password) {
-            passwordFallback = nil
+        if support == nil {
+            if saveKeychainSecret(config.password, account: keychainAccount) {
+                passwordFallback = nil
+            }
+            if saveKeychainSecret(trimmedKey, account: keychainSshKeyAccount) {
+                sshKeyFallback = nil
+            }
         }
         #endif
         let stored = StoredConfig(
@@ -2000,7 +2401,11 @@ enum WebDavSaveSync {
             remotePath: normalizedPath.isEmpty ? WebDavConfig.defaultRemotePath : normalizedPath,
             lastSyncTime: config.lastSyncTime,
             syncAllGames: config.syncAllGames,
-            selectedGames: cleanSelected
+            selectedGames: cleanSelected,
+            syncProtocol: config.syncProtocol.rawValue,
+            smbDomain: trimmedDomain.isEmpty ? nil : trimmedDomain,
+            sshPrivateKeyFallback: sshKeyFallback,
+            tlsInsecure: config.tlsInsecure
         )
         let url = configURL(support: support)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -2012,12 +2417,22 @@ enum WebDavSaveSync {
     static func clearConfig(support: URL? = nil) {
         try? FileManager.default.removeItem(at: configURL(support: support))
         #if os(iOS) && canImport(Security)
-        if support == nil { deleteKeychainPassword() }
+        if support == nil {
+            deleteKeychainSecret(account: keychainAccount)
+            deleteKeychainSecret(account: keychainSshKeyAccount)
+        }
         #endif
     }
 
+    private static func makeTransport(config: WebDavConfig, timeout: TimeInterval) throws -> RemoteSaveTransport {
+        if config.syncProtocol == .webdav {
+            return try WebDavClient(config: config, timeout: timeout)
+        }
+        return try NativeSyncTransport(config: config, timeout: timeout)
+    }
+
     static func testConnection(config: WebDavConfig) throws {
-        let client = try WebDavClient(config: config, timeout: 10)
+        let client = try makeTransport(config: config, timeout: 10)
         try client.testConnection(remoteRoot: config.normalizedRemotePath())
     }
 
@@ -2084,7 +2499,7 @@ enum WebDavSaveSync {
         return out
     }
 
-    private static func scanRemoteFiles(client: WebDavClient, remoteGamePath: String,
+    private static func scanRemoteFiles(client: RemoteSaveTransport, remoteGamePath: String,
                                         isCancelled: () -> Bool) throws -> [String: WebDavEntry] {
         var out: [String: WebDavEntry] = [:]
         func visit(_ dir: String, _ prefix: String, _ depth: Int) throws {
@@ -2292,7 +2707,7 @@ enum WebDavSaveSync {
 
         let root = documents ?? MacPaths.root
         let localDir = localDirectory ?? root.appendingPathComponent("Saves").appendingPathComponent(game)
-        let client = try WebDavClient(config: config, timeout: 10)
+        let client = try makeTransport(config: config, timeout: 10)
         return try syncGameInternal(
             client: client,
             config: config,
@@ -2344,7 +2759,7 @@ enum WebDavSaveSync {
                         isCancelled: () -> Bool = { false }) throws -> SaveSync.Summary {
         let config = configOverride ?? loadConfig(support: support)
         guard config.isConfigured else { throw WebDavError.invalidURL }
-        let client = try WebDavClient(config: config, timeout: 12)
+        let client = try makeTransport(config: config, timeout: 12)
         let root = documents ?? MacPaths.root
         let savesRoot = root.appendingPathComponent("Saves")
 
@@ -2468,7 +2883,7 @@ enum WebDavSaveSync {
         let parentParts = relPath.split(separator: "/").dropLast()
         let remoteParentDir = parentParts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parentParts.joined(separator: "/"))"
 
-        let client = try WebDavClient(config: config, timeout: 12)
+        let client = try makeTransport(config: config, timeout: 12)
         try client.ensureDirectory(remoteParentDir, isCancelled: isCancelled)
         let uploaded = try client.upload(
             remoteFilePath,
@@ -2528,7 +2943,7 @@ enum WebDavSaveSync {
         let remoteParentDir = parentParts.isEmpty ? remoteGamePath : "\(remoteGamePath)/\(parentParts.joined(separator: "/"))"
         let leaf = (relPath as NSString).lastPathComponent
 
-        let client = try WebDavClient(config: config, timeout: 12)
+        let client = try makeTransport(config: config, timeout: 12)
         guard let fresh = try client.listDirectory(remoteParentDir, isCancelled: isCancelled)?
             .first(where: { !$0.isDirectory && $0.name == leaf }) else {
             throw WebDavError.httpStatus(404, "GET")
@@ -2556,7 +2971,7 @@ enum WebDavSaveSync {
         deleteConflictCopies(root: localDir, relPath: relPath, recordedConflictRel: previousConflictFile)
     }
 
-    private static func syncGameInternal(client: WebDavClient, config: WebDavConfig,
+    private static func syncGameInternal(client: RemoteSaveTransport, config: WebDavConfig,
                                          game: String, localDir: URL,
                                          documents: URL, support: URL?,
                                          mode: SaveSync.Mode,

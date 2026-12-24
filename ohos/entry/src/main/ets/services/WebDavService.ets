@@ -2,7 +2,14 @@ import { http } from '@kit.NetworkKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { CancelToken, GlobalSettings, TransferProgressCallback } from '../model/Types';
+import alicehub, {
+  NativeSyncDownloadResult,
+  NativeSyncListResult,
+  NativeSyncOpenResult,
+  NativeSyncResult,
+  NativeSyncUploadResult
+} from 'libalicehub_ohos.so';
+import { CancelToken, GlobalSettings, SyncProtocol, TransferProgressCallback } from '../model/Types';
 import {
   computeFileSha256Sync,
   encodePathSegments,
@@ -39,6 +46,30 @@ interface RawWebDavResponse {
   statusCode: number;
   bodyText: string;
   bodyBytes: ArrayBuffer | null;
+}
+
+interface RawNativeSyncEntry {
+  name?: string;
+  relPath?: string;
+  isDir?: boolean;
+  size?: number;
+  mtimeSec?: number;
+  metaTag?: string;
+}
+
+export function syncProtocolLabel(protocol: SyncProtocol): string {
+  switch (protocol) {
+    case 'smb':
+      return 'SMB';
+    case 'sftp':
+      return 'SFTP';
+    case 'ftp':
+      return 'FTP';
+    case 'nfs':
+      return 'NFS';
+    default:
+      return 'WebDAV';
+  }
 }
 
 function encodeBasicAuth(user: string, pass: string): string {
@@ -351,6 +382,27 @@ export class WebDavService {
       ? settingsOverride
       : SettingsService.getInstance().getGlobalSettings();
     const baseUrl: string = normalizeWebDavUrl(settings.webDavUrl);
+    const proto: SyncProtocol = settings.syncProtocol !== undefined ? settings.syncProtocol : 'webdav';
+    if (proto !== 'webdav') {
+      if (baseUrl.length === 0) {
+        throw new Error('请填写有效的 ' + syncProtocolLabel(proto) + ' 服务器地址');
+      }
+      const remoteRoot: string = '/' + normalizeWebDavRemotePath(settings.webDavRemotePath);
+      const res: NativeSyncResult = await alicehub.syncTestConnection(
+        proto,
+        baseUrl,
+        settings.webDavUsername.trim(),
+        settings.webDavPassword,
+        remoteRoot,
+        settings.syncSmbDomain.trim(),
+        settings.syncSshPrivateKey,
+        settings.syncTlsInsecure === true
+      );
+      if (!res.ok) {
+        throw new Error(res.error.length > 0 ? res.error : syncProtocolLabel(proto) + ' 连接失败');
+      }
+      return syncProtocolLabel(proto) + ' 连接成功';
+    }
     if (baseUrl.length === 0 || (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://'))) {
       throw new Error('请填写有效的 WebDAV 服务器地址 (http:// 或 https://)');
     }
@@ -371,6 +423,218 @@ export class WebDavService {
       return 'WebDAV 连接成功 (HTTP ' + resp.statusCode.toString() + ')';
     }
     throw new Error('WebDAV 验证失败 (HTTP ' + resp.statusCode.toString() + ')');
+  }
+
+  private async listNativeRemoteRecursive(
+    sessionId: number,
+    remoteGameRel: string,
+    cancelToken?: CancelToken
+  ): Promise<WebDavRemoteEntry[]> {
+    const files: WebDavRemoteEntry[] = [];
+    const queue: string[] = [remoteGameRel];
+    const visited: Set<string> = new Set<string>();
+    while (queue.length > 0) {
+      if (cancelToken !== undefined) {
+        cancelToken.throwIfCancelled();
+      }
+      const dirRel: string = queue.shift() as string;
+      if (visited.has(dirRel)) {
+        continue;
+      }
+      visited.add(dirRel);
+      const relPrefix: string = dirRel === remoteGameRel ? '' : dirRel.substring(remoteGameRel.length + 1);
+      const res: NativeSyncListResult = await alicehub.syncListDir(sessionId, dirRel, relPrefix);
+      if (res.notFound) {
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(res.error.length > 0 ? res.error : '读取远程目录失败');
+      }
+      let parsed: RawNativeSyncEntry[] = [];
+      try {
+        parsed = JSON.parse(res.entriesJson) as RawNativeSyncEntry[];
+      } catch (_e) {
+        parsed = [];
+      }
+      for (let i = 0; i < parsed.length; i++) {
+        const item: RawNativeSyncEntry = parsed[i];
+        const name: string = item.name !== undefined ? item.name : '';
+        const relPath: string = item.relPath !== undefined ? item.relPath : '';
+        if (name.length === 0 || name.startsWith('.') || !isSafeRelativePath(relPath)) {
+          continue;
+        }
+        if (item.isDir === true) {
+          queue.push(dirRel + '/' + name);
+        } else {
+          files.push({
+            href: dirRel + '/' + name,
+            relativePath: relPath,
+            isDirectory: false,
+            contentLength: item.size !== undefined ? item.size : 0,
+            etag: item.metaTag !== undefined ? item.metaTag : '',
+            lastModifiedMs: item.mtimeSec !== undefined ? item.mtimeSec * 1000 : 0
+          });
+        }
+      }
+    }
+    return files;
+  }
+
+  private async syncGameSavesNative(
+    settings: GlobalSettings,
+    safeKey: string,
+    saveDir: string,
+    onProgress?: TransferProgressCallback,
+    cancelToken?: CancelToken
+  ): Promise<WebDavSyncSummary> {
+    const proto: SyncProtocol = settings.syncProtocol;
+    const protoName: string = syncProtocolLabel(proto);
+    const remoteRoot: string = normalizeWebDavRemotePath(settings.webDavRemotePath);
+    const remoteGameRel: string = remoteRoot + '/' + safeKey;
+    if (onProgress !== undefined) {
+      onProgress({ message: '正在连接 ' + protoName + ' 并检查远程目录…', completedBytes: 0, totalBytes: 0, percent: 10 });
+    }
+    const opened: NativeSyncOpenResult = await alicehub.syncOpenSession(
+      proto,
+      normalizeWebDavUrl(settings.webDavUrl),
+      settings.webDavUsername.trim(),
+      settings.webDavPassword,
+      '/' + remoteRoot,
+      settings.syncSmbDomain.trim(),
+      settings.syncSshPrivateKey,
+      settings.syncTlsInsecure === true
+    );
+    if (!opened.ok || opened.sessionId <= 0) {
+      throw new Error(opened.error.length > 0 ? opened.error : '连接 ' + protoName + ' 失败');
+    }
+    const sid: number = opened.sessionId;
+    const abortFn = (): void => {
+      alicehub.syncCancelSession(sid);
+    };
+    if (cancelToken !== undefined) {
+      cancelToken.onCancel(abortFn);
+    }
+    try {
+      const dirRes: NativeSyncResult = await alicehub.syncEnsureDir(sid, remoteGameRel);
+      if (!dirRes.ok) {
+        throw new Error(dirRes.error.length > 0 ? dirRes.error : '创建远程目录失败');
+      }
+      const remoteList: WebDavRemoteEntry[] = await this.listNativeRemoteRecursive(sid, remoteGameRel, cancelToken);
+      const remoteMap: Map<string, WebDavRemoteEntry> = new Map<string, WebDavRemoteEntry>();
+      for (let i = 0; i < remoteList.length; i++) {
+        remoteMap.set(remoteList[i].relativePath, remoteList[i]);
+      }
+      const localMap: Map<string, fs.Stat> = this.collectLocalSaves(saveDir);
+      const allPaths: Set<string> = new Set<string>();
+      remoteMap.forEach((_v: WebDavRemoteEntry, k: string) => allPaths.add(k));
+      localMap.forEach((_v: fs.Stat, k: string) => allPaths.add(k));
+      const ordered: string[] = Array.from(allPaths);
+      ordered.sort();
+
+      const summary: WebDavSyncSummary = { pushed: 0, pulled: 0, conflicts: 0, skipped: 0 };
+      const totalCount: number = Math.max(1, ordered.length);
+
+      for (let i = 0; i < ordered.length; i++) {
+        if (cancelToken !== undefined) {
+          cancelToken.throwIfCancelled();
+        }
+        const rel: string = ordered[i];
+        const localPath: string = joinPath(saveDir, rel);
+        const localStat: fs.Stat | undefined = localMap.get(rel);
+        const remoteEntry: WebDavRemoteEntry | undefined = remoteMap.get(rel);
+        const pct: number = Math.min(95, Math.max(15, Math.round(15 + (i / totalCount) * 80)));
+
+        if (onProgress !== undefined) {
+          onProgress({ message: '正在同步: ' + rel, completedBytes: i, totalBytes: ordered.length, percent: pct });
+        }
+
+        const remoteFileRel: string = remoteGameRel + '/' + rel;
+        if (localStat !== undefined && remoteEntry === undefined) {
+          const relParent: string = rel.includes('/') ? rel.substring(0, rel.lastIndexOf('/')) : '';
+          if (relParent.length > 0) {
+            const pRes: NativeSyncResult = await alicehub.syncEnsureDir(sid, remoteGameRel + '/' + relParent);
+            if (!pRes.ok) {
+              throw new Error(pRes.error.length > 0 ? pRes.error : '创建远程目录失败');
+            }
+          }
+          const bytes: ArrayBuffer = this.readLocalFileBytes(localPath);
+          const upRes: NativeSyncUploadResult = await alicehub.syncUpload(sid, remoteFileRel, bytes, '', false);
+          if (!upRes.ok) {
+            throw new Error('上传存档失败 (' + rel + '): ' + upRes.error);
+          }
+          summary.pushed += 1;
+        } else if (localStat === undefined && remoteEntry !== undefined) {
+          const dlRes: NativeSyncDownloadResult = await alicehub.syncDownload(sid, remoteFileRel);
+          if (!dlRes.ok || dlRes.data === null) {
+            throw new Error('下载存档失败 (' + rel + '): ' + dlRes.error);
+          }
+          this.writeLocalFileBytes(localPath, dlRes.data);
+          summary.pulled += 1;
+        } else if (localStat !== undefined && remoteEntry !== undefined) {
+          const localMs: number = localStat.mtime * 1000;
+          const remoteMs: number = remoteEntry.lastModifiedMs;
+          if (localStat.size === remoteEntry.contentLength && remoteMs > 0 && Math.abs(localMs - remoteMs) < 3000) {
+            summary.skipped += 1;
+            continue;
+          }
+          if (remoteMs > localMs + 2000) {
+            const dlRes: NativeSyncDownloadResult = await alicehub.syncDownload(sid, remoteFileRel);
+            if (dlRes.ok && dlRes.data !== null) {
+              const localSha: string = isFilePath(localPath) ? computeFileSha256Sync(localPath) : '';
+              const tmpPath: string = localPath + '.sync_tmp';
+              this.writeLocalFileBytes(tmpPath, dlRes.data);
+              const remoteSha: string = computeFileSha256Sync(tmpPath);
+              if (localSha === remoteSha) {
+                try {
+                  fs.unlinkSync(tmpPath);
+                } catch (_e) {
+                  // Ignore
+                }
+                summary.skipped += 1;
+              } else {
+                try {
+                  fs.renameSync(localPath, localPath + '.conflict.' + Date.now().toString());
+                } catch (_e) {
+                  // Ignore
+                }
+                fs.renameSync(tmpPath, localPath);
+                summary.pulled += 1;
+              }
+            }
+          } else {
+            const bytes: ArrayBuffer = this.readLocalFileBytes(localPath);
+            const upRes: NativeSyncUploadResult = await alicehub.syncUpload(
+              sid,
+              remoteFileRel,
+              bytes,
+              remoteEntry.etag,
+              false
+            );
+            if (!upRes.ok) {
+              hilog.warn(LOG_DOMAIN, LOG_TAG, 'Native upload %{public}s failed: %{public}s', rel, upRes.error);
+              summary.conflicts += 1;
+            } else {
+              summary.pushed += 1;
+            }
+          }
+        }
+      }
+
+      if (onProgress !== undefined) {
+        onProgress({
+          message: '同步完成',
+          completedBytes: ordered.length,
+          totalBytes: ordered.length,
+          percent: 100
+        });
+      }
+      return summary;
+    } finally {
+      if (cancelToken !== undefined) {
+        cancelToken.removeOnCancel(abortFn);
+      }
+      alicehub.syncCloseSession(sid);
+    }
   }
 
   private readLocalFileBytes(filePath: string): ArrayBuffer {
@@ -457,13 +721,17 @@ export class WebDavService {
   ): Promise<WebDavSyncSummary> {
     const settings: GlobalSettings = SettingsService.getInstance().getGlobalSettings();
     if (!this.isConfigured(settings)) {
-      throw new Error('请先在设置中配置 WebDAV 服务器地址与账号');
+      throw new Error('请先在设置中配置存档同步服务器地址');
     }
     const safeKey: string = gameSaveKey.trim().replace(/[\\/:*?"<>|]/g, '_');
     if (safeKey.length === 0) {
       throw new Error('无效的游戏存档标识');
     }
     ensureDirSync(saveDir);
+
+    if (settings.syncProtocol !== undefined && settings.syncProtocol !== 'webdav') {
+      return this.syncGameSavesNative(settings, safeKey, saveDir, onProgress, cancelToken);
+    }
 
     const remoteRoot: string = normalizeWebDavRemotePath(settings.webDavRemotePath);
     const remoteGameRel: string = remoteRoot + '/' + safeKey;
