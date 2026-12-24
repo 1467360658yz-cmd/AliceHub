@@ -40,7 +40,7 @@ public sealed partial class GameArtworkView : UserControl
         new(ArtworkCacheCapacity, ArtworkCacheKeyComparer.Instance);
     private static readonly LinkedList<(ArtworkCacheKey Key, DecodedBitmap Bitmap)> CacheLru = new();
 
-    private int _request;
+    private CancellationTokenSource? _load;
     private (string? LookupId, string? LocalPath, string? ExtractedIconPath) _lastLookup;
     private ArtworkCacheKey? _loadedKey;
 
@@ -53,13 +53,31 @@ public sealed partial class GameArtworkView : UserControl
             if (IsLoaded)
                 LoadArtwork();
         };
-        Unloaded += (_, _) => _request++;
+        Unloaded += (_, _) => _load?.Cancel();
     }
 
     private async void LoadArtwork()
     {
-        int request = ++_request;
+        _load?.Cancel();
+        using var source = new CancellationTokenSource();
+        _load = source;
+        try
+        {
+            await LoadArtworkAsync(source.Token);
+        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested)
+        {
+            // The card was recycled or left the viewport.
+        }
+        finally
+        {
+            if (ReferenceEquals(_load, source))
+                _load = null;
+        }
+    }
 
+    private async Task LoadArtworkAsync(CancellationToken cancellation)
+    {
         var lookup = DataContext switch
         {
             OnlineCatalogItem item => (item.Id, (string?)null, (string?)null),
@@ -96,9 +114,9 @@ public sealed partial class GameArtworkView : UserControl
         while (nextIndex < candidates.Length)
         {
             int start = nextIndex;
-            (int Index, ArtworkCacheKey Key, DecodedBitmap Bitmap)? resolved = await Task.Run(() =>
-                ResolveFirstArtworkAsync(candidates, start, MaxCachedPixelDimension));
-            if (request != _request)
+            (int Index, ArtworkCacheKey Key, DecodedBitmap Bitmap)? resolved = await GameArtwork.LoadAsync(
+                token => ResolveFirstArtworkAsync(candidates, start, MaxCachedPixelDimension, token), cancellation);
+            if (cancellation.IsCancellationRequested)
                 return;
             if (resolved is null)
             {
@@ -125,7 +143,7 @@ public sealed partial class GameArtworkView : UserControl
                     pixelStream.Write(decoded.BgraPixels, 0, decoded.BgraPixels.Length);
                 }
                 wb.Invalidate();
-                if (request == _request)
+                if (!cancellation.IsCancellationRequested)
                 {
                     _loadedKey = resolved.Value.Key;
                     ArtworkImage.Source = wb;
@@ -135,7 +153,7 @@ public sealed partial class GameArtworkView : UserControl
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or ArgumentException)
             {
-                if (request != _request)
+                if (cancellation.IsCancellationRequested)
                     return;
             }
         }
@@ -144,10 +162,12 @@ public sealed partial class GameArtworkView : UserControl
     private static async Task<(int Index, ArtworkCacheKey Key, DecodedBitmap Bitmap)?> ResolveFirstArtworkAsync(
         string?[] candidates,
         int startIndex,
-        int maxDimension)
+        int maxDimension,
+        CancellationToken cancellation)
     {
         for (int i = startIndex; i < candidates.Length; i++)
         {
+            cancellation.ThrowIfCancellationRequested();
             string? path = candidates[i];
             if (string.IsNullOrWhiteSpace(path))
                 continue;
@@ -162,7 +182,7 @@ public sealed partial class GameArtworkView : UserControl
                 if (TryGetCached(key, out DecodedBitmap? cached) && cached is not null)
                     return (i, key, cached);
 
-                DecodedBitmap? decoded = await DecodeArtworkAsync(path, maxDimension).ConfigureAwait(false);
+                DecodedBitmap? decoded = await DecodeArtworkAsync(path, maxDimension, cancellation).ConfigureAwait(false);
                 if (decoded is null)
                     continue;
 
@@ -224,27 +244,29 @@ public sealed partial class GameArtworkView : UserControl
         }
     }
 
-    private static async Task<DecodedBitmap?> DecodeArtworkAsync(string path, int maxDimension)
+    private static async Task<DecodedBitmap?> DecodeArtworkAsync(string path, int maxDimension, CancellationToken cancellation)
     {
         if (Path.GetExtension(path).Equals(".webp", StringComparison.OrdinalIgnoreCase))
         {
-            byte[] encoded = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            byte[] encoded = await File.ReadAllBytesAsync(path, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
             DecodedBitmap? webp = NativeWebP.Decode(encoded, maxDimension);
             if (webp is not null)
                 return webp;
 
             // Clean fallback: try Windows WIC WebP codec if engines/libwebp*.dll is absent.
-            return await DecodeWithWicAsync(path, maxDimension).ConfigureAwait(false);
+            return await DecodeWithWicAsync(path, maxDimension, cancellation).ConfigureAwait(false);
         }
 
-        return await DecodeWithWicAsync(path, maxDimension).ConfigureAwait(false);
+        return await DecodeWithWicAsync(path, maxDimension, cancellation).ConfigureAwait(false);
     }
 
-    private static async Task<DecodedBitmap?> DecodeWithWicAsync(string path, int maxDimension)
+    private static async Task<DecodedBitmap?> DecodeWithWicAsync(string path, int maxDimension, CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
         using FileStream fileStream = File.OpenRead(path);
         using IRandomAccessStream randomAccess = fileStream.AsRandomAccessStream();
-        BitmapDecoder decoder = await BitmapDecoder.CreateAsync(randomAccess).AsTask().ConfigureAwait(false);
+        BitmapDecoder decoder = await BitmapDecoder.CreateAsync(randomAccess).AsTask(cancellation).ConfigureAwait(false);
 
         uint srcW = decoder.PixelWidth;
         uint srcH = decoder.PixelHeight;
@@ -272,7 +294,7 @@ public sealed partial class GameArtworkView : UserControl
             BitmapAlphaMode.Premultiplied,
             transform,
             ExifOrientationMode.RespectExifOrientation,
-            ColorManagementMode.ColorManageToSRgb).AsTask().ConfigureAwait(false);
+            ColorManagementMode.ColorManageToSRgb).AsTask(cancellation).ConfigureAwait(false);
         byte[] pixels = provider.DetachPixelData();
 
         bool swapped = decoder.OrientedPixelWidth != decoder.PixelWidth;

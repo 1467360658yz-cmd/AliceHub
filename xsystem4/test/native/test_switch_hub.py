@@ -8408,6 +8408,7 @@ typedef struct HubApp {
     uint64_t artwork_clock;
     bool loaded_artwork;
     bool artwork_pending;
+    bool screen_anim_active;
 } HubApp;
 
 static int g_cover_loads;
@@ -8450,6 +8451,17 @@ int main(void)
         assert(visible_artwork(&app, i, key_lookup, "game", true) != NULL);
     }
     assert(g_cover_loads == 20);
+
+    /* Transition started after draw_frame_contents reset the per-frame budget. */
+    app.loaded_artwork = false;
+    app.screen_anim_active = true;
+    assert(visible_artwork(&app, 5, key_lookup, "game", true) != NULL);
+    assert(!app.artwork_pending);
+    assert(visible_artwork(&app, 20, key_lookup, "game", true) == NULL);
+    assert(visible_artwork(&app, 0, key_lookup, "cat", false) == NULL);
+    assert(app.artwork_pending && g_cover_loads == 20 && g_catalog_loads == 0);
+    app.screen_anim_active = false;
+    app.artwork_pending = false;
 
     /* 2. Browse all 173 catalog icons (exceeds 96-slot catalog cache) */
     for (size_t i = 0; i < 173; ++i) {

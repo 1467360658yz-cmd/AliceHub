@@ -75,6 +75,7 @@ try
         return failures == 0 ? 0 : 1;
     }
 
+    await ArtworkLoadChecks.RunAsync(Check);
     await System4GraphicsChecks.RunAsync(root, packagedAppDir, Check);
     InputProfileChecks.Run(root, Check);
     GameFontLaunchChecks.Run(root, Check);

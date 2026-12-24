@@ -29,9 +29,11 @@ Kirigami.ScrollablePage {
     }
     GridView {
         id: grid
+        reuseItems: true
         model: page.items
         cellWidth: Math.max(Kirigami.Units.gridUnit * 11, width / Math.max(1, Math.floor(width / (Kirigami.Units.gridUnit * 11))))
         cellHeight: Kirigami.Units.gridUnit * 12.5
+        cacheBuffer: cellHeight * 2
         delegate: Item {
             id: card
             required property var modelData

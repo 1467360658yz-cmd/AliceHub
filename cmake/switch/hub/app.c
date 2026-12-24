@@ -414,7 +414,9 @@ static const u16 *visible_artwork(HubApp *app, size_t index, HubArtworkKey looku
             victim = i;
         }
     }
-    if (app->loaded_artwork) {
+    /* A page turn can start inside hub_grid_art/hub_list_art, after the
+     * frame's load budget was set. Keep that first animation frame I/O free. */
+    if (app->loaded_artwork || app->screen_anim_active) {
         app->artwork_pending = true;
         return NULL;
     }

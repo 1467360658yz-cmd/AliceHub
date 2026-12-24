@@ -56,6 +56,7 @@ Kirigami.ScrollablePage {
 
     GridView {
         id: grid
+        reuseItems: true
         model: LibraryView
         readonly property real minColW: Kirigami.Units.gridUnit * 12
         readonly property int columns: Math.max(1, Math.min(8, Math.floor(Math.max(1, width) / minColW)))
