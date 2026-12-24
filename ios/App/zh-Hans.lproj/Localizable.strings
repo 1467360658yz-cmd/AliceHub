@@ -1478,12 +1478,12 @@
 
 "MOD UID 管理" = "MOD UID 管理";
 "UID：%@" = "UID：%@";
-"UID：未生成（首次启动日不落 MOD 时自动创建）" = "UID：未生成（首次启动日不落 MOD 时自动创建）";
+"UID：未生成" = "UID：未生成";
 "UID：AsraTest.ini 内容格式异常" = "UID：AsraTest.ini 内容格式异常";
 "UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入" = "UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入";
 "本地绑定缓存：已绑定（%@）" = "本地绑定缓存：已绑定（%@）";
 "本地绑定缓存：UID 不一致（%@）" = "本地绑定缓存：UID 不一致（%@）";
-"本地绑定缓存：未缓存 · 保存在 AsraTest.ini" = "本地绑定缓存：未缓存 · 保存在 AsraTest.ini";
+"本地绑定缓存：未缓存" = "本地绑定缓存：未缓存";
 "复制 UID" = "复制 UID";
 "编辑 / 导入 UID" = "编辑 / 导入 UID";
 "随机生成新 UID" = "随机生成新 UID";

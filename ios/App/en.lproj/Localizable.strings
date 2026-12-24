@@ -1534,12 +1534,12 @@
 
 "MOD UID 管理" = "MOD UID Manager";
 "UID：%@" = "UID: %@";
-"UID：未生成（首次启动日不落 MOD 时自动创建）" = "UID: Not generated (created on first MOD launch)";
+"UID：未生成" = "UID: Not generated";
 "UID：AsraTest.ini 内容格式异常" = "UID: AsraTest.ini has an invalid format";
 "UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入" = "UID: AsraTest.ini is a launch config (CodeName=); edits disabled";
 "本地绑定缓存：已绑定（%@）" = "Local bind cache: Bound (%@)";
 "本地绑定缓存：UID 不一致（%@）" = "Local bind cache: Mismatched (%@)";
-"本地绑定缓存：未缓存 · 保存在 AsraTest.ini" = "Local bind cache: Not cached · stored in AsraTest.ini";
+"本地绑定缓存：未缓存" = "Local bind cache: Not cached";
 "复制 UID" = "Copy UID";
 "编辑 / 导入 UID" = "Edit / Import UID";
 "随机生成新 UID" = "Generate Random UID";

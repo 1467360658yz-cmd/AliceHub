@@ -562,12 +562,12 @@
     <string name="mod_mgr_uid_title">MOD UID Manager</string>
     <string name="mod_mgr_uid_btn_manage">Manage</string>
     <string name="mod_mgr_uid_value_format">UID: %1$s</string>
-    <string name="mod_mgr_uid_unset">UID: Not generated (created on first MOD launch)</string>
+    <string name="mod_mgr_uid_unset">UID: Not generated</string>
     <string name="mod_mgr_uid_malformed">UID: AsraTest.ini has an invalid format</string>
     <string name="mod_mgr_uid_conflict">UID: AsraTest.ini is a launch config (CodeName=); edits disabled</string>
     <string name="mod_mgr_uid_bind_cached">Local bind cache: Bound (%1$s)</string>
     <string name="mod_mgr_uid_bind_mismatch">Local bind cache: Mismatched (%1$s)</string>
-    <string name="mod_mgr_uid_bind_none">Local bind cache: Not cached · stored in AsraTest.ini</string>
+    <string name="mod_mgr_uid_bind_none">Local bind cache: Not cached</string>
     <string name="mod_mgr_uid_btn_copy">Copy UID</string>
     <string name="mod_mgr_uid_btn_edit">Edit / Import</string>
     <string name="mod_mgr_uid_btn_generate">Generate</string>

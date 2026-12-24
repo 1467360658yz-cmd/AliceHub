@@ -291,9 +291,9 @@ internal static class OverlayDialog
                             ? T("UID：AsraTest.ini 内容格式异常",
                                 "UID: AsraTest.ini has an invalid format",
                                 "UID：AsraTest.ini の形式が不正です")
-                            : T("UID：未生成（首次启动日不落 MOD 时自动创建）",
-                                "UID: Not generated (created on first MOD launch)",
-                                "UID：未生成（MOD初回起動時に自動作成されます）");
+                            : T("UID：未生成",
+                                "UID: Not generated",
+                                "UID：未生成");
                 uidValueText.Text = uidDisplayLine;
                 if (uidEntrySummaryText is not null)
                     uidEntrySummaryText.Text = uidDisplayLine;
@@ -305,9 +305,9 @@ internal static class OverlayDialog
                         ? T($"本地绑定缓存：UID 不一致（{uidState.BoundUid}）",
                             $"Local bind cache: Mismatched ({uidState.BoundUid})",
                             $"ローカル連携キャッシュ：不一致（{uidState.BoundUid}）")
-                        : T("本地绑定缓存：未缓存 · 保存在 AsraTest.ini",
-                            "Local bind cache: Not cached · stored in AsraTest.ini",
-                            "ローカル連携キャッシュ：なし · AsraTest.ini に保存");
+                        : T("本地绑定缓存：未缓存",
+                            "Local bind cache: Not cached",
+                            "ローカル連携キャッシュ：なし");
 
                 if (uidOpenBtn is not null)
                     uidOpenBtn.IsEnabled = idle;

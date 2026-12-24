@@ -196,7 +196,7 @@ struct ModManagerView: View {
         if model.uidState.isMalformedUidFile {
             return localized("UID：AsraTest.ini 内容格式异常")
         }
-        return localized("UID：未生成（首次启动日不落 MOD 时自动创建）")
+        return localized("UID：未生成")
     }
 
     private func directorySwitchLabel(for game: Game) -> String {
@@ -324,7 +324,7 @@ private struct Rance10UidManagerView: View {
         if model.uidState.isMalformedUidFile {
             return localized("UID：AsraTest.ini 内容格式异常")
         }
-        return localized("UID：未生成（首次启动日不落 MOD 时自动创建）")
+        return localized("UID：未生成")
     }
 
     private var uidBindStatusText: String {
@@ -334,7 +334,7 @@ private struct Rance10UidManagerView: View {
         if let bound = model.uidState.boundUid {
             return localized("本地绑定缓存：UID 不一致（%@）", bound)
         }
-        return localized("本地绑定缓存：未缓存 · 保存在 AsraTest.ini")
+        return localized("本地绑定缓存：未缓存")
     }
 
     private func copyToClipboard(_ text: String) {

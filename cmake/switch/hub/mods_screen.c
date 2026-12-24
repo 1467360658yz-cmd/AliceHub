@@ -595,7 +595,7 @@ static HubItem uid_item(const void *unused, size_t i)
                      u->bound_uid);
         else
             snprintf(bind_detail, sizeof(bind_detail), "%s",
-                     hub_tr("本地绑定缓存：未缓存 · AsraTest.ini", "ローカル連携：なし · AsraTest.ini", "Local bind cache: None · AsraTest.ini"));
+                     hub_tr("本地绑定缓存：未缓存", "ローカル連携：なし", "Local bind cache: None"));
 #if defined(ALICEHUB_LINUX) && !defined(ALICEHUB_VITA)
         return (HubItem){
             u->has_uid ? hub_tr("复制当前 UID", "現在のUIDをコピー", "Copy current UID")

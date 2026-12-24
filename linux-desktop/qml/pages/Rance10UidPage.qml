@@ -94,9 +94,9 @@ Kirigami.ScrollablePage {
                                 ? I18n.tr("UID：AsraTest.ini 内容格式异常",
                                           "UID: AsraTest.ini has an invalid format",
                                           "UID：AsraTest.ini の形式が不正です")
-                                : I18n.tr("UID：未生成（首次启动日不落 MOD 时自动创建）",
-                                          "UID: Not generated (created on first MOD launch)",
-                                          "UID：未生成（MOD初回起動時に自動作成されます）")))
+                                : I18n.tr("UID：未生成",
+                                          "UID: Not generated",
+                                          "UID：未生成")))
                 }
                 QQC2.Label {
                     Layout.fillWidth: true
@@ -110,9 +110,9 @@ Kirigami.ScrollablePage {
                             ? I18n.tr("本地绑定缓存：UID 不一致（" + page.uidState.boundUid + "）",
                                       "Local bind cache: Mismatched (" + page.uidState.boundUid + ")",
                                       "ローカル連携キャッシュ：不一致（" + page.uidState.boundUid + "）")
-                            : I18n.tr("本地绑定缓存：未缓存 · 保存在 AsraTest.ini",
-                                      "Local bind cache: Not cached · stored in AsraTest.ini",
-                                      "ローカル連携キャッシュ：なし · AsraTest.ini に保存"))
+                            : I18n.tr("本地绑定缓存：未缓存",
+                                      "Local bind cache: Not cached",
+                                      "ローカル連携キャッシュ：なし"))
                 }
             }
         }

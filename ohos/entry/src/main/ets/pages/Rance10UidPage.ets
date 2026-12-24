@@ -105,7 +105,7 @@ struct Rance10UidPage {
     if (this.uidState.isMalformed) {
       return 'UID：AsraTest.ini 内容格式异常';
     }
-    return 'UID：未生成（首次启动日不落 MOD 时自动创建）';
+    return 'UID：未生成';
   }
 
   private bindStatusLine(): string {
@@ -115,7 +115,7 @@ struct Rance10UidPage {
     if (this.uidState.hasBound) {
       return '本地绑定缓存：UID 不一致（' + this.uidState.boundUid + '）';
     }
-    return '本地绑定缓存：未缓存 · 保存在 AsraTest.ini';
+    return '本地绑定缓存：未缓存';
   }
 
   private copyUid(): void {

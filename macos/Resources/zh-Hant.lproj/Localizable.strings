@@ -2852,8 +2852,8 @@
 	<string>MOD UID 管理</string>
 	<key>UID：%@</key>
 	<string>UID：%@</string>
-	<key>UID：未生成（首次启动日不落 MOD 时自动创建）</key>
-	<string>UID：未產生（首次啟動日不落 MOD 時自動建立）</string>
+	<key>UID：未生成</key>
+	<string>UID：未產生</string>
 	<key>UID：AsraTest.ini 内容格式异常</key>
 	<string>UID：AsraTest.ini 內容格式異常</string>
 	<key>UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入</key>
@@ -2862,8 +2862,8 @@
 	<string>本機綁定快取：已綁定（%@）</string>
 	<key>本地绑定缓存：UID 不一致（%@）</key>
 	<string>本機綁定快取：UID 不一致（%@）</string>
-	<key>本地绑定缓存：未缓存 · 保存在 AsraTest.ini</key>
-	<string>本機綁定快取：未快取 · 儲存在 AsraTest.ini</string>
+	<key>本地绑定缓存：未缓存</key>
+	<string>本機綁定快取：未快取</string>
 	<key>复制 UID</key>
 	<string>複製 UID</string>
 	<key>编辑 / 导入 UID</key>

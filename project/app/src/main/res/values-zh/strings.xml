@@ -555,12 +555,12 @@
     <string name="mod_mgr_uid_title">MOD UID 管理</string>
     <string name="mod_mgr_uid_btn_manage">管理</string>
     <string name="mod_mgr_uid_value_format">UID：%1$s</string>
-    <string name="mod_mgr_uid_unset">UID：未生成（首次启动日不落 MOD 时自动创建）</string>
+    <string name="mod_mgr_uid_unset">UID：未生成</string>
     <string name="mod_mgr_uid_malformed">UID：AsraTest.ini 内容格式异常</string>
     <string name="mod_mgr_uid_conflict">UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入</string>
     <string name="mod_mgr_uid_bind_cached">本地绑定缓存：已绑定（%1$s）</string>
     <string name="mod_mgr_uid_bind_mismatch">本地绑定缓存：UID 不一致（%1$s）</string>
-    <string name="mod_mgr_uid_bind_none">本地绑定缓存：未缓存 · 保存在 AsraTest.ini</string>
+    <string name="mod_mgr_uid_bind_none">本地绑定缓存：未缓存</string>
     <string name="mod_mgr_uid_btn_copy">复制 UID</string>
     <string name="mod_mgr_uid_btn_edit">编辑/导入</string>
     <string name="mod_mgr_uid_btn_generate">随机生成</string>

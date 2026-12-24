@@ -66,7 +66,7 @@ export struct ModManagerSheet {
     if (this.rance10Uid.isMalformed) {
       return 'AsraTest.ini 内容格式异常';
     }
-    return '未生成（首次启动日不落 MOD 时自动创建）';
+    return '未生成';
   }
 
   private rance10UidBadgeLabel(): string {
