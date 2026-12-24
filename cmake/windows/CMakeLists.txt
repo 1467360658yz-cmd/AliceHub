@@ -111,6 +111,7 @@ if(NOT (EXISTS "${_win_sync_stage}/lib/libmbedcrypto.a"
     DOWNLOAD_DIR "${_win_sync_dl}"
     URL https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
     URL_HASH SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+    PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${CMAKE_CURRENT_LIST_DIR}/patch-libsmb2-mingw.cmake"
     CMAKE_ARGS ${_win_sync_common}
       -DLIB_SUFFIX=
       -DENABLE_EXAMPLES=OFF
@@ -127,6 +128,7 @@ if(NOT (EXISTS "${_win_sync_stage}/lib/libmbedcrypto.a"
     DOWNLOAD_DIR "${_win_sync_dl}"
     URL https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
     URL_HASH SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+    PATCH_COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR> -P "${CMAKE_CURRENT_LIST_DIR}/patch-libnfs-mingw.cmake"
     CMAKE_ARGS ${_win_sync_common}
       -DCMAKE_INSTALL_LIBDIR=lib
       -DENABLE_TESTS=OFF

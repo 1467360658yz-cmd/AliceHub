@@ -830,7 +830,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build-windows/sync-stage
-          key: windows-sync-deps-v1-${{ runner.os }}-${{ hashFiles('cmake/windows/CMakeLists.txt') }}
+          key: windows-sync-deps-v1-${{ runner.os }}-${{ hashFiles('cmake/windows/CMakeLists.txt', 'cmake/windows/patch-*.cmake') }}
           restore-keys: |
             windows-sync-deps-v1-${{ runner.os }}-
 
