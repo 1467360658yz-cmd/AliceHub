@@ -210,6 +210,7 @@ static void unload_instance(struct RE_instance *instance)
 		RE_renderer_free_height_detector(instance->height_detector);
 		instance->height_detector = NULL;
 	}
+	instance->height_detector_failed = false;
 	if (instance->shadow_volume_instance) {
 		free_instance(instance->shadow_volume_instance);
 		instance->shadow_volume_instance = NULL;
@@ -478,6 +479,7 @@ static void reset_instance_gl(struct RE_instance *inst, struct archive *aar, enu
 {
 	if (!inst)
 		return;
+	inst->height_detector_failed = false;
 	if (inst->bone_transforms) {
 		inst->bone_transforms_texture = 0;
 		init_instance_bone_texture(inst);
@@ -1499,11 +1501,13 @@ bool RE_instance_calc_height_ex(struct RE_instance *instance, float x, float z, 
 	}
 
 	if (!instance->height_detector) {
-		if (!instance->plugin || !instance->plugin->renderer)
+		if (instance->height_detector_failed || !instance->plugin || !instance->plugin->renderer)
 			return false;
 		instance->height_detector = RE_renderer_create_height_detector(instance->plugin->renderer, instance->model);
-		if (!instance->height_detector)
+		if (!instance->height_detector) {
+			instance->height_detector_failed = true;
 			return false;
+		}
 	}
 
 	if (RE_renderer_detect_height(instance->height_detector, lx, lz, &y)) {

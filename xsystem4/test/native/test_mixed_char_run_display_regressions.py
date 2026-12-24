@@ -446,6 +446,8 @@ float gfx_render_text_mode(Texture *dst, float x, int y, char *msg, struct text_
     return gfx_size_text(ts, msg);
 }
 
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) { (void)dst;(void)mode;(void)rects;(void)count; }
 void parts_common_free_alpha_mask(struct parts_common *c) {
     if (c) { free(c->alpha_mask); c->alpha_mask = NULL; c->alpha_w = c->alpha_h = 0; }
 }

@@ -96,6 +96,20 @@ void parts_cproc_free_single_char_snap(struct parts_construction_process *cproc)
 	memset(cproc->single_char_display, 0, sizeof(cproc->single_char_display));
 }
 
+void parts_cproc_invalidate_build_cache(struct parts_construction_process *cproc)
+{
+	if (!cproc)
+		return;
+	cproc->built_valid = false;
+	cproc->built_tail = NULL;
+	cproc->built_is_rgb = false;
+	cproc->built_preserve_blur = false;
+	cproc->built_fresh_create_rgba = false;
+	cproc->built_has_text = false;
+	cproc->built_tex_handle = 0;
+	cproc->built_ctx_gen = 0;
+}
+
 void parts_add_cp_op(struct parts_construction_process *cproc, struct parts_cp_op *op)
 {
 	parts_cproc_free_single_char_snap(cproc);
@@ -112,8 +126,11 @@ void parts_cp_set_last_fill_full_size(int parts_no, int state, bool full_size)
 	struct parts_cp_op *last = NULL, *it;
 	TAILQ_FOREACH(it, &parts->states[state].cproc.ops, entry)
 		last = it;
-	if (last)
+	if (last) {
 		last->fill.full_size = true;
+		if (last == parts->states[state].cproc.built_tail)
+			parts_cproc_invalidate_build_cache(&parts->states[state].cproc);
+	}
 }
 
 bool parts_cp_add_v14(int parts_no, const struct parts_cp_v14 *src, int state)
@@ -1643,6 +1660,7 @@ bool parts_cproc_set_single_char_display(struct parts *parts,
 		return false;
 
 	struct parts_cp_single_char *snap = cproc->single_char_snap;
+	parts_cproc_invalidate_build_cache(cproc);
 	bool resume_pass = parts_render_pass_suspend();
 	glEnable(GL_BLEND);
 	glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
@@ -2179,10 +2197,128 @@ static bool build_v14(struct parts_construction_process *cproc, struct parts_cp_
 	return true;
 }
 
+static uint8_t cproc_clamp_u8(int v)
+{
+	if (v <= 0)
+		return 0;
+	if (v >= 255)
+		return 255;
+	return (uint8_t)v;
+}
+
+static bool cproc_op_to_fill_batch_mode(enum parts_cp_op_type type,
+		enum gfx_fill_rect_mode *mode_out)
+{
+	switch (type) {
+	case PARTS_CP_FILL:
+		*mode_out = GFX_FILL_RECT_RGB;
+		return true;
+	case PARTS_CP_FILL_AMAP:
+		*mode_out = GFX_FILL_RECT_AMAP;
+		return true;
+	case PARTS_CP_FILL_ALPHA_COLOR:
+		*mode_out = GFX_FILL_RECT_ALPHA_COLOR;
+		return true;
+	case PARTS_CP_FILL_WITH_ALPHA:
+		*mode_out = GFX_FILL_RECT_WITH_ALPHA;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool build_fill_run_batch(struct parts_construction_process *cproc,
+		struct parts_cp_op **op_cursor, enum gfx_fill_rect_mode mode)
+{
+	if (!cproc->common.texture.handle)
+		return false;
+	struct parts_cp_op *start = *op_cursor;
+	enum parts_cp_op_type type = start->type;
+	int run_len = 0;
+	struct parts_cp_op *last = start;
+	for (struct parts_cp_op *it = start; it && it->type == type; it = TAILQ_NEXT(it, entry)) {
+		run_len++;
+		last = it;
+	}
+
+	struct gfx_fill_rect stack_rects[256];
+	struct gfx_fill_rect *rects = (run_len <= (int)(sizeof(stack_rects) / sizeof(stack_rects[0])))
+		? stack_rects
+		: xmalloc((size_t)run_len * sizeof(*rects));
+
+	int idx = 0;
+	int tex_w = cproc->common.texture.w;
+	int tex_h = cproc->common.texture.h;
+	for (struct parts_cp_op *it = start; idx < run_len; it = TAILQ_NEXT(it, entry), idx++) {
+		const struct parts_cp_fill *f = &it->fill;
+		rects[idx] = (struct gfx_fill_rect){
+			.x = f->full_size ? 0 : f->x,
+			.y = f->full_size ? 0 : f->y,
+			.w = f->full_size ? tex_w : f->w,
+			.h = f->full_size ? tex_h : f->h,
+			.r = cproc_clamp_u8(f->r),
+			.g = cproc_clamp_u8(f->g),
+			.b = cproc_clamp_u8(f->b),
+			.a = cproc_clamp_u8(f->a),
+		};
+	}
+
+	gfx_fill_rects_batch(&cproc->common.texture, mode, rects, run_len);
+	if (rects != stack_rects)
+		free(rects);
+	*op_cursor = last;
+	return true;
+}
+
 bool parts_build_construction_process(struct parts *parts,
 		struct parts_construction_process *cproc)
 {
-	parts_frame_did_heavy_load = true;
+	struct parts_cp_op *first_op = TAILQ_FIRST(&cproc->ops);
+	bool starts_from_scratch = first_op &&
+		(first_op->type == PARTS_CP_CREATE ||
+		 first_op->type == PARTS_CP_CREATE_PIXEL_ONLY ||
+		 first_op->type == PARTS_CP_CG);
+	int cur_font_scale = parts_get_modifier_font_scale();
+	int cur_letter_spacing = gfx_get_letter_spacing_pct();
+	bool cur_overflow_guard = gfx_overflow_guard_enabled();
+
+	bool incremental = false;
+	struct parts_cp_op *start_op = first_op;
+	bool cache_matches = !cproc->needs_build &&
+		cproc->built_valid &&
+		starts_from_scratch &&
+		cproc->built_tail != NULL &&
+		cproc->common.texture.handle != 0 &&
+		gfx_remap_texture(&cproc->common.texture) &&
+		cproc->common.texture.handle == cproc->built_tex_handle &&
+		cproc->common.texture.ctx_gen == cproc->built_ctx_gen &&
+		(!cproc->built_has_text ||
+		 (!parts_uses_mixed_display_text() &&
+		  cproc->built_font_scale == cur_font_scale &&
+		  cproc->built_letter_spacing == cur_letter_spacing &&
+		  cproc->built_overflow_guard == cur_overflow_guard));
+	if (cache_matches) {
+		struct parts_cp_op *pending = TAILQ_NEXT(cproc->built_tail, entry);
+		if (!pending)
+			return true;
+		bool can_incremental = true;
+		for (struct parts_cp_op *scan = pending; scan; scan = TAILQ_NEXT(scan, entry)) {
+			if (scan->type == PARTS_CP_CREATE ||
+			    scan->type == PARTS_CP_CREATE_PIXEL_ONLY ||
+			    scan->type == PARTS_CP_CG ||
+			    cproc_op_is_text(scan->type)) {
+				can_incremental = false;
+				break;
+			}
+		}
+		if (can_incremental) {
+			incremental = true;
+			start_op = pending;
+		}
+	}
+
+	if (!incremental)
+		parts_frame_did_heavy_load = true;
 	cproc->needs_build = false;
 	parts_common_free_alpha_mask(&cproc->common);
 	bool resume_pass = parts_render_pass_suspend();
@@ -2190,13 +2326,14 @@ bool parts_build_construction_process(struct parts *parts,
 	glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
 	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
 	bool ok = false;
-	bool is_rgb_tex = false;
-	bool preserve_blur_target = false;
-	bool fresh_create_rgba = false;
-	struct parts_cp_op *first_op = TAILQ_FIRST(&cproc->ops);
-	if (first_op && (first_op->type == PARTS_CP_CREATE ||
-	                 first_op->type == PARTS_CP_CREATE_PIXEL_ONLY ||
-	                 first_op->type == PARTS_CP_CG)) {
+	bool is_rgb_tex = incremental ? cproc->built_is_rgb : false;
+	bool preserve_blur_target = incremental ? cproc->built_preserve_blur : false;
+	bool fresh_create_rgba = incremental ? cproc->built_fresh_create_rgba : false;
+	bool has_text = incremental ? cproc->built_has_text : false;
+	struct parts_cp_op *last_op = incremental ? cproc->built_tail : NULL;
+	if (incremental) {
+		gfx_begin_draw_target(&cproc->common.texture);
+	} else if (starts_from_scratch) {
 		cproc->needs_pixel_snapshot = false;
 	} else if (first_op && cproc->common.texture.handle) {
 		preserve_blur_target = true;
@@ -2205,8 +2342,8 @@ bool parts_build_construction_process(struct parts *parts,
 	struct cproc_text_box stack_text_boxes[32];
 	struct cproc_text_box *text_boxes = NULL;
 	int nr_text_boxes = 0;
-	if (gfx_overflow_guard_enabled() &&
-			(parts_get_modifier_font_scale() > 100 || gfx_get_letter_spacing_pct() > 100)) {
+	if (!incremental && cur_overflow_guard &&
+			(cur_font_scale > 100 || cur_letter_spacing > 100)) {
 		int text_op_count = 0;
 		struct parts_cp_op *scan;
 		TAILQ_FOREACH(scan, &cproc->ops, entry) {
@@ -2215,8 +2352,7 @@ bool parts_build_construction_process(struct parts *parts,
 				text_op_count++;
 		}
 		if (text_op_count > 1) {
-			int ls_pct = gfx_get_letter_spacing_pct();
-			float ls_scale = ls_pct > 100 ? (float)ls_pct / 100.0f : 1.0f;
+			float ls_scale = cur_letter_spacing > 100 ? (float)cur_letter_spacing / 100.0f : 1.0f;
 			text_boxes = (text_op_count <= (int)(sizeof(stack_text_boxes) / sizeof(stack_text_boxes[0])))
 				? stack_text_boxes
 				: xmalloc((size_t)text_op_count * sizeof(*text_boxes));
@@ -2242,10 +2378,20 @@ bool parts_build_construction_process(struct parts *parts,
 		}
 	}
 	int nr_text_overrides = 0;
-	char **text_overrides = cproc_build_mixed_text_overrides(cproc, &nr_text_overrides);
+	char **text_overrides = incremental ? NULL : cproc_build_mixed_text_overrides(cproc, &nr_text_overrides);
 	int text_op_cursor = 0;
-	struct parts_cp_op *op;
-	TAILQ_FOREACH(op, &cproc->ops, entry) {
+	for (struct parts_cp_op *op = start_op; op; op = TAILQ_NEXT(op, entry)) {
+		enum gfx_fill_rect_mode batch_mode;
+		if (cproc_op_to_fill_batch_mode(op->type, &batch_mode)) {
+			struct parts_cp_op *next = TAILQ_NEXT(op, entry);
+			if (next && next->type == op->type) {
+				fresh_create_rgba = false;
+				if (!build_fill_run_batch(cproc, &op, batch_mode))
+					goto done;
+				last_op = op;
+				continue;
+			}
+		}
 		switch (op->type) {
 		case PARTS_CP_CREATE:
 			is_rgb_tex = false;
@@ -2349,6 +2495,7 @@ bool parts_build_construction_process(struct parts *parts,
 			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
 				? text_overrides[text_op_cursor] : NULL;
 			text_op_cursor++;
+			has_text = true;
 			fresh_create_rgba = false;
 			if (!build_text_ex(cproc, &op->text, RENDER_BLENDED, text_boxes, nr_text_boxes, disp_ov))
 				goto done;
@@ -2358,6 +2505,7 @@ bool parts_build_construction_process(struct parts *parts,
 			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
 				? text_overrides[text_op_cursor] : NULL;
 			text_op_cursor++;
+			has_text = true;
 			// Clear an unpainted Create() canvas to transparent so margins past the
 			// rendered text width (e.g. fractional .fnl widths in Rance 01 EN) do not
 			// remain opaque black from build_create().
@@ -2375,6 +2523,7 @@ bool parts_build_construction_process(struct parts *parts,
 			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
 				? text_overrides[text_op_cursor] : NULL;
 			text_op_cursor++;
+			has_text = true;
 			if (fresh_create_rgba && cproc->common.texture.handle) {
 				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
 						cproc->common.texture.w, cproc->common.texture.h,
@@ -2389,6 +2538,7 @@ bool parts_build_construction_process(struct parts *parts,
 			const char *disp_ov = (text_overrides && text_op_cursor < nr_text_overrides)
 				? text_overrides[text_op_cursor] : NULL;
 			text_op_cursor++;
+			has_text = true;
 			if (fresh_create_rgba && cproc->common.texture.handle) {
 				gfx_fill_with_alpha(&cproc->common.texture, 0, 0,
 						cproc->common.texture.w, cproc->common.texture.h,
@@ -2443,8 +2593,10 @@ bool parts_build_construction_process(struct parts *parts,
 				goto done;
 			break;
 		}
+		last_op = op;
 	}
-	cproc_capture_single_char_snap(cproc);
+	if (!incremental)
+		cproc_capture_single_char_snap(cproc);
 	parts_dirty(parts);
 	ok = true;
 done:
@@ -2458,6 +2610,21 @@ done:
 	gfx_end_draw_target();
 	if (ok && is_rgb_tex)
 		cproc->common.texture.opaque = true;
+	if (ok && starts_from_scratch && last_op && cproc->common.texture.handle) {
+		cproc->built_valid = true;
+		cproc->built_tail = last_op;
+		cproc->built_is_rgb = is_rgb_tex;
+		cproc->built_preserve_blur = preserve_blur_target;
+		cproc->built_fresh_create_rgba = fresh_create_rgba;
+		cproc->built_has_text = has_text;
+		cproc->built_font_scale = cur_font_scale;
+		cproc->built_letter_spacing = cur_letter_spacing;
+		cproc->built_overflow_guard = cur_overflow_guard;
+		cproc->built_tex_handle = cproc->common.texture.handle;
+		cproc->built_ctx_gen = cproc->common.texture.ctx_gen;
+	} else {
+		parts_cproc_invalidate_build_cache(cproc);
+	}
 	parts_render_pass_resume(resume_pass);
 	return ok;
 }
@@ -2540,6 +2707,7 @@ static bool build_explicit_construction_process(struct parts *parts,
 	if (game_okusama && parts_v2 && TAILQ_EMPTY(&cproc->ops)) {
 		cproc->needs_build = false;
 		cproc->needs_pixel_snapshot = false;
+		parts_cproc_invalidate_build_cache(cproc);
 		gfx_delete_texture(&cproc->common.texture);
 		parts_common_free_alpha_mask(&cproc->common);
 		parts_set_dims(parts, &cproc->common, 0, 0);
@@ -2570,6 +2738,7 @@ bool PE_BuildPartsConstructionProcessThread(int parts_no, int state)
 	if (!cproc_determine_dims(cproc, &w, &h))
 		return build_explicit_construction_process(parts, cproc);
 
+	parts_cproc_invalidate_build_cache(cproc);
 	gfx_delete_texture(&cproc->common.texture);
 	parts_common_free_alpha_mask(&cproc->common);
 	parts_set_dims(parts, &cproc->common, w, h);
@@ -2583,6 +2752,7 @@ bool parts_clear_construction_process(struct parts_construction_process *cproc)
 {
 	cproc->needs_build = false;
 	cproc->needs_pixel_snapshot = false;
+	parts_cproc_invalidate_build_cache(cproc);
 	parts_cproc_free_single_char_snap(cproc);
 	while (!TAILQ_EMPTY(&cproc->ops)) {
 		struct parts_cp_op *op = TAILQ_FIRST(&cproc->ops);

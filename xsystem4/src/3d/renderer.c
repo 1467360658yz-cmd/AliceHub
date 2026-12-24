@@ -1104,7 +1104,7 @@ static void render_model(struct RE_instance *inst, struct RE_renderer *r, enum d
 	if (inst->local_transform_needs_update)
 		RE_instance_update_local_transform(inst);
 
-	bool draw_shadow = inst->draw_shadow && inst->plugin->shadow_mode;
+	bool draw_shadow = inst->draw_shadow && inst->plugin->shadow_mode && r->frame_uniforms.shadow_map_valid;
 	bool cull_meshes = r->cam_frustum_valid && model->nr_meshes > 1;
 	bool xform_uploaded[NR_REIGN_PROGRAMS] = { false, false };
 
@@ -1521,6 +1521,7 @@ static void render_billboard(struct RE_instance *inst, struct RE_renderer *r, ma
 	}
 	re_bind_vao(r, r->billboard_instance_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, r->billboard_instance_attr_buffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), NULL, GL_STREAM_DRAW);
 	glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 
@@ -2008,18 +2009,18 @@ static int build_shadow_cam_planes(const float cam_frustum[6][4], vec3 light_dir
 	return nr;
 }
 
-static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transform)
+static bool render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transform)
 {
 	bool has_shadow_frustum = calc_shadow_light_transform(plugin, light_space_transform);
 	if (!has_shadow_frustum) {
-		// No shadow casters, but proceed anyway to clear the shadow texture.
 		glm_mat4_identity(light_space_transform);
+		return false;
 	}
 
 	struct RE_renderer *r = plugin->renderer;
 
 	float light_frustum[6][4];
-	bool light_frustum_valid = has_shadow_frustum && extract_frustum_planes(light_space_transform, light_frustum);
+	bool light_frustum_valid = extract_frustum_planes(light_space_transform, light_frustum);
 	float shadow_cam_planes[6][4];
 	int nr_shadow_cam_planes = r->cam_frustum_valid
 		? build_shadow_cam_planes(r->cam_frustum, plugin->shadow_map_light_dir, shadow_cam_planes)
@@ -2080,6 +2081,7 @@ static void render_shadow_map(struct RE_plugin *plugin, mat4 light_space_transfo
 
 	glDisable(GL_DEPTH_TEST);
 	glUseProgram(0);
+	return true;
 }
 
 static void render_outlines(struct RE_plugin *plugin, mat4 view_transform)
@@ -2472,8 +2474,9 @@ void RE_render(struct sact_sprite *sp)
 	}
 
 	mat4 shadow_transform;
+	bool shadow_map_valid = false;
 	if (plugin->shadow_mode)
-		render_shadow_map(plugin, shadow_transform);
+		shadow_map_valid = render_shadow_map(plugin, shadow_transform);
 	else
 		glm_mat4_identity(shadow_transform);
 
@@ -2555,6 +2558,7 @@ void RE_render(struct sact_sprite *sp)
 	memcpy(r->frame_uniforms.proj_transform, plugin->proj_transform[0], sizeof(r->frame_uniforms.proj_transform));
 	memcpy(r->frame_uniforms.shadow_transform, shadow_transform[0], sizeof(r->frame_uniforms.shadow_transform));
 	r->frame_uniforms.shadow_bias = plugin->shadow_bias;
+	r->frame_uniforms.shadow_map_valid = shadow_map_valid;
 	r->frame_uniforms.fog_mode = plugin->fog_mode;
 	r->frame_uniforms.fog_type = plugin->fog_type;
 	if (plugin->fog_mode) {

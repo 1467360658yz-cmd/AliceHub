@@ -618,6 +618,7 @@ static void parts_set_dims(struct parts *p, struct parts_common *c, int w, int h
     (void)p; c->w = w; c->h = h;
 }
 static void parts_dirty(struct parts *p) { p->dirty = true; }
+static void parts_cproc_invalidate_build_cache(struct parts_construction_process *c) { (void)c; }
 static bool parts_build_construction_process(struct parts *p, struct parts_construction_process *c) {
     (void)p; (void)c; builds++; return true;
 }
@@ -1188,7 +1189,7 @@ struct s3de { char *path; struct hash_table *textures; int nr_objects; struct s3
 struct s3de_tex_reset_ctx { struct s3de *s3de; struct archive *aar; };
 struct RE_back_cg { int no; struct string *name; Texture texture; };
 struct RE_renderer { int dummy; };
-struct RE_instance { struct model *model; mat3x4 *bone_transforms; GLuint bone_transforms_texture; bool bones_dirty; struct RE_instance *shadow_volume_instance; };
+struct RE_instance { struct model *model; mat3x4 *bone_transforms; GLuint bone_transforms_texture; bool bones_dirty; bool height_detector_failed; struct RE_instance *shadow_volume_instance; };
 struct RE_plugin {
     enum RE_plugin_version version; struct archive *aar; struct hash_table *model_cache; struct hash_table *effect_cache;
     struct RE_instance **instances; int nr_instances;

@@ -79,7 +79,10 @@ static void suspend_state(struct parts_state *state)
 		suspend_texture(state, &state->common.texture);
 		break;
 	case PARTS_NUMERAL:
+		suspend_texture(state, &state->common.texture);
+		break;
 	case PARTS_CONSTRUCTION_PROCESS:
+		parts_cproc_invalidate_build_cache(&state->cproc);
 		suspend_texture(state, &state->common.texture);
 		break;
 	case PARTS_HGAUGE:

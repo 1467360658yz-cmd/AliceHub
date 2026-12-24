@@ -924,6 +924,10 @@ void gfx_fill_with_alpha(Texture *t, int x, int y, int w, int h, int r, int g, i
 void gfx_fill_amap(Texture *t, int x, int y, int w, int h, int a) {{
     (void)t; (void)x; (void)y; (void)w; (void)h; (void)a;
 }}
+void gfx_fill_rects_batch(Texture *t, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) {{
+    (void)t; (void)mode; (void)rects; (void)count;
+}}
 float gfx_size_text(struct text_style *ts, const char *text) {{ (void)ts; (void)text; return 12.0f; }}
 float gfx_render_text_mode(Texture *t, float x, int y, char *text, struct text_style *ts, enum text_render_mode mode) {{
     (void)t; (void)x; (void)y; (void)ts; (void)mode;

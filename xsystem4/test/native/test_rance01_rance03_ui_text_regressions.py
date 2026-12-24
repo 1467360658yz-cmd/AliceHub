@@ -271,6 +271,27 @@ struct parts_construction_process *parts_get_construction_process(struct parts *
     return &p->states[state].cproc;
 }
 
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) {
+    for (int i = 0; i < count; i++) {
+        const struct gfx_fill_rect *r = &rects[i];
+        switch (mode) {
+        case GFX_FILL_RECT_RGB:
+            gfx_fill(dst, r->x, r->y, r->w, r->h, r->r, r->g, r->b);
+            break;
+        case GFX_FILL_RECT_AMAP:
+            gfx_fill_amap(dst, r->x, r->y, r->w, r->h, r->a);
+            break;
+        case GFX_FILL_RECT_ALPHA_COLOR:
+            gfx_fill_alpha_color(dst, r->x, r->y, r->w, r->h, r->r, r->g, r->b, r->a);
+            break;
+        case GFX_FILL_RECT_WITH_ALPHA:
+            gfx_fill_with_alpha(dst, r->x, r->y, r->w, r->h, r->r, r->g, r->b, r->a);
+            break;
+        }
+    }
+}
+
 #include "parts/construction.c"
 
 static void reset_part(void) {

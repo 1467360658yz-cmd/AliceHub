@@ -256,6 +256,9 @@ struct sact_sprite *sact_try_get_sprite(int no) { (void)no; return NULL; }
 struct texture *sprite_get_texture(struct sact_sprite *sp) { (void)sp; return NULL; }
 void RE_render_plugin_to_sprite(int p, int s) { (void)p; (void)s; }
 
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) { (void)dst;(void)mode;(void)rects;(void)count; }
+
 #include "parts/text.c"
 #include "parts/render.c"
 
@@ -936,6 +939,9 @@ float gfx_render_text_mode(Texture *t, float x, int y, char *msg, struct text_st
     rendered.count++;
     return w;
 }
+
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) { (void)dst;(void)mode;(void)rects;(void)count; }
 
 #include "parts/text.c"
 #include "parts/construction.c"

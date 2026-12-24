@@ -361,6 +361,18 @@ struct parts_construction_process {
 	char single_char_raw[4];
 	char single_char_display[4];
 	struct parts_cp_single_char *single_char_snap;
+	// Incremental build tracking for self-contained construction processes.
+	struct parts_cp_op *built_tail;
+	bool built_valid;
+	bool built_is_rgb;
+	bool built_preserve_blur;
+	bool built_fresh_create_rgba;
+	bool built_has_text;
+	int built_font_scale;
+	int built_letter_spacing;
+	bool built_overflow_guard;
+	GLuint built_tex_handle;
+	uint32_t built_ctx_gen;
 };
 
 enum parts_flash_blend_mode {
@@ -1179,6 +1191,7 @@ bool parts_cp_add_v14(int parts_no, const struct parts_cp_v14 *src, int state);
 bool parts_build_construction_process(struct parts *parts,
 		struct parts_construction_process *cproc);
 bool parts_clear_construction_process(struct parts_construction_process *cproc);
+void parts_cproc_invalidate_build_cache(struct parts_construction_process *cproc);
 void parts_cproc_cache_clear(void);
 void parts_cproc_set_cache_budget(size_t max_bytes, int max_count);
 

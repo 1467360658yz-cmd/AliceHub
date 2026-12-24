@@ -203,6 +203,7 @@ struct RE_instance {
 	struct motion *motion;
 	struct motion *next_motion;
 	struct height_detector *height_detector;
+	bool height_detector_failed;
 	char *load_name;
 
 	enum RE_instance_type type;

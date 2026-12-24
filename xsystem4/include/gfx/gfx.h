@@ -248,6 +248,18 @@ void gfx_copy_amap_height_blur(Texture *dst, int dx, int dy, Texture *src, int s
 void gfx_blur_rgb_to_fresh(Texture *dst, Texture *src, int blur, bool vertical);
 void gfx_copy_with_alpha_map(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h);
 void gfx_fill_with_alpha(Texture *dst, int x, int y, int w, int h, int r, int g, int b, int a);
+enum gfx_fill_rect_mode {
+	GFX_FILL_RECT_RGB,
+	GFX_FILL_RECT_AMAP,
+	GFX_FILL_RECT_ALPHA_COLOR,
+	GFX_FILL_RECT_WITH_ALPHA,
+};
+struct gfx_fill_rect {
+	int x, y, w, h;
+	uint8_t r, g, b, a;
+};
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+		const struct gfx_fill_rect *rects, int count);
 void gfx_copy_stretch_with_alpha_map(Texture *dst, int dx, int dy, int dw, int dh, Texture *src, int sx, int sy, int sw, int sh);
 void gfx_copy_grayscale(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h);
 void gfx_copy_grayscale_with_alpha_map(Texture *dst, int dx, int dy, Texture *src, int sx, int sy, int w, int h);

@@ -262,6 +262,7 @@ struct re_frame_uniforms {
 	float proj_transform[16];
 	float shadow_transform[16];
 	float shadow_bias;
+	bool shadow_map_valid;
 	int fog_mode;
 	int fog_type;
 	float fog_near;

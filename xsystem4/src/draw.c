@@ -251,6 +251,53 @@ static const struct gfx_shader_attrib glyph_batch_attribs[] = {
 	{ 2, "a_uv_bounds" },
 };
 
+#define FILL_BATCH_CAP 1024
+#define FILL_BATCH_VBO_RING_SIZE 6
+
+struct fill_batch_vertex {
+	float pos[2];
+	float color[4];
+};
+_Static_assert(sizeof(struct fill_batch_vertex) == 24, "fill_batch_vertex must be 24 bytes");
+
+struct fill_batch_shader {
+	GLuint program;
+	GLint view_transform;
+};
+
+static struct fill_batch_shader fill_batch_shader;
+
+static struct {
+	bool initialized;
+	GLuint vaos[FILL_BATCH_VBO_RING_SIZE];
+	GLuint vbos[FILL_BATCH_VBO_RING_SIZE];
+	GLuint ebo;
+	int vbo_ring_idx;
+	struct fill_batch_vertex verts[FILL_BATCH_CAP * 4];
+} fill_batch_gl;
+
+static const GLchar fill_batch_vs_src[] =
+	"uniform mat4 view_transform;\n"
+	"in vec2 a_pos;\n"
+	"in vec4 a_color;\n"
+	"out vec4 v_color;\n"
+	"void main() {\n"
+	"\tgl_Position = view_transform * vec4(a_pos, 0.0, 1.0);\n"
+	"\tv_color = a_color;\n"
+	"}\n";
+
+static const GLchar fill_batch_fs_src[] =
+	"in vec4 v_color;\n"
+	"out vec4 frag_color;\n"
+	"void main() {\n"
+	"\tfrag_color = v_color;\n"
+	"}\n";
+
+static const struct gfx_shader_attrib fill_batch_attribs[] = {
+	{ 0, "a_pos" },
+	{ 1, "a_color" },
+};
+
 static void glyph_atlas_on_gl_reset(void);
 
 static void prepare_copy_shader(struct gfx_render_job *job, void *data)
@@ -702,6 +749,8 @@ static void draw_reset_shaders(void)
 	memset(&glyph_batch_rmap_shader, 0, sizeof(glyph_batch_rmap_shader));
 	memset(&glyph_batch_dilate_shader, 0, sizeof(glyph_batch_dilate_shader));
 	memset(&glyph_batch_gl, 0, sizeof(glyph_batch_gl));
+	memset(&fill_batch_shader, 0, sizeof(fill_batch_shader));
+	memset(&fill_batch_gl, 0, sizeof(fill_batch_gl));
 	glyph_batch.active = false;
 	glyph_batch.count = 0;
 	glyph_batch.tex = 0;
@@ -2709,6 +2758,224 @@ void gfx_glyph_batch_end(void)
 	glyph_batch.tex = 0;
 	glyph_batch.tex_w = 0;
 	glyph_batch.tex_h = 0;
+}
+
+static void ensure_fill_batch_buffers(void)
+{
+	if (fill_batch_gl.initialized)
+		return;
+	uint16_t indices[FILL_BATCH_CAP * 6];
+	for (int i = 0; i < FILL_BATCH_CAP; i++) {
+		uint16_t base = (uint16_t)(i * 4);
+		indices[i * 6 + 0] = base + 0;
+		indices[i * 6 + 1] = base + 1;
+		indices[i * 6 + 2] = base + 3;
+		indices[i * 6 + 3] = base + 0;
+		indices[i * 6 + 4] = base + 3;
+		indices[i * 6 + 5] = base + 2;
+	}
+	glGenBuffers(1, &fill_batch_gl.ebo);
+	glGenVertexArrays(FILL_BATCH_VBO_RING_SIZE, fill_batch_gl.vaos);
+	glGenBuffers(FILL_BATCH_VBO_RING_SIZE, fill_batch_gl.vbos);
+	for (int r = 0; r < FILL_BATCH_VBO_RING_SIZE; r++) {
+		glBindVertexArray(fill_batch_gl.vaos[r]);
+		glBindBuffer(GL_ARRAY_BUFFER, fill_batch_gl.vbos[r]);
+		glBufferData(GL_ARRAY_BUFFER, sizeof(fill_batch_gl.verts), NULL, GL_STREAM_DRAW);
+		glEnableVertexAttribArray(0);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(struct fill_batch_vertex),
+				(void *)offsetof(struct fill_batch_vertex, pos));
+		glEnableVertexAttribArray(1);
+		glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(struct fill_batch_vertex),
+				(void *)offsetof(struct fill_batch_vertex, color));
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, fill_batch_gl.ebo);
+		if (r == 0)
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+	}
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	fill_batch_gl.vbo_ring_idx = 0;
+	fill_batch_gl.initialized = true;
+}
+
+static struct fill_batch_shader *ensure_fill_batch_shader(void)
+{
+	if (fill_batch_shader.program)
+		return &fill_batch_shader;
+
+	GLuint program = 0;
+	char cache_key[33] = { 0 };
+	bool have_key = false;
+
+	if (gfx_shader_cache_is_enabled()) {
+		const char *vs_parts[2] = { draw_glsl_preamble, fill_batch_vs_src };
+		const char *fs_parts[2] = { draw_glsl_preamble, fill_batch_fs_src };
+		have_key = gfx_shader_cache_compute_key(vs_parts, 2, fs_parts, 2, fill_batch_attribs, 2, cache_key);
+		if (have_key)
+			program = gfx_shader_cache_load_program(cache_key);
+	}
+
+	if (!program) {
+		program = glCreateProgram();
+		GLuint vs = compile_inline_shader("fill_batch.v", GL_VERTEX_SHADER, fill_batch_vs_src);
+		GLuint fs = compile_inline_shader("fill_batch.f", GL_FRAGMENT_SHADER, fill_batch_fs_src);
+		glAttachShader(program, vs);
+		glAttachShader(program, fs);
+		glBindAttribLocation(program, 0, "a_pos");
+		glBindAttribLocation(program, 1, "a_color");
+		if (have_key)
+			gfx_shader_cache_prepare_program(program);
+		glLinkProgram(program);
+		glDetachShader(program, vs);
+		glDetachShader(program, fs);
+		glDeleteShader(vs);
+		glDeleteShader(fs);
+		GLint ok = GL_FALSE;
+		glGetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			char log[512] = {0};
+			glGetProgramInfoLog(program, sizeof(log) - 1, NULL, log);
+			ERROR("Failed to link inline shader fill_batch: %s", log);
+		}
+		if (have_key)
+			gfx_shader_cache_store_program(cache_key, program);
+	}
+
+	fill_batch_shader.program = program;
+	fill_batch_shader.view_transform = glGetUniformLocation(program, "view_transform");
+	return &fill_batch_shader;
+}
+
+void gfx_fill_rects_batch(Texture *dst, enum gfx_fill_rect_mode mode,
+		const struct gfx_fill_rect *rects, int count)
+{
+	if (!dst || !rects || count <= 0)
+		return;
+	if ((!gfx_remap_texture(dst) && !dst->handle) || dst->w <= 0 || dst->h <= 0)
+		return;
+
+	int64_t sc_x0 = 0;
+	int64_t sc_y0 = 0;
+	int64_t sc_x1 = dst->w;
+	int64_t sc_y1 = dst->h;
+	if (draw_clip_active) {
+		int64_t cx0 = draw_clip_rect.x;
+		int64_t cy0 = draw_clip_rect.y;
+		int64_t cx1 = cx0 + draw_clip_rect.w;
+		int64_t cy1 = cy0 + draw_clip_rect.h;
+		if (cx0 > sc_x0) sc_x0 = cx0;
+		if (cy0 > sc_y0) sc_y0 = cy0;
+		if (cx1 < sc_x1) sc_x1 = cx1;
+		if (cy1 < sc_y1) sc_y1 = cy1;
+	}
+	if (sc_x1 <= sc_x0 || sc_y1 <= sc_y0)
+		return;
+
+	bool state_bound = false;
+	GLuint fbo = 0;
+	int chunks_flushed = 0;
+	int n = 0;
+
+	for (int i = 0; i <= count; i++) {
+		bool flush_now = (i == count) || (n == FILL_BATCH_CAP);
+		if (flush_now && n > 0) {
+			if (!state_bound) {
+				ensure_fill_batch_buffers();
+				struct fill_batch_shader *sh = ensure_fill_batch_shader();
+				glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+				switch (mode) {
+				case GFX_FILL_RECT_RGB:
+					glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ZERO, GL_ONE);
+					break;
+				case GFX_FILL_RECT_AMAP:
+					glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ONE, GL_ZERO);
+					break;
+				case GFX_FILL_RECT_ALPHA_COLOR:
+					glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+							GL_DST_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+					break;
+				case GFX_FILL_RECT_WITH_ALPHA:
+					glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+					break;
+				}
+				fbo = gfx_set_framebuffer(GL_DRAW_FRAMEBUFFER, dst, 0, 0, dst->w, dst->h);
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((GLint)sc_x0, (GLint)sc_y0,
+						(GLsizei)(sc_x1 - sc_x0), (GLsizei)(sc_y1 - sc_y0));
+				glUseProgram(sh->program);
+				mat4 wv = WV_TRANSFORM(dst->w, dst->h);
+				glUniformMatrix4fv(sh->view_transform, 1, GL_FALSE, wv[0]);
+				state_bound = true;
+			}
+
+			int slot = fill_batch_gl.vbo_ring_idx;
+			fill_batch_gl.vbo_ring_idx = (slot + 1) % FILL_BATCH_VBO_RING_SIZE;
+			glBindVertexArray(fill_batch_gl.vaos[slot]);
+			glBindBuffer(GL_ARRAY_BUFFER, fill_batch_gl.vbos[slot]);
+			if (chunks_flushed >= FILL_BATCH_VBO_RING_SIZE) {
+				glBufferData(GL_ARRAY_BUFFER, sizeof(fill_batch_gl.verts), NULL, GL_STREAM_DRAW);
+			}
+			glBufferSubData(GL_ARRAY_BUFFER, 0,
+					(GLsizeiptr)((size_t)n * 4 * sizeof(struct fill_batch_vertex)),
+					fill_batch_gl.verts);
+			glDrawElements(GL_TRIANGLES, n * 6, GL_UNSIGNED_SHORT, NULL);
+			chunks_flushed++;
+			n = 0;
+		}
+		if (i == count)
+			break;
+
+		const struct gfx_fill_rect *r = &rects[i];
+		if (r->w <= 0 || r->h <= 0)
+			continue;
+		int64_t rx0 = r->x;
+		int64_t ry0 = r->y;
+		int64_t rx1 = rx0 + r->w;
+		int64_t ry1 = ry0 + r->h;
+		if (rx0 < sc_x0) rx0 = sc_x0;
+		if (ry0 < sc_y0) ry0 = sc_y0;
+		if (rx1 > sc_x1) rx1 = sc_x1;
+		if (ry1 > sc_y1) ry1 = sc_y1;
+		if (rx1 <= rx0 || ry1 <= ry0)
+			continue;
+
+		float cr, cg, cb, ca;
+		if (mode == GFX_FILL_RECT_AMAP) {
+			cr = 0.0f;
+			cg = 0.0f;
+			cb = 0.0f;
+			ca = r->a / 255.0f;
+		} else if (mode == GFX_FILL_RECT_RGB) {
+			cr = r->r / 255.0f;
+			cg = r->g / 255.0f;
+			cb = r->b / 255.0f;
+			ca = 1.0f;
+		} else {
+			cr = r->r / 255.0f;
+			cg = r->g / 255.0f;
+			cb = r->b / 255.0f;
+			ca = r->a / 255.0f;
+		}
+
+		float x0 = (float)rx0;
+		float y0 = (float)ry0;
+		float x1 = (float)rx1;
+		float y1 = (float)ry1;
+		struct fill_batch_vertex *v = &fill_batch_gl.verts[n * 4];
+		v[0] = (struct fill_batch_vertex){ { x0, y0 }, { cr, cg, cb, ca } };
+		v[1] = (struct fill_batch_vertex){ { x1, y0 }, { cr, cg, cb, ca } };
+		v[2] = (struct fill_batch_vertex){ { x0, y1 }, { cr, cg, cb, ca } };
+		v[3] = (struct fill_batch_vertex){ { x1, y1 }, { cr, cg, cb, ca } };
+		n++;
+	}
+
+	if (state_bound) {
+		glBindVertexArray(0);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glUseProgram(0);
+		glDisable(GL_SCISSOR_TEST);
+		gfx_reset_framebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+		restore_blend_mode();
+	}
 }
 
 void gfx_copy_stretch_blend_straight_alpha(Texture *dst, int dx, int dy, int dw, int dh,

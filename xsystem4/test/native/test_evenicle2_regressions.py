@@ -514,6 +514,8 @@ void gfx_delete_texture(Texture *t) {}
 void gfx_set_draw_clip(const Rectangle *clip) { (void)clip; }
 void gfx_fill_with_alpha(Texture *t, int x, int y, int w, int h, int r, int g, int b, int a) {}
 void gfx_fill_amap(Texture *t, int x, int y, int w, int h, int a) {}
+void gfx_fill_rects_batch(Texture *t, enum gfx_fill_rect_mode mode,
+        const struct gfx_fill_rect *rects, int count) { (void)t; (void)mode; (void)rects; (void)count; }
 float gfx_size_text(struct text_style *ts, const char *text)
 {
     assert(!strcmp(text, expected_construction));
