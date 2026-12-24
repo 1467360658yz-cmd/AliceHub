@@ -552,6 +552,33 @@
     <string name="notif_failed_title">インストール失敗</string>
     <string name="mod_mgr_btn_downloading">進捗表示</string>
 
+    <string name="mod_mgr_uid_title">MOD UID 管理</string>
+    <string name="mod_mgr_uid_btn_manage">管理</string>
+    <string name="mod_mgr_uid_value_format">UID：%1$s</string>
+    <string name="mod_mgr_uid_unset">UID：未生成（MOD初回起動時に自動作成されます）</string>
+    <string name="mod_mgr_uid_malformed">UID：AsraTest.ini の形式が不正です</string>
+    <string name="mod_mgr_uid_conflict">UID：AsraTest.ini は起動設定（CodeName=）のため編集できません</string>
+    <string name="mod_mgr_uid_bind_cached">ローカル連携キャッシュ：連携済（%1$s）</string>
+    <string name="mod_mgr_uid_bind_mismatch">ローカル連携キャッシュ：不一致（%1$s）</string>
+    <string name="mod_mgr_uid_bind_none">ローカル連携キャッシュ：なし · AsraTest.ini に保存</string>
+    <string name="mod_mgr_uid_btn_copy">UIDコピー</string>
+    <string name="mod_mgr_uid_btn_edit">編集・入力</string>
+    <string name="mod_mgr_uid_btn_generate">ランダム生成</string>
+    <string name="mod_mgr_uid_btn_reset_bind">連携リセット</string>
+    <string name="mod_mgr_uid_btn_clear">UID削除</string>
+    <string name="mod_mgr_uid_edit_title">MOD UID の編集・入力</string>
+    <string name="mod_mgr_uid_edit_hint">1〜32桁の数字（または DKuid:…）を入力</string>
+    <string name="mod_mgr_uid_edit_message">UIDを変更するとローカル連携キャッシュ（AsraBound.ini）が削除され、次回起動時に再確認されます。</string>
+    <string name="mod_mgr_uid_generate_confirm">現在の UID（%1$s）を新しいランダム12桁 UID で上書きしますか？ローカル連携キャッシュも削除されます。</string>
+    <string name="mod_mgr_uid_clear_confirm">このディレクトリの AsraTest.ini と AsraBound.ini を削除しますか？次回MOD起動時に新しいUIDが自動生成されます。</string>
+    <string name="mod_mgr_uid_copied_toast">UIDをコピーしました：%1$s</string>
+    <string name="mod_mgr_uid_saved_toast">UIDを保存しました：%1$s</string>
+    <string name="mod_mgr_uid_generated_toast">新しいUIDを生成しました：%1$s</string>
+    <string name="mod_mgr_uid_bind_reset_toast">ローカル連携キャッシュを削除しました</string>
+    <string name="mod_mgr_uid_cleared_toast">UIDファイルを削除しました</string>
+    <string name="mod_mgr_uid_invalid_toast">無効なUIDです：1〜32桁の数字（または DKuid:数字）を入力してください</string>
+    <string name="mod_mgr_uid_conflict_toast">AsraTest.ini はSystem 4起動設定のため変更されませんでした</string>
+
     <string name="select_game_title">AliceHub</string>
     <string name="game_rance10_title">ランス10 決戦</string>
     <string name="game_dohnadohna_title">ドーナドーナ いっしょにわるいことをしよう</string>

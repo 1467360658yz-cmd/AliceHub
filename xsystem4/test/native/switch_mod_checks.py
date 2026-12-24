@@ -873,6 +873,7 @@ bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput 
 const char *hub_storage_label(void) { return "storage"; }
 const char *hub_browse_root(void) { return "/"; }
 bool hub_is_absolute_browse_path(const char *p) { return p && p[0] == '/'; }
+bool hub_set_clipboard_text(const char *t) { (void)t; return false; }
 bool hub_text_prompt(HubApp *a, const char *h, const char *g, const char *init, bool num, char *out, size_t cap) {
     (void)a; (void)h; (void)g; (void)init; (void)num;
     ++g_prompts;
@@ -929,6 +930,15 @@ int main(int argc, char **argv)
     assert(g_action->available(&r10));
     assert(g_action->available(&dohna));
     assert(g_action->available(&sys3));
+
+    /* Rance 10: includes dedicated MOD UID Manager row on mods.categories */
+    size_t r10_focus = (size_t)-1;
+    cats->draw(NULL, &r10_focus, &r10);
+    assert(g_last_count == 3);
+    assert(!strcmp(g_last_titles[2], "MOD UID Manager"));
+    r10_focus = 2;
+    g_pushed[0] = 0;
+    assert(cats->input(NULL, &r10_focus, &r10, HUB_CONFIRM) && !strcmp(g_pushed, "mods.uid"));
 
     /* Dohna Dohna: 2 categories -> row 0 = Mods (local-only), row 1 = Uncensored (online) */
     size_t focus = (size_t)-1;

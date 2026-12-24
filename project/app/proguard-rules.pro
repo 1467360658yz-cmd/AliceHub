@@ -54,6 +54,12 @@
     public static void prefetchBatchForInject(byte[], boolean);
 }
 
+# HttpDownloaderBridge JNI callbacks invoked from xsystem4 HTTPDownloader HLL via GetStaticMethodID.
+-keep class io.github.kichikuou.xsystem4.HttpDownloaderBridge {
+    public static byte[] request(int, byte[], byte[]);
+    public static void cancel(int);
+}
+
 # Android 15 (API 35) invokes Service.onTimeout(int, int) on dataSync FGS timeout;
 # preserve it when compiling against API 34 so R8 does not strip or obfuscate it.
 -keepclassmembers class io.github.kichikuou.xsystem4.InstallForegroundService {

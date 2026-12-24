@@ -1329,8 +1329,30 @@ export async function resolveLaunchTargetAfterOverlays(game, fileMap) {
       nextCode = topFiles.get(nextCode.toLowerCase());
     }
 
-    // Priority promotion for CN patches & mods (AsraTest.ini > AliceStart.CHS > AliceStart2.ini)
-    if (topFiles.has('asratest.ini')) {
+    const hasSystem4CodeName = async (iniName) => {
+      if (!iniName || !fileMap.has(iniName)) return false;
+      try {
+        const src = fileMap.get(iniName);
+        let raw = null;
+        if (src instanceof Uint8Array) {
+          raw = src;
+        } else if (src && typeof src.arrayBuffer === 'function') {
+          raw = new Uint8Array(await src.arrayBuffer());
+        }
+        if (!raw || raw.byteLength === 0 || raw.byteLength > 1024 * 1024) return false;
+        const parsed = parseIniBytes(raw, { preferGbk: iniName.toLowerCase() === 'alicestart.chs' });
+        return Boolean(sanitizeZipPath(String(parsed.get('codename') || '')));
+      } catch {
+        return false;
+      }
+    };
+
+    const hasValidAsraTestIni = topFiles.has('asratest.ini')
+      && await hasSystem4CodeName(topFiles.get('asratest.ini'));
+
+    // Priority promotion for CN patches & mods (launch-config AsraTest.ini > AliceStart.CHS > AliceStart2.ini).
+    // Ignore MOD runtime UID files (e.g. Rance 10 Ribuluo's `DKuid:...` AsraTest.ini) that lack CodeName=.
+    if (hasValidAsraTestIni) {
       nextIni = topFiles.get('asratest.ini');
     } else if (topFiles.has('alicestart.chs') && topFiles.has('chs.tbl')) {
       nextIni = topFiles.get('alicestart.chs');
@@ -1341,7 +1363,7 @@ export async function resolveLaunchTargetAfterOverlays(game, fileMap) {
       else if (topFiles.has('system40.ini')) nextIni = topFiles.get('system40.ini');
     }
 
-    if (gid === 'sengokurance' && topFiles.has('daisengoku.ain') && !topFiles.has('asratest.ini')) {
+    if (gid === 'sengokurance' && topFiles.has('daisengoku.ain') && !hasValidAsraTestIni) {
       nextCode = topFiles.get('daisengoku.ain');
       if (nextIni && nextIni.toLowerCase() === 'alicestart.ini') {
         nextIni = null; // Launch DaiSengoku.ain directly if mod lacks AsraTest.ini

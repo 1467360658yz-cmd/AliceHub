@@ -30,6 +30,7 @@ const APP_SHELL_URLS = [
   './js/preload_pool.js',
   './js/preload_worker.js',
   './js/online.js',
+  './js/rance10_uid.js',
   './js/detect.js',
   './js/zip.js',
   './js/disc_image.js',

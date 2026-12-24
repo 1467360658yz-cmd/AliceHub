@@ -163,6 +163,12 @@
             android:exported="false">
         </activity>
 
+        <activity android:name="io.github.kichikuou.xsystem4.Rance10UidManagerActivity"
+            android:label="@string/mod_mgr_uid_title"
+            android:parentActivityName="io.github.kichikuou.xsystem4.ModManagerActivity"
+            android:exported="false">
+        </activity>
+
         <activity android:name="io.github.kichikuou.xsystem4.GamepadSettingsActivity"
             android:label="@string/settings_gamepad"
             android:parentActivityName="io.github.kichikuou.xsystem4.GameHubActivity"

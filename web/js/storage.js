@@ -1330,6 +1330,27 @@ export async function writeSaveSlotFile(saveKey, relPath, bytes, timestampMs = D
 }
 
 /**
+ * Delete a single file `/save/<saveKey>/<relPath>` inside Emscripten IDBFS.
+ */
+export async function deleteSaveSlotFile(saveKey, relPath, idb = globalThis.indexedDB) {
+  const cleanKey = sanitizeZipPath(saveKey);
+  const safeRel = sanitizeZipPath(relPath);
+  if (!cleanKey || !safeRel) throw new Error('Invalid save file path');
+  return withSaveWriter(cleanKey, async () => {
+    const db = await openIdbfsDb(idb);
+    try {
+      const tx = db.transaction(IDBFS_STORE_NAME, 'readwrite');
+      const txDone = idbTxDone(tx);
+      const store = tx.objectStore(IDBFS_STORE_NAME);
+      store.delete(`/save/${cleanKey}/${safeRel}`);
+      await txDone;
+    } finally {
+      db.close();
+    }
+  });
+}
+
+/**
  * Delete all IDBFS records belonging to `/save/<saveKey>`.
  * Returns count of removed records.
  */

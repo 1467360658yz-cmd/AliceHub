@@ -1778,6 +1778,68 @@ body.is-playing .ambient-glow {
   gap: 10px;
 }
 
+.gs-uid-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gs-uid-entry-row {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.gs-subpage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gs-subpage[hidden] {
+  display: none;
+}
+
+.gs-subpage-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gs-subpage-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.gs-uid-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+  user-select: text;
+}
+
+.gs-uid-value.is-warning {
+  color: #fbbf24;
+}
+
+.gs-uid-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gs-uid-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 .gs-online-block {
   display: flex;
   flex-direction: column;

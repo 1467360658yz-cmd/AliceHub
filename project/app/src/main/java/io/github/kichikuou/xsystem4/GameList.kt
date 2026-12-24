@@ -4144,6 +4144,26 @@ private fun copyFileBuffered(src: File, dst: File, buf: ByteArray, checkCancelle
     }
 }
 
+private fun isRibuluoUidFile(file: File, prefix: String): Boolean {
+    if (!file.isFile) return false
+    val len = file.length()
+    if (len < prefix.length || len > 4096L) return false
+    return try {
+        val head = ByteArray(prefix.length)
+        file.inputStream().use { input ->
+            var read = 0
+            while (read < head.size) {
+                val n = input.read(head, read, head.size - read)
+                if (n <= 0) return false
+                read += n
+            }
+        }
+        String(head, Charsets.UTF_8) == prefix
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 @JvmOverloads
 internal fun applyModStagingToGameDirInternal(
     stagingDir: File,
@@ -4233,6 +4253,19 @@ internal fun applyModStagingToGameDirInternal(
             if (!markerTmp.renameTo(marker)) {
                 markerTmp.delete()
                 throw IOException("Failed to commit non-vanilla baseline marker: $marker")
+            }
+        }
+    }
+    val preservedUidFiles = LinkedHashMap<String, ByteArray>()
+    if (!isCnPatch && effectiveCleanReplace) {
+        for ((uidName, uidPrefix) in arrayOf("AsraTest.ini" to "DKuid:", "AsraBound.ini" to "bound:")) {
+            val uidFile = File(targetDir, uidName)
+            if (isRibuluoUidFile(uidFile, uidPrefix)) {
+                try {
+                    preservedUidFiles[uidName] = uidFile.readBytes()
+                } catch (_: Throwable) {
+                    // Best-effort preservation across MOD upgrades
+                }
             }
         }
     }
@@ -4358,6 +4391,25 @@ internal fun applyModStagingToGameDirInternal(
             if (!tmpDest.renameTo(destFile)) {
                 copyFileBuffered(tmpDest, destFile, copyBuf, null)
                 tmpDest.delete()
+            }
+        }
+        for ((uidName, uidBytes) in preservedUidFiles) {
+            val incomingHasFile = resolvedDestinations.any { it.second.equals(uidName, ignoreCase = true) }
+            if (!incomingHasFile) {
+                val dst = File(targetDir, uidName)
+                if (!dst.exists()) {
+                    val tmpUid = File(targetDir, ".mod_apply_${uidName}.tmp")
+                    tmpUid.delete()
+                    tmpUid.outputStream().use { out ->
+                        out.write(uidBytes)
+                        out.flush()
+                        out.fd.sync()
+                    }
+                    if (!tmpUid.renameTo(dst)) {
+                        copyFileBuffered(tmpUid, dst, copyBuf, null)
+                        tmpUid.delete()
+                    }
+                }
             }
         }
         if (File(targetDir, "Rance10.ain").isFile &&

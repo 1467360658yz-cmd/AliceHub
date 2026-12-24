@@ -5,6 +5,7 @@ import { CancelToken, ALICEHUB_CDN_ORIGIN } from '../model/Types';
 import { bytesToHexLower, parentDir, removeRecursiveAsync } from './FileUtil';
 
 const MAX_WRITE_COALESCE_BYTES: number = 256 * 1024;
+const HTTP_RAW_MAX_BYTES: number = 16 * 1024 * 1024;
 
 export interface HttpTextResponse {
   statusCode: number;
@@ -170,6 +171,65 @@ export async function httpPostJson(
   } finally {
     if (cancelToken !== undefined) {
       cancelToken.removeOnCancel(abortFn);
+    }
+    if (req !== null) {
+      try {
+        req.destroy();
+      } catch (_e) {
+        // Ignore
+      }
+    }
+  }
+}
+
+export async function httpRequestRawBytes(
+  url: string,
+  isPost: boolean,
+  body: ArrayBuffer | null,
+  activeRequests: Map<number, http.HttpRequest>,
+  reqId: number
+): Promise<ArrayBuffer | null> {
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    return null;
+  }
+  let req: http.HttpRequest | null = null;
+  try {
+    req = http.createHttp();
+    activeRequests.set(reqId, req);
+    const headers: Record<string, string> = {
+      'User-Agent': 'AliceHub',
+      'Accept-Encoding': 'identity'
+    };
+    if (isPost) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    }
+    const options: http.HttpRequestOptions = {
+      method: isPost ? http.RequestMethod.POST : http.RequestMethod.GET,
+      header: headers,
+      connectTimeout: 5000,
+      readTimeout: 12000,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER
+    };
+    if (isPost && body !== null) {
+      options.extraData = body;
+    }
+    const resp: http.HttpResponse = await req.request(url, options);
+    const code: number = resp.responseCode;
+    if (code < 200 || code >= 300) {
+      return null;
+    }
+    if (resp.result instanceof ArrayBuffer) {
+      if (resp.result.byteLength > HTTP_RAW_MAX_BYTES) {
+        return null;
+      }
+      return resp.result;
+    }
+    return new ArrayBuffer(0);
+  } catch (_err) {
+    return null;
+  } finally {
+    if (activeRequests.get(reqId) === req) {
+      activeRequests.delete(reqId);
     }
     if (req !== null) {
       try {

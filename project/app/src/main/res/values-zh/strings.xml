@@ -552,6 +552,33 @@
     <string name="notif_failed_title">安装失败</string>
     <string name="mod_mgr_btn_downloading">查看进度</string>
 
+    <string name="mod_mgr_uid_title">MOD UID 管理</string>
+    <string name="mod_mgr_uid_btn_manage">管理</string>
+    <string name="mod_mgr_uid_value_format">UID：%1$s</string>
+    <string name="mod_mgr_uid_unset">UID：未生成（首次启动日不落 MOD 时自动创建）</string>
+    <string name="mod_mgr_uid_malformed">UID：AsraTest.ini 内容格式异常</string>
+    <string name="mod_mgr_uid_conflict">UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入</string>
+    <string name="mod_mgr_uid_bind_cached">本地绑定缓存：已绑定（%1$s）</string>
+    <string name="mod_mgr_uid_bind_mismatch">本地绑定缓存：UID 不一致（%1$s）</string>
+    <string name="mod_mgr_uid_bind_none">本地绑定缓存：未缓存 · 保存在 AsraTest.ini</string>
+    <string name="mod_mgr_uid_btn_copy">复制 UID</string>
+    <string name="mod_mgr_uid_btn_edit">编辑/导入</string>
+    <string name="mod_mgr_uid_btn_generate">随机生成</string>
+    <string name="mod_mgr_uid_btn_reset_bind">重置绑定</string>
+    <string name="mod_mgr_uid_btn_clear">清除 UID</string>
+    <string name="mod_mgr_uid_edit_title">编辑 / 导入 MOD UID</string>
+    <string name="mod_mgr_uid_edit_hint">输入 1–32 位纯数字（或粘贴 DKuid:…）</string>
+    <string name="mod_mgr_uid_edit_message">修改 UID 后会自动清除本地绑定缓存（AsraBound.ini），下次进入游戏将重新校验绑定状态。</string>
+    <string name="mod_mgr_uid_generate_confirm">确定用新的随机 12 位 UID 覆盖当前 UID（%1$s）吗？本地绑定缓存也会一并清除。</string>
+    <string name="mod_mgr_uid_clear_confirm">确定删除当前目录下的 AsraTest.ini 与 AsraBound.ini 吗？下次启动 MOD 将自动生成新 UID。</string>
+    <string name="mod_mgr_uid_copied_toast">已复制 UID：%1$s</string>
+    <string name="mod_mgr_uid_saved_toast">已保存 UID：%1$s</string>
+    <string name="mod_mgr_uid_generated_toast">已生成新 UID：%1$s</string>
+    <string name="mod_mgr_uid_bind_reset_toast">已清除本地绑定缓存</string>
+    <string name="mod_mgr_uid_cleared_toast">已清除 UID 文件</string>
+    <string name="mod_mgr_uid_invalid_toast">UID 格式无效：请输入 1–32 位纯数字（或 DKuid:数字）</string>
+    <string name="mod_mgr_uid_conflict_toast">AsraTest.ini 包含 System 4 启动配置，为防损坏未执行写入</string>
+
     <string name="select_game_title">AliceHub</string>
     <string name="game_rance10_title">兰斯10 决战</string>
     <string name="game_dohnadohna_title">多娜多娜 一起来干坏事吧</string>

@@ -49,6 +49,15 @@ import {
   writeSaveSlotFile,
 } from './storage.js';
 import { launchGameRuntime } from './runtime.js';
+import {
+  clearRance10Uid,
+  clearRance10UidBoundCache,
+  generateAndWriteRance10Uid,
+  isRance10GameRecord,
+  normalizeRance10UidInput,
+  readRance10UidState,
+  writeRance10Uid,
+} from './rance10_uid.js';
 import { createPlaybackAudioContext } from './audio_bridge.js';
 import {
   addVpadControl,
@@ -158,6 +167,9 @@ const state = {
   srItemOptimistic: {},
   editingGameId: null,
   editingGameFontInfo: null,
+  editingUidState: null,
+  editingUidConfirm: null,
+  editingUidConfirmTimer: null,
   confirmDeleteGameId: null,
   confirmDeleteSaveKey: null,
   toastTimer: null,
@@ -4029,7 +4041,118 @@ async function startOfflineDownload(catalogEntry) {
   }
 }
 
+function clearRance10UidConfirm() {
+  state.editingUidConfirm = null;
+  if (state.editingUidConfirmTimer) {
+    clearTimeout(state.editingUidConfirmTimer);
+    state.editingUidConfirmTimer = null;
+  }
+  if (els.btnGsR10UidGenerate) els.btnGsR10UidGenerate.textContent = t('gameSettings.r10UidGenerate');
+  if (els.btnGsR10UidClear) els.btnGsR10UidClear.textContent = t('gameSettings.r10UidClear');
+}
+
+function armRance10UidConfirm(kind) {
+  clearRance10UidConfirm();
+  state.editingUidConfirm = kind;
+  if (kind === 'generate' && els.btnGsR10UidGenerate) {
+    els.btnGsR10UidGenerate.textContent = t('gameSettings.r10UidGenerateConfirm');
+  } else if (kind === 'clear' && els.btnGsR10UidClear) {
+    els.btnGsR10UidClear.textContent = t('gameSettings.r10UidClearConfirm');
+  }
+  state.editingUidConfirmTimer = setTimeout(() => {
+    clearRance10UidConfirm();
+  }, 4000);
+}
+
+function setGameSettingsSubpage(subpage = 'main') {
+  clearRance10UidConfirm();
+  const isUid = subpage === 'r10-uid';
+  if (els.gsPageMain) els.gsPageMain.hidden = isUid;
+  if (els.gsPageR10Uid) els.gsPageR10Uid.hidden = !isUid;
+  if (els.gameSettingsTitle) {
+    els.gameSettingsTitle.textContent = t(isUid ? 'gameSettings.r10UidTitle' : 'gameSettings.title');
+  }
+  const dialog = els.gameSettingsModal?.querySelector('.modal-dialog');
+  if (dialog) dialog.scrollTop = 0;
+}
+
+function applyRance10UidView(uidState, { syncInput = true } = {}) {
+  state.editingUidState = uidState;
+  if (!els.gsR10UidGroup) return;
+  if (!uidState) {
+    els.gsR10UidGroup.hidden = true;
+    setGameSettingsSubpage('main');
+    return;
+  }
+  els.gsR10UidGroup.hidden = false;
+  let label = t('gameSettings.r10UidUnset');
+  let warn = false;
+  if (uidState.isLaunchConfigConflict) {
+    label = t('gameSettings.r10UidConflict');
+    warn = true;
+  } else if (uidState.hasUid) {
+    label = t('gameSettings.r10UidValue', { uid: uidState.uid });
+  } else if (uidState.isMalformed) {
+    label = t('gameSettings.r10UidMalformed');
+    warn = true;
+  }
+  if (els.gsR10UidSummary) {
+    els.gsR10UidSummary.textContent = label;
+    els.gsR10UidSummary.classList.toggle('is-warning', warn);
+  }
+  if (els.gsR10UidValue) {
+    els.gsR10UidValue.textContent = label;
+    els.gsR10UidValue.classList.toggle('is-warning', warn);
+  }
+  let bindLabel = t('gameSettings.r10UidBindNone');
+  if (uidState.isBoundLocally) {
+    bindLabel = t('gameSettings.r10UidBindCached');
+  } else if (uidState.hasBound) {
+    bindLabel = t('gameSettings.r10UidBindMismatch', { uid: uidState.boundUid });
+  }
+  if (els.gsR10UidSummaryBind) {
+    els.gsR10UidSummaryBind.textContent = bindLabel;
+  }
+  if (els.gsR10UidBind) {
+    els.gsR10UidBind.textContent = bindLabel;
+  }
+  if (syncInput && els.gsR10UidInput) {
+    els.gsR10UidInput.value = uidState.uid || '';
+  }
+  const locked = Boolean(uidState.isLaunchConfigConflict);
+  if (els.gsR10UidInput) els.gsR10UidInput.disabled = locked;
+  if (els.btnGsR10UidSave) els.btnGsR10UidSave.disabled = locked;
+  if (els.btnGsR10UidCopy) els.btnGsR10UidCopy.disabled = !uidState.hasUid;
+  if (els.btnGsR10UidGenerate) els.btnGsR10UidGenerate.disabled = locked;
+  if (els.btnGsR10UidResetBind) els.btnGsR10UidResetBind.disabled = !uidState.hasBoundFile;
+  if (els.btnGsR10UidClear) {
+    els.btnGsR10UidClear.disabled = locked || (!uidState.hasUidFile && !uidState.hasBoundFile);
+  }
+}
+
+async function renderGameSettingsRance10Uid(game, catalogId, modalGen = state.editingModalGen, { syncInput = true } = {}) {
+  if (!els.gsR10UidGroup) return;
+  if (!isRance10GameRecord(game, catalogId)) {
+    state.editingUidState = null;
+    els.gsR10UidGroup.hidden = true;
+    return;
+  }
+  const editingId = game.id;
+  try {
+    const uidState = await readRance10UidState(game.saveKey);
+    if (state.editingModalGen !== modalGen || state.editingGameId !== editingId) return;
+    applyRance10UidView(uidState, { syncInput });
+  } catch {
+    if (state.editingModalGen !== modalGen || state.editingGameId !== editingId) return;
+    els.gsR10UidGroup.hidden = true;
+  }
+}
+
 function resetGameSettingsOnlineRows() {
+  setGameSettingsSubpage('main');
+  state.editingUidState = null;
+  if (els.gsR10UidGroup) els.gsR10UidGroup.hidden = true;
+  if (els.gsR10UidInput) els.gsR10UidInput.value = '';
   if (els.gsOfficialGroup) els.gsOfficialGroup.hidden = true;
   if (els.gsStoreLinks) els.gsStoreLinks.innerHTML = '';
   if (els.gsOnlineGroup) els.gsOnlineGroup.hidden = true;
@@ -4048,6 +4171,7 @@ function resetGameSettingsOnlineRows() {
 
 async function renderGameSettingsOnlineSection(game, catalogId, modalGen = state.editingModalGen) {
   const editingId = game.id;
+  renderGameSettingsRance10Uid(game, catalogId, modalGen);
   const catalog = await ensureCatalogLoaded();
   if (state.editingModalGen !== modalGen || state.editingGameId !== editingId) return;
 
@@ -4389,6 +4513,22 @@ function initDomRefs() {
   els.btnGsSave = $('btn-gs-save');
   els.gsOfficialGroup = $('gs-official-group');
   els.gsStoreLinks = $('gs-store-links');
+  els.gameSettingsTitle = $('game-settings-title');
+  els.gsPageMain = $('gs-page-main');
+  els.gsPageR10Uid = $('gs-page-r10-uid');
+  els.gsR10UidGroup = $('gs-r10-uid-group');
+  els.gsR10UidSummary = $('gs-r10-uid-summary');
+  els.gsR10UidSummaryBind = $('gs-r10-uid-summary-bind');
+  els.btnGsR10UidOpen = $('btn-gs-r10-uid-open');
+  els.btnGsR10UidBack = $('btn-gs-r10-uid-back');
+  els.gsR10UidValue = $('gs-r10-uid-value');
+  els.gsR10UidBind = $('gs-r10-uid-bind');
+  els.gsR10UidInput = $('gs-r10-uid-input');
+  els.btnGsR10UidSave = $('btn-gs-r10-uid-save');
+  els.btnGsR10UidCopy = $('btn-gs-r10-uid-copy');
+  els.btnGsR10UidGenerate = $('btn-gs-r10-uid-generate');
+  els.btnGsR10UidResetBind = $('btn-gs-r10-uid-reset-bind');
+  els.btnGsR10UidClear = $('btn-gs-r10-uid-clear');
   els.gsOnlineGroup = $('gs-online-group');
   els.gsOnlinePromptRow = $('gs-online-prompt-row');
   els.btnGsOpenOnline = $('btn-gs-open-online');
@@ -5072,6 +5212,150 @@ function bindEvents() {
     showToast(t('gameSettings.saved', { title: nextTitle }));
     closeGameSettingsModal();
     await refreshLibrary();
+  });
+
+  // Per-Game Settings: Rance 10 MOD UID Management (secondary page)
+  els.btnGsR10UidOpen?.addEventListener('click', () => {
+    if (!state.editingUidState) return;
+    if (els.gsR10UidInput) {
+      els.gsR10UidInput.value = state.editingUidState.uid || '';
+    }
+    setGameSettingsSubpage('r10-uid');
+  });
+  els.btnGsR10UidBack?.addEventListener('click', () => {
+    setGameSettingsSubpage('main');
+  });
+  const handleR10UidSave = async () => {
+    clearRance10UidConfirm();
+    const modalGen = state.editingModalGen;
+    const gameId = state.editingGameId;
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    const normalized = normalizeRance10UidInput(els.gsR10UidInput?.value || '');
+    if (!normalized) {
+      showToast(t('gameSettings.r10UidInvalid'), { duration: 3500 });
+      els.gsR10UidInput?.focus();
+      return;
+    }
+    try {
+      const next = await writeRance10Uid(game.saveKey, normalized);
+      await refreshSaves();
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        applyRance10UidView(next, { syncInput: true });
+      }
+      showToast(t('gameSettings.r10UidSaved', { uid: normalized }));
+    } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
+      if (err?.code === 'conflict') {
+        showToast(t('gameSettings.r10UidConflictToast'), { duration: 4200 });
+      } else {
+        showToast(t('gameSettings.r10UidFailed', { reason: err?.message || String(err) }), { duration: 4000 });
+      }
+    }
+  };
+  els.btnGsR10UidSave?.addEventListener('click', handleR10UidSave);
+  els.gsR10UidInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleR10UidSave();
+    }
+  });
+  els.btnGsR10UidCopy?.addEventListener('click', async () => {
+    const uid = state.editingUidState?.uid;
+    if (!uid) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(uid);
+        showToast(t('gameSettings.r10UidCopied', { uid }));
+        return;
+      }
+    } catch {
+      // Fall through to input selection fallback
+    }
+    try {
+      if (els.gsR10UidInput && !els.gsR10UidInput.disabled) {
+        els.gsR10UidInput.value = uid;
+        els.gsR10UidInput.focus();
+        els.gsR10UidInput.select();
+        if (document.execCommand?.('copy')) {
+          showToast(t('gameSettings.r10UidCopied', { uid }));
+          return;
+        }
+      }
+    } catch {
+      // Fall through to failure toast
+    }
+    showToast(t('gameSettings.r10UidCopyFailed'), { duration: 3800 });
+  });
+  els.btnGsR10UidGenerate?.addEventListener('click', async () => {
+    const modalGen = state.editingModalGen;
+    const gameId = state.editingGameId;
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    if (state.editingUidState?.hasUidFile && state.editingUidConfirm !== 'generate') {
+      armRance10UidConfirm('generate');
+      return;
+    }
+    clearRance10UidConfirm();
+    try {
+      const next = await generateAndWriteRance10Uid(game.saveKey);
+      await refreshSaves();
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        applyRance10UidView(next, { syncInput: true });
+      }
+      showToast(t('gameSettings.r10UidGenerated', { uid: next.uid || '' }));
+    } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
+      if (err?.code === 'conflict') {
+        showToast(t('gameSettings.r10UidConflictToast'), { duration: 4200 });
+      } else {
+        showToast(t('gameSettings.r10UidFailed', { reason: err?.message || String(err) }), { duration: 4000 });
+      }
+    }
+  });
+  els.btnGsR10UidResetBind?.addEventListener('click', async () => {
+    clearRance10UidConfirm();
+    const modalGen = state.editingModalGen;
+    const gameId = state.editingGameId;
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    try {
+      const next = await clearRance10UidBoundCache(game.saveKey);
+      await refreshSaves();
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        applyRance10UidView(next, { syncInput: false });
+      }
+      showToast(t('gameSettings.r10UidBindReset'));
+    } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
+      showToast(t('gameSettings.r10UidFailed', { reason: err?.message || String(err) }), { duration: 4000 });
+    }
+  });
+  els.btnGsR10UidClear?.addEventListener('click', async () => {
+    const modalGen = state.editingModalGen;
+    const gameId = state.editingGameId;
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    if (state.editingUidConfirm !== 'clear') {
+      armRance10UidConfirm('clear');
+      return;
+    }
+    clearRance10UidConfirm();
+    try {
+      const next = await clearRance10Uid(game.saveKey);
+      await refreshSaves();
+      if (state.editingModalGen === modalGen && state.editingGameId === gameId) {
+        applyRance10UidView(next, { syncInput: true });
+      }
+      showToast(t('gameSettings.r10UidCleared'));
+    } catch (err) {
+      if (err?.code === 'SAVE_BUSY') return showSaveError(err);
+      if (err?.code === 'conflict') {
+        showToast(t('gameSettings.r10UidConflictToast'), { duration: 4200 });
+      } else {
+        showToast(t('gameSettings.r10UidFailed', { reason: err?.message || String(err) }), { duration: 4000 });
+      }
+    }
   });
 
   // Per-Game Settings: Online Resources & Extensions

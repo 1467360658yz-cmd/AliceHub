@@ -44,7 +44,11 @@ import { CatalogService } from '../services/CatalogService';
 import { GameStorageService } from '../services/GameStorageService';
 import { SettingsService } from '../services/SettingsService';
 import { OnlineInstallerService } from '../services/OnlineInstallerService';
-import { ModAndPatchService } from '../services/ModAndPatchService';
+import {
+  createEmptyRance10UidState,
+  ModAndPatchService,
+  Rance10UidState
+} from '../services/ModAndPatchService';
 import { AllCgSaveService } from '../services/AllCgSaveService';
 import { SaveManagerService } from '../services/SaveManagerService';
 import { WebDavService, WebDavSyncSummary } from '../services/WebDavService';
@@ -105,6 +109,7 @@ struct GameDetailPage {
   @State private gameSettings: PerGameSettings = createDefaultPerGameSettings();
   @State private installedMod: InstalledModInfo | null = null;
   @State private canRestoreVanilla: boolean = false;
+  @State private rance10Uid: Rance10UidState = createEmptyRance10UidState();
   @State private installedUncensored: InstalledUncensoredInfo | null = null;
   @State private customFonts: FontFileEntry[] = [];
   @State private saves: SaveFileEntry[] = [];
@@ -479,11 +484,15 @@ struct GameDetailPage {
     if (inst !== null) {
       this.installedMod = ModAndPatchService.getInstance().readInstalledMod(inst.dirPath);
       this.canRestoreVanilla = ModAndPatchService.getInstance().canRestoreVanilla(inst.dirPath);
+      this.rance10Uid = this.isRance10Game()
+        ? ModAndPatchService.getInstance().readRance10Uid(inst.dirPath)
+        : createEmptyRance10UidState();
       this.installedUncensored = ModAndPatchService.getInstance().readInstalledUncensored(inst.dirPath);
       this.saves = SaveManagerService.getInstance().listSaves(inst.saveDir);
     } else {
       this.installedMod = null;
       this.canRestoreVanilla = false;
+      this.rance10Uid = createEmptyRance10UidState();
       this.installedUncensored = null;
       this.saves = [];
     }
@@ -962,6 +971,23 @@ struct GameDetailPage {
       }
     }).catch((_e: Error) => {
       // Cancelled
+    });
+  }
+
+  private openRance10UidPage(): void {
+    if (this.installed === null || this.busy) {
+      return;
+    }
+    router.pushUrl({
+      url: 'pages/Rance10UidPage',
+      params: {
+        dirPath: this.installed.dirPath,
+        dirName: this.installed.dirName,
+        gameTitle: this.displayTitle(),
+        accentHex: this.rawGameAccent()
+      }
+    }).catch((_err: Error) => {
+      promptAction.showToast({ message: '无法打开 MOD UID 管理页面' });
     });
   }
 
@@ -1912,6 +1938,8 @@ struct GameDetailPage {
           gameTitle: this.displayTitle(),
           accentHex: this.rawGameAccent(),
           isCnPatch: this.catalog !== null && this.catalog.isCnPatch,
+          isRance10: this.isRance10Game(),
+          rance10Uid: this.rance10Uid,
           supportsOnlineMod: this.catalog !== null && this.catalog.supportsOnlineMod,
           supportsLocalMod: this.catalog !== null ? this.catalog.supportsLocalMod : true,
           installedMod: this.installedMod,
@@ -1943,6 +1971,9 @@ struct GameDetailPage {
           },
           onCancelTransfer: () => {
             this.cancelCurrentTransfer();
+          },
+          onOpenRance10Uid: () => {
+            this.openRance10UidPage();
           }
         })
       }

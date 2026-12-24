@@ -151,6 +151,7 @@ qt_add_qml_module(alicehub-linux
         qml/pages/HelpPage.qml
         qml/pages/RuntimePage.qml
         qml/pages/ModsPage.qml
+        qml/pages/Rance10UidPage.qml
         qml/pages/SaveEditorPage.qml
         qml/pages/InputPage.qml
         qml/pages/TranslationPage.qml

@@ -11,6 +11,7 @@ import {
 } from './audio_bridge.js';
 import { acquireSaveWriter, exportLiveSaveZip, mountGameSaves, openIdbfsDb } from './storage.js';
 import { fetchAssetWithCache } from './asset_cache.js';
+import { isLaunchConfigContent } from './rance10_uid.js';
 
 const ENGINE_SCRIPTS = Object.freeze({
   [ENGINES.XSYSTEM4]: './engines/xsystem4.js',
@@ -558,6 +559,77 @@ export async function launchGameRuntime({
     bridge?.resumeAudio?.();
   }
 
+  const HTTP_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+  const HTTP_TIMEOUT_MS = 12000;
+  const activeHttpControllers = new Map();
+  const pendingHttpTimers = new Set();
+  let httpRequestHookRef = null;
+  let httpAbortHookRef = null;
+
+  function disposeHttpBridge({ keepStub = false } = {}) {
+    for (const timer of pendingHttpTimers) {
+      clearTimeout(timer);
+    }
+    pendingHttpTimers.clear();
+    for (const entry of activeHttpControllers.values()) {
+      clearTimeout(entry.timeoutId);
+      try {
+        entry.controller.abort();
+      } catch {
+        // ignore
+      }
+    }
+    activeHttpControllers.clear();
+    if (httpRequestHookRef && globalThis.alicehubHttpRequest === httpRequestHookRef) {
+      if (keepStub) {
+        globalThis.alicehubHttpRequest = () => 0;
+      } else {
+        delete globalThis.alicehubHttpRequest;
+      }
+    }
+    if (httpAbortHookRef && globalThis.alicehubHttpAbort === httpAbortHookRef) {
+      if (keepStub) {
+        globalThis.alicehubHttpAbort = () => {};
+      } else {
+        delete globalThis.alicehubHttpAbort;
+      }
+    }
+  }
+
+  function deliverHttpResult(reqId, ok, bytes) {
+    if (stopped || !wasmModule) return;
+    if (typeof wasmModule._alicehub_xsystem4_http_complete_wasm !== 'function') return;
+    if (wasmModule.Asyncify && wasmModule.Asyncify.state !== 0) {
+      const timer = setTimeout(() => {
+        pendingHttpTimers.delete(timer);
+        deliverHttpResult(reqId, ok, bytes);
+      }, 4);
+      pendingHttpTimers.add(timer);
+      return;
+    }
+    let ptr = 0;
+    const len = ok && bytes instanceof Uint8Array ? bytes.byteLength : 0;
+    if (ok && len > 0) {
+      if (typeof wasmModule._malloc !== 'function' || !wasmModule.HEAPU8) {
+        wasmModule._alicehub_xsystem4_http_complete_wasm(reqId >>> 0, 0, 0, 0);
+        return;
+      }
+      ptr = wasmModule._malloc(len);
+      if (!ptr) {
+        wasmModule._alicehub_xsystem4_http_complete_wasm(reqId >>> 0, 0, 0, 0);
+        return;
+      }
+      wasmModule.HEAPU8.set(bytes, ptr);
+    }
+    try {
+      wasmModule._alicehub_xsystem4_http_complete_wasm(reqId >>> 0, ok ? 1 : 0, ptr, len);
+    } finally {
+      if (ptr && typeof wasmModule._free === 'function') {
+        wasmModule._free(ptr);
+      }
+    }
+  }
+
   const cleanupOnLaunchFailure = () => {
     stopped = true;
     stopping = true;
@@ -575,6 +647,7 @@ export async function launchGameRuntime({
     if (syncHookRef && globalThis.alicehubSyncFS === syncHookRef) {
       delete globalThis.alicehubSyncFS;
     }
+    disposeHttpBridge();
     lazyFs?.dispose();
     lazyFs = null;
     bridge?.dispose();
@@ -619,6 +692,79 @@ export async function launchGameRuntime({
       bridge?.shell.syncfs();
     };
     globalThis.alicehubSyncFS = syncHookRef;
+
+    // Expose async HTTPDownloader bridge for xsystem4 WASM builds
+    if (game.engine === ENGINES.XSYSTEM4) {
+      httpAbortHookRef = (rawReqId) => {
+        const reqId = rawReqId >>> 0;
+        const entry = activeHttpControllers.get(reqId);
+        if (entry) {
+          activeHttpControllers.delete(reqId);
+          clearTimeout(entry.timeoutId);
+          try {
+            entry.controller.abort();
+          } catch {
+            // ignore
+          }
+        }
+      };
+      httpRequestHookRef = (rawReqId, isPost, urlPtr, bodyPtr, bodyLen) => {
+        if (stopped || !wasmModule || typeof globalThis.fetch !== 'function') return 0;
+        const reqId = rawReqId >>> 0;
+        const url = typeof wasmModule.UTF8ToString === 'function' ? wasmModule.UTF8ToString(urlPtr) : '';
+        if (!/^https?:\/\//i.test(url)) return 0;
+        let bodyBytes = null;
+        if (isPost && bodyPtr && bodyLen > 0 && wasmModule.HEAPU8) {
+          bodyBytes = wasmModule.HEAPU8.slice(bodyPtr, bodyPtr + bodyLen);
+        }
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // ignore
+          }
+        }, HTTP_TIMEOUT_MS);
+        activeHttpControllers.set(reqId, { controller, timeoutId });
+
+        const init = {
+          method: isPost ? 'POST' : 'GET',
+          signal: controller.signal,
+          cache: 'no-store',
+          ...(isPost
+            ? {
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: bodyBytes || new Uint8Array(0),
+              }
+            : {}),
+        };
+
+        globalThis.fetch(url, init)
+          .then(async (resp) => {
+            if (!resp.ok) return null;
+            const ab = await resp.arrayBuffer();
+            if (ab.byteLength > HTTP_MAX_RESPONSE_BYTES) return null;
+            return new Uint8Array(ab);
+          })
+          .then((bytes) => {
+            const cur = activeHttpControllers.get(reqId);
+            if (!cur || cur.controller !== controller) return;
+            activeHttpControllers.delete(reqId);
+            clearTimeout(timeoutId);
+            deliverHttpResult(reqId, bytes !== null, bytes);
+          })
+          .catch(() => {
+            const cur = activeHttpControllers.get(reqId);
+            if (!cur || cur.controller !== controller) return;
+            activeHttpControllers.delete(reqId);
+            clearTimeout(timeoutId);
+            deliverHttpResult(reqId, false, null);
+          });
+        return 1;
+      };
+      globalThis.alicehubHttpRequest = httpRequestHookRef;
+      globalThis.alicehubHttpAbort = httpAbortHookRef;
+    }
 
     // Overlap engine JS + WASM instantiation with font fetching, System 3 MDA fetch,
     // and IDBFS schema preflight instead of serializing them into a startup waterfall.
@@ -987,6 +1133,43 @@ export async function launchGameRuntime({
     });
     await lazyFs.mountGameFiles(fileMap, '/game');
     checkAborted();
+    if (game.engine === ENGINES.XSYSTEM4) {
+      // Restore runtime-written or UI-edited MOD UID files mirrored into IDBFS (/save/<saveKey>/)
+      const uidSrcPath = `/save/${game.saveKey}/AsraTest.ini`;
+      const uidDstPath = `/game/AsraTest.ini`;
+      const boundSrcPath = `/save/${game.saveKey}/AsraBound.ini`;
+      const boundDstPath = `/game/AsraBound.ini`;
+      const hasPersistedUid = Boolean(FS.analyzePath(uidSrcPath).exists);
+      try {
+        if (hasPersistedUid) {
+          let isLaunchCfg = false;
+          if (FS.analyzePath(uidDstPath).exists) {
+            try {
+              const existingBytes = FS.readFile(uidDstPath);
+              if (existingBytes && existingBytes.byteLength <= 65536) {
+                isLaunchCfg = isLaunchConfigContent(new TextDecoder('utf-8').decode(existingBytes));
+              }
+            } catch {
+              isLaunchCfg = false;
+            }
+          }
+          if (!isLaunchCfg) {
+            FS.writeFile(uidDstPath, FS.readFile(uidSrcPath));
+          }
+        }
+      } catch {
+        // Best-effort restore
+      }
+      try {
+        if (FS.analyzePath(boundSrcPath).exists) {
+          FS.writeFile(boundDstPath, FS.readFile(boundSrcPath));
+        } else if (hasPersistedUid && FS.analyzePath(boundDstPath).exists) {
+          FS.unlink(boundDstPath);
+        }
+      } catch {
+        // Best-effort restore
+      }
+    }
     launchOptions.onLazyFsReady?.(lazyFs);
 
     // Lifecycle listeners for save durability, AudioContext suspend/resume, & WebGL context recovery
@@ -1704,6 +1887,7 @@ export async function launchGameRuntime({
         delete globalThis.alicehubSyncFS;
       }
     }
+    disposeHttpBridge({ keepStub: Boolean(reload) });
     lazyFs?.dispose();
     bridge.dispose({ keepStub: Boolean(reload) });
     closeSaveSession();

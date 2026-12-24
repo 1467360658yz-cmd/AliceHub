@@ -3,6 +3,7 @@
     "pages/Index",
     "pages/GameDetailPage",
     "pages/GamePage",
-    "pages/SettingsPage"
+    "pages/SettingsPage",
+    "pages/Rance10UidPage"
   ]
 }

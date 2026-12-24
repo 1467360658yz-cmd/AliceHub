@@ -15,6 +15,17 @@
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>NSPhotoLibraryAddUsageDescription</key><string>用于将游戏内一键纯净截图保存到系统相册。</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSExceptionDomains</key>
+    <dict>
+      <key>rance10sns.cn</key>
+      <dict>
+        <key>NSIncludesSubdomains</key><false/>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key><true/>
+      </dict>
+    </dict>
+  </dict>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

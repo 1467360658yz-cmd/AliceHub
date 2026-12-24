@@ -583,6 +583,11 @@ bool hub_open_url(const char *url)
     return url && *url && SDL_OpenURL(url) == 0;
 }
 
+bool hub_set_clipboard_text(const char *text)
+{
+    return text && *text && SDL_SetClipboardText(text) == 0;
+}
+
 static bool locale_tag_matches(const char *s, size_t len, const char *tag)
 {
     size_t tlen = strlen(tag);

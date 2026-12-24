@@ -14,6 +14,11 @@ import {
   ModReleaseEntry
 } from '../model/Types';
 import {
+  createEmptyRance10UidState,
+  Rance10UidState
+} from '../services/ModAndPatchService';
+import {
+  ActionRowItem,
   AndroidTopBar,
   CardDivider,
   SectionHeader,
@@ -27,6 +32,8 @@ export struct ModManagerSheet {
   @Prop gameTitle: string = '';
   @Prop accentHex: string = '#3F51B5';
   @Prop isCnPatch: boolean = false;
+  @Prop isRance10: boolean = false;
+  @Prop rance10Uid: Rance10UidState = createEmptyRance10UidState();
   @Prop supportsOnlineMod: boolean = false;
   @Prop supportsLocalMod: boolean = true;
   @Prop installedMod: InstalledModInfo | null = null;
@@ -47,6 +54,40 @@ export struct ModManagerSheet {
   onInstallLocalMod: () => void = () => {};
   onRestoreVanilla: () => void = () => {};
   onCancelTransfer: () => void = () => {};
+  onOpenRance10Uid: () => void = () => {};
+
+  private rance10UidDisplayLine(): string {
+    if (this.rance10Uid.isLaunchConfigConflict) {
+      return 'AsraTest.ini 为启动配置（已保护）';
+    }
+    if (this.rance10Uid.hasUid) {
+      return 'UID：' + this.rance10Uid.uid;
+    }
+    if (this.rance10Uid.isMalformed) {
+      return 'AsraTest.ini 内容格式异常';
+    }
+    return '未生成（首次启动日不落 MOD 时自动创建）';
+  }
+
+  private rance10UidBadgeLabel(): string {
+    if (this.rance10Uid.isBoundLocally) {
+      return '已绑定';
+    }
+    if (this.rance10Uid.isLaunchConfigConflict) {
+      return '已保护';
+    }
+    return '';
+  }
+
+  private rance10UidBadgeTone(): string {
+    if (this.rance10Uid.isBoundLocally) {
+      return 'success';
+    }
+    if (this.rance10Uid.isLaunchConfigConflict) {
+      return 'warning';
+    }
+    return '';
+  }
 
   private resolvedAccent(): string {
     return this.accentHex.length > 0 ? this.accentHex : this.palette.accent;
@@ -283,6 +324,32 @@ export struct ModManagerSheet {
             ]
           })
           .border({ width: 1, color: this.palette.cardBorder })
+
+          // Rance 10 MOD UID Management Entry (navigates to secondary page)
+          if (this.isRance10 && !this.isCnPatch) {
+            Column() {
+              ActionRowItem({
+                iconRes: $r('app.media.ic_extension'),
+                accentHex: this.resolvedAccent(),
+                rowTitle: 'MOD UID 管理',
+                rowSubtitle: this.rance10UidDisplayLine(),
+                subtitleMonospace: this.rance10Uid.hasUid,
+                rowValue: this.rance10UidBadgeLabel(),
+                valueBadgeTone: this.rance10UidBadgeTone(),
+                showChevron: true,
+                rowEnabled: !this.busy,
+                palette: this.palette,
+                onRowClick: () => {
+                  this.onOpenRance10Uid();
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(20)
+            .backgroundColor(this.palette.surface)
+            .border({ width: 1, color: this.palette.cardBorder })
+            .clip(true)
+          }
 
           // Active Transfer Progress Card
           if (this.busy) {

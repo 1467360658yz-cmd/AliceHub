@@ -191,6 +191,11 @@ using ohos_ai_cb_t = void (*)(const char *source_utf8);
 using set_ai_cb_fn = void (*)(ohos_ai_cb_t);
 using submit_ai_fn = void (*)(const char *, const char *);
 using set_ai_enabled_fn = void (*)(bool, bool);
+using ohos_http_start_cb_t = bool (*)(uint32_t req_id, bool is_post, const char *url,
+                                      const uint8_t *body, size_t body_len);
+using ohos_http_cancel_cb_t = void (*)(uint32_t req_id);
+using set_http_backend_fn = void (*)(ohos_http_start_cb_t, ohos_http_cancel_cb_t);
+using http_complete_fn = void (*)(uint32_t req_id, bool ok, const uint8_t *data, size_t len);
 
 /* SDL2/SDL3 dynamic symbols (only thread-safe event queue / atomic query entrypoints) */
 using sdl_push_event_fn = int (*)(SDL_Event *);
@@ -274,6 +279,10 @@ struct EngineSession {
     submit_ai_fn submit_ai_translation = nullptr;
     set_ai_enabled_fn set_ai_enabled = nullptr;
 
+    /* System 4 HTTPDownloader async bridge */
+    set_http_backend_fn set_http_backend = nullptr;
+    http_complete_fn http_complete = nullptr;
+
     EngineSession() = default;
     EngineSession(const EngineSession &) = delete;
     EngineSession &operator=(const EngineSession &) = delete;
@@ -355,6 +364,17 @@ struct ExitPayload {
 
 struct AiSourcePayload {
     std::string source_text;
+};
+
+struct HttpRequestPayload {
+    uint32_t req_id = 0;
+    bool is_post = false;
+    std::string url;
+    std::vector<uint8_t> body;
+};
+
+struct HttpCancelPayload {
+    uint32_t req_id = 0;
 };
 
 struct ExtractProgressPayload {
@@ -449,6 +469,10 @@ std::vector<ExtractWorkData *> g_active_extracts;
 
 std::mutex g_ai_tsfn_mutex;
 napi_threadsafe_function g_ai_tsfn = nullptr;
+
+std::mutex g_http_tsfn_mutex;
+napi_threadsafe_function g_http_req_tsfn = nullptr;
+napi_threadsafe_function g_http_cancel_tsfn = nullptr;
 
 /* System 3 synthetic D-pad key tracking */
 std::mutex g_s3_dpad_mutex;
@@ -910,6 +934,107 @@ void ohos_ai_native_trampoline(const char *source_utf8)
 }
 
 /* ------------------------------------------------------------------------- */
+/* System 4 HTTPDownloader C trampoline -> JS main thread                    */
+/* ------------------------------------------------------------------------- */
+
+void call_js_http_request(napi_env env, napi_value js_cb, void * /*context*/, void *data)
+{
+    auto *payload = static_cast<HttpRequestPayload *>(data);
+    if (!payload)
+        return;
+    if (env && js_cb) {
+        napi_handle_scope scope = nullptr;
+        if (napi_open_handle_scope(env, &scope) == napi_ok && scope) {
+            napi_value argv[4] = { nullptr, nullptr, nullptr, nullptr };
+            bool ok = true;
+            ok = ok && (napi_create_uint32(env, payload->req_id, &argv[0]) == napi_ok);
+            ok = ok && (napi_get_boolean(env, payload->is_post, &argv[1]) == napi_ok);
+            ok = ok && (napi_create_string_utf8(env, payload->url.c_str(),
+                                                payload->url.size(), &argv[2]) == napi_ok);
+            if (ok) {
+                if (payload->is_post && !payload->body.empty()) {
+                    void *ab_data = nullptr;
+                    if (napi_create_arraybuffer(env, payload->body.size(), &ab_data, &argv[3]) == napi_ok && ab_data) {
+                        std::memcpy(ab_data, payload->body.data(), payload->body.size());
+                    } else {
+                        ok = false;
+                    }
+                } else {
+                    ok = (napi_get_null(env, &argv[3]) == napi_ok);
+                }
+            }
+            if (ok) {
+                napi_value undefined = nullptr;
+                napi_get_undefined(env, &undefined);
+                napi_value result = nullptr;
+                if (napi_call_function(env, undefined, js_cb, 4, argv, &result) != napi_ok) {
+                    clear_pending_napi_exception(env);
+                }
+            }
+            napi_close_handle_scope(env, scope);
+        }
+    }
+    delete payload;
+}
+
+void call_js_http_cancel(napi_env env, napi_value js_cb, void * /*context*/, void *data)
+{
+    auto *payload = static_cast<HttpCancelPayload *>(data);
+    if (!payload)
+        return;
+    if (env && js_cb) {
+        napi_handle_scope scope = nullptr;
+        if (napi_open_handle_scope(env, &scope) == napi_ok && scope) {
+            napi_value arg = nullptr;
+            if (napi_create_uint32(env, payload->req_id, &arg) == napi_ok) {
+                napi_value undefined = nullptr;
+                napi_get_undefined(env, &undefined);
+                napi_value result = nullptr;
+                if (napi_call_function(env, undefined, js_cb, 1, &arg, &result) != napi_ok) {
+                    clear_pending_napi_exception(env);
+                }
+            }
+            napi_close_handle_scope(env, scope);
+        }
+    }
+    delete payload;
+}
+
+bool ohos_http_start_trampoline(uint32_t req_id, bool is_post, const char *url,
+                                const uint8_t *body, size_t body_len)
+{
+    if (!url || !url[0])
+        return false;
+    std::lock_guard<std::mutex> lock(g_http_tsfn_mutex);
+    if (!g_http_req_tsfn)
+        return false;
+    auto *payload = new HttpRequestPayload();
+    payload->req_id = req_id;
+    payload->is_post = is_post;
+    payload->url = url;
+    if (is_post && body && body_len > 0) {
+        payload->body.assign(body, body + body_len);
+    }
+    if (napi_call_threadsafe_function(g_http_req_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
+        delete payload;
+        return false;
+    }
+    return true;
+}
+
+void ohos_http_cancel_trampoline(uint32_t req_id)
+{
+    std::lock_guard<std::mutex> lock(g_http_tsfn_mutex);
+    if (!g_http_cancel_tsfn)
+        return;
+    auto *payload = new HttpCancelPayload();
+    payload->req_id = req_id;
+    if (napi_call_threadsafe_function(g_http_cancel_tsfn, payload, napi_tsfn_nonblocking) != napi_ok) {
+        delete payload;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Game exit callback trampoline -> JS main thread                           */
 /* ------------------------------------------------------------------------- */
 
@@ -992,6 +1117,8 @@ void resolve_engine_symbols(EngineSession &eng, EngineKind kind, void *handle)
         eng.set_ai_callback         = resolve_sym<set_ai_cb_fn>(handle, "text_ohos_set_ai_callback");
         eng.submit_ai_translation   = resolve_sym<submit_ai_fn>(handle, "text_ohos_submit_ai_translation");
         eng.set_ai_enabled          = resolve_sym<set_ai_enabled_fn>(handle, "text_ohos_set_ai_enabled");
+        eng.set_http_backend        = resolve_sym<set_http_backend_fn>(handle, "alicehub_xsystem4_set_http_backend");
+        eng.http_complete           = resolve_sym<http_complete_fn>(handle, "alicehub_xsystem4_http_complete");
     } else if (kind == EngineKind::XSystem35) {
         eng.get_last_error          = resolve_sym<get_str_fn>(handle, "xsystem35_get_last_error");
         eng.notify_background       = resolve_sym<notify_bg_fn>(handle, "xsystem35_notify_background");
@@ -1130,6 +1257,17 @@ void apply_cached_options_to_engine(const EngineSession &eng, const CachedRuntim
     }
     if (opt.ai_enabled_set && eng.set_ai_enabled) {
         eng.set_ai_enabled(opt.ai_enabled, opt.ai_prefetch);
+    }
+
+    if (eng.set_http_backend) {
+        bool has_http_cb = false;
+        {
+            std::lock_guard<std::mutex> http_lock(g_http_tsfn_mutex);
+            has_http_cb = (g_http_req_tsfn != nullptr);
+        }
+        eng.set_http_backend(
+            has_http_cb ? ohos_http_start_trampoline : nullptr,
+            has_http_cb ? ohos_http_cancel_trampoline : nullptr);
     }
 }
 
@@ -1364,9 +1502,12 @@ void *game_thread_main(void *arg)
             }
         }
 
-        /* Detach AI callback and mark session inactive before draining in-flight calls */
+        /* Detach AI and HTTP callbacks and mark session inactive before draining in-flight calls */
         if (eng_session->set_ai_callback) {
             eng_session->set_ai_callback(nullptr);
+        }
+        if (eng_session->set_http_backend) {
+            eng_session->set_http_backend(nullptr, nullptr);
         }
 
         eng_session->active.store(false, std::memory_order_release);
@@ -3221,6 +3362,124 @@ napi_value NapiSetAiTranslateEnabled(napi_env env, napi_callback_info info)
     return make_undefined(env);
 }
 
+/* ------------------------------------------------------------------------- */
+/* 10b. System 4 HTTPDownloader async bridge                                 */
+/* ------------------------------------------------------------------------- */
+
+napi_value NapiSetHttpBackend(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    napi_threadsafe_function new_req_tsfn = nullptr;
+    napi_threadsafe_function new_cancel_tsfn = nullptr;
+
+    if (argc >= 1 && argv[0]) {
+        napi_valuetype t = napi_undefined;
+        if (napi_typeof(env, argv[0], &t) == napi_ok && t == napi_function) {
+            napi_value res_name = make_string(env, "AliceHubHttpRequest");
+            if (napi_create_threadsafe_function(
+                    env, argv[0], nullptr, res_name,
+                    0, 1, nullptr, nullptr, nullptr,
+                    call_js_http_request, &new_req_tsfn) != napi_ok) {
+                new_req_tsfn = nullptr;
+            }
+        }
+    }
+    if (argc >= 2 && argv[1]) {
+        napi_valuetype t = napi_undefined;
+        if (napi_typeof(env, argv[1], &t) == napi_ok && t == napi_function) {
+            napi_value res_name = make_string(env, "AliceHubHttpCancel");
+            if (napi_create_threadsafe_function(
+                    env, argv[1], nullptr, res_name,
+                    0, 1, nullptr, nullptr, nullptr,
+                    call_js_http_cancel, &new_cancel_tsfn) != napi_ok) {
+                new_cancel_tsfn = nullptr;
+            }
+        }
+    }
+
+    napi_threadsafe_function old_req_tsfn = nullptr;
+    napi_threadsafe_function old_cancel_tsfn = nullptr;
+    {
+        std::lock_guard<std::mutex> http_lock(g_http_tsfn_mutex);
+        old_req_tsfn = g_http_req_tsfn;
+        old_cancel_tsfn = g_http_cancel_tsfn;
+        g_http_req_tsfn = new_req_tsfn;
+        g_http_cancel_tsfn = new_cancel_tsfn;
+    }
+
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->set_http_backend) {
+            session->set_http_backend(
+                new_req_tsfn ? ohos_http_start_trampoline : nullptr,
+                new_req_tsfn ? ohos_http_cancel_trampoline : nullptr);
+        }
+    }
+
+    if (old_req_tsfn) {
+        napi_release_threadsafe_function(old_req_tsfn, napi_tsfn_release);
+    }
+    if (old_cancel_tsfn) {
+        napi_release_threadsafe_function(old_cancel_tsfn, napi_tsfn_release);
+    }
+
+    return make_undefined(env);
+}
+
+napi_value NapiSubmitHttpResponse(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = { nullptr, nullptr, nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    if (argc < 2 || !argv[0] || !argv[1])
+        return make_undefined(env);
+
+    uint32_t req_id = 0;
+    bool ok = false;
+    if (napi_get_value_uint32(env, argv[0], &req_id) != napi_ok ||
+        napi_get_value_bool(env, argv[1], &ok) != napi_ok) {
+        return make_undefined(env);
+    }
+
+    const uint8_t *bytes_ptr = nullptr;
+    size_t bytes_len = 0;
+    if (ok && argc >= 3 && argv[2]) {
+        bool is_ab = false;
+        bool is_ta = false;
+        if (napi_is_arraybuffer(env, argv[2], &is_ab) == napi_ok && is_ab) {
+            void *raw = nullptr;
+            if (napi_get_arraybuffer_info(env, argv[2], &raw, &bytes_len) == napi_ok) {
+                bytes_ptr = static_cast<const uint8_t *>(raw);
+            }
+        } else if (napi_is_typedarray(env, argv[2], &is_ta) == napi_ok && is_ta) {
+            napi_typedarray_type ta_type = napi_uint8_array;
+            size_t ta_len = 0;
+            void *raw = nullptr;
+            napi_value ab = nullptr;
+            size_t byte_offset = 0;
+            if (napi_get_typedarray_info(env, argv[2], &ta_type, &ta_len, &raw, &ab, &byte_offset) == napi_ok) {
+                bytes_ptr = static_cast<const uint8_t *>(raw);
+                bytes_len = ta_len;
+            }
+        }
+    }
+
+    auto session = acquire_active_session();
+    if (session) {
+        std::shared_lock<std::shared_mutex> call_lock(session->call_mutex);
+        if (session->active.load(std::memory_order_acquire) && session->http_complete) {
+            session->http_complete(req_id, ok, bytes_ptr, bytes_len);
+        }
+    }
+
+    return make_undefined(env);
+}
+
 napi_value NapiProbeNativeDirAccess(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
@@ -3510,6 +3769,8 @@ napi_value Init(napi_env env, napi_value exports)
         { "setAiTranslateCallback",  nullptr, NapiSetAiTranslateCallback,  nullptr, nullptr, nullptr, napi_default, nullptr },
         { "submitAiTranslation",     nullptr, NapiSubmitAiTranslation,     nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setAiTranslateEnabled",   nullptr, NapiSetAiTranslateEnabled,   nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "setHttpBackend",          nullptr, NapiSetHttpBackend,          nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "submitHttpResponse",      nullptr, NapiSubmitHttpResponse,      nullptr, nullptr, nullptr, napi_default, nullptr },
         { "readLocalSaveSummary",    nullptr, NapiReadLocalSaveSummary,    nullptr, nullptr, nullptr, napi_default, nullptr },
         { "writeLocalSaveMod",       nullptr, NapiWriteLocalSaveMod,       nullptr, nullptr, nullptr, napi_default, nullptr },
         { "readGlobalSaveSummary",   nullptr, NapiReadGlobalSaveSummary,   nullptr, nullptr, nullptr, napi_default, nullptr },

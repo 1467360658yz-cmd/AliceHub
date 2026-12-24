@@ -99,6 +99,17 @@ export const setAiTranslateCallback: (
 export const submitAiTranslation: (sourceText: string, translatedText: string) => void;
 export const setAiTranslateEnabled: (enabled: boolean, prefetch: boolean) => void;
 
+// System 4 HTTPDownloader async bridge (raw byte transport)
+export const setHttpBackend: (
+  onRequest: ((reqId: number, isPost: boolean, url: string, body: ArrayBuffer | null) => void) | null,
+  onCancel: ((reqId: number) => void) | null
+) => void;
+export const submitHttpResponse: (
+  reqId: number,
+  ok: boolean,
+  data: ArrayBuffer | null
+) => void;
+
 // Offline Rance 10 save editor & PC save export (via libxsystem4.so)
 export const readLocalSaveSummary: (path: string) => string;
 export const writeLocalSaveMod: (path: string, modJson: string) => boolean;

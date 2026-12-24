@@ -39,6 +39,146 @@ const MOD_META_FILE: string = '.mod_version.json';
 const MOD_ADDED_FILE: string = '.mod_added_files.json';
 const VANILLA_BACKUP_DIR: string = '.vanilla_backup';
 const UNCENSORED_META_FILE: string = '.uncensored_patch.json';
+const R10_UID_FILE: string = 'AsraTest.ini';
+const R10_BOUND_FILE: string = 'AsraBound.ini';
+const R10_UID_PREFIX: string = 'DKuid:';
+const R10_BOUND_PREFIX: string = 'bound:';
+const R10_UID_MAX_LEN: number = 32;
+const R10_UID_MAX_READ_BYTES: number = 65536;
+
+export interface Rance10UidState {
+  uid: string;
+  boundUid: string;
+  hasUid: boolean;
+  hasBound: boolean;
+  hasUidFile: boolean;
+  hasBoundFile: boolean;
+  isBoundLocally: boolean;
+  isLaunchConfigConflict: boolean;
+  isMalformed: boolean;
+}
+
+export interface Rance10UidOpResult {
+  ok: boolean;
+  code: string;
+  state: Rance10UidState;
+}
+
+export function createEmptyRance10UidState(): Rance10UidState {
+  return {
+    uid: '',
+    boundUid: '',
+    hasUid: false,
+    hasBound: false,
+    hasUidFile: false,
+    hasBoundFile: false,
+    isBoundLocally: false,
+    isLaunchConfigConflict: false,
+    isMalformed: false
+  };
+}
+
+function isR10UidDigits(value: string): boolean {
+  if (value.length === 0 || value.length > R10_UID_MAX_LEN) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function normalizeRance10UidInput(raw: string): string {
+  let trimmed: string = raw.trim();
+  if (trimmed.toLowerCase().startsWith('dkuid:')) {
+    trimmed = trimmed.substring(R10_UID_PREFIX.length).trim();
+  }
+  return isR10UidDigits(trimmed) ? trimmed : '';
+}
+
+function stripUtf8Bom(text: string): string {
+  return text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
+}
+
+function firstTrimmedLine(text: string): string {
+  const cleaned: string = text.trimStart();
+  let end: number = cleaned.length;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch: string = cleaned.charAt(i);
+    if (ch === '\r' || ch === '\n') {
+      end = i;
+      break;
+    }
+  }
+  return cleaned.substring(0, end).trim();
+}
+
+function looksLikeSystem4LaunchConfig(text: string): boolean {
+  const lines: string[] = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line: string = lines[i].trim();
+    if (line.length >= 9 && line.substring(0, 8).toLowerCase() === 'codename') {
+      const rest: string = line.substring(8).trimStart();
+      if (rest.startsWith('=')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function padTwoDigits(n: number): string {
+  return n < 10 ? '0' + n.toString() : n.toString();
+}
+
+export function generateRandomRance10Uid(now?: Date): string {
+  const d: Date = now !== undefined ? now : new Date();
+  const d0: number = Math.floor(Math.random() * 10);
+  const d2: number = Math.floor(Math.random() * 10);
+  const d11: number = Math.floor(Math.random() * 10);
+  const month: number = (d.getMonth() + 1) + 10;
+  const day: number = d.getDate() + 10;
+  const hour: number = d.getHours() + 10;
+  return d0.toString() + '0' + d2.toString() + '49' +
+    padTwoDigits(month) + padTwoDigits(day) + padTwoDigits(hour) + d11.toString();
+}
+
+function resolveCaseInsensitiveRootFile(gameDir: string, canonicalName: string): string {
+  const exact: string = joinPath(gameDir, canonicalName);
+  if (isFilePath(exact)) {
+    return exact;
+  }
+  try {
+    const entries: string[] = fs.listFileSync(gameDir);
+    const targetLower: string = canonicalName.toLowerCase();
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].toLowerCase() === targetLower) {
+        const candidate: string = joinPath(gameDir, entries[i]);
+        if (isFilePath(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  } catch (_err) {
+    // Fall back to canonical path
+  }
+  return exact;
+}
+
+function readSmallUidText(filePath: string): string | null {
+  try {
+    const st: fs.Stat = fs.statSync(filePath);
+    if (!st.isFile() || st.size < 0 || st.size > R10_UID_MAX_READ_BYTES) {
+      return null;
+    }
+    return readTextFileSync(filePath);
+  } catch (_err) {
+    return null;
+  }
+}
 
 interface RawModRelease {
   fileId?: number;
@@ -827,5 +967,135 @@ export class ModAndPatchService {
     removeRecursiveSync(joinPath(installed.dirPath, 'AliceHubUncensoredCG.ald'));
     removeRecursiveSync(joinPath(installed.dirPath, UNCENSORED_META_FILE));
     GameStorageService.getInstance().invalidateDirSizeCache(installed.dirPath);
+  }
+
+  public readRance10Uid(gameDir: string): Rance10UidState {
+    if (gameDir.length === 0 || !isDirectoryPath(gameDir)) {
+      return createEmptyRance10UidState();
+    }
+    const uidPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_UID_FILE);
+    const boundPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_BOUND_FILE);
+    const hasUidFile: boolean = isFilePath(uidPath);
+    const hasBoundFile: boolean = isFilePath(boundPath);
+
+    let uid: string = '';
+    let isLaunchConfigConflict: boolean = false;
+    let isMalformed: boolean = false;
+
+    if (hasUidFile) {
+      const content: string | null = readSmallUidText(uidPath);
+      if (content === null) {
+        isMalformed = true;
+      } else {
+        const cleaned: string = stripUtf8Bom(content);
+        const firstLine: string = firstTrimmedLine(cleaned);
+        if (firstLine.startsWith(R10_UID_PREFIX)) {
+          const cand: string = firstLine.substring(R10_UID_PREFIX.length).trim();
+          if (isR10UidDigits(cand)) {
+            uid = cand;
+          } else {
+            isMalformed = true;
+          }
+        } else if (looksLikeSystem4LaunchConfig(cleaned)) {
+          isLaunchConfigConflict = true;
+        } else {
+          isMalformed = true;
+        }
+      }
+    }
+
+    let boundUid: string = '';
+    if (hasBoundFile) {
+      const content: string | null = readSmallUidText(boundPath);
+      if (content !== null) {
+        const firstLine: string = firstTrimmedLine(stripUtf8Bom(content));
+        if (firstLine.startsWith(R10_BOUND_PREFIX)) {
+          const cand: string = firstLine.substring(R10_BOUND_PREFIX.length).trim();
+          if (isR10UidDigits(cand)) {
+            boundUid = cand;
+          }
+        }
+      }
+    }
+
+    const hasUid: boolean = uid.length > 0;
+    const hasBound: boolean = boundUid.length > 0;
+    return {
+      uid: uid,
+      boundUid: boundUid,
+      hasUid: hasUid,
+      hasBound: hasBound,
+      hasUidFile: hasUidFile,
+      hasBoundFile: hasBoundFile,
+      isBoundLocally: hasUid && hasBound && uid === boundUid,
+      isLaunchConfigConflict: isLaunchConfigConflict,
+      isMalformed: isMalformed
+    };
+  }
+
+  public writeRance10Uid(gameDir: string, rawInput: string): Rance10UidOpResult {
+    const normalized: string = normalizeRance10UidInput(rawInput);
+    if (normalized.length === 0) {
+      return { ok: false, code: 'invalid', state: this.readRance10Uid(gameDir) };
+    }
+    const current: Rance10UidState = this.readRance10Uid(gameDir);
+    if (current.isLaunchConfigConflict) {
+      return { ok: false, code: 'conflict', state: current };
+    }
+    try {
+      const uidPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_UID_FILE);
+      const tmpPath: string = joinPath(gameDir, '.AsraTest.ini.tmp');
+      writeTextFileSync(tmpPath, R10_UID_PREFIX + normalized);
+      try {
+        fs.renameSync(tmpPath, uidPath);
+      } catch (_renameErr) {
+        writeTextFileSync(uidPath, R10_UID_PREFIX + normalized);
+        removeRecursiveSync(tmpPath);
+      }
+      const boundPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_BOUND_FILE);
+      if (isFilePath(boundPath) && current.boundUid !== normalized) {
+        removeRecursiveSync(boundPath);
+      }
+      return { ok: true, code: 'ok', state: this.readRance10Uid(gameDir) };
+    } catch (_err) {
+      return { ok: false, code: 'io_error', state: this.readRance10Uid(gameDir) };
+    }
+  }
+
+  public generateRance10Uid(gameDir: string): Rance10UidOpResult {
+    const generated: string = generateRandomRance10Uid();
+    return this.writeRance10Uid(gameDir, generated);
+  }
+
+  public clearRance10UidBoundCache(gameDir: string): Rance10UidOpResult {
+    try {
+      const boundPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_BOUND_FILE);
+      if (isFilePath(boundPath)) {
+        fs.unlinkSync(boundPath);
+      }
+      return { ok: true, code: 'ok', state: this.readRance10Uid(gameDir) };
+    } catch (_err) {
+      return { ok: false, code: 'io_error', state: this.readRance10Uid(gameDir) };
+    }
+  }
+
+  public clearRance10Uid(gameDir: string): Rance10UidOpResult {
+    const current: Rance10UidState = this.readRance10Uid(gameDir);
+    if (current.isLaunchConfigConflict) {
+      return { ok: false, code: 'conflict', state: current };
+    }
+    try {
+      const uidPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_UID_FILE);
+      if (isFilePath(uidPath)) {
+        fs.unlinkSync(uidPath);
+      }
+      const boundPath: string = resolveCaseInsensitiveRootFile(gameDir, R10_BOUND_FILE);
+      if (isFilePath(boundPath)) {
+        fs.unlinkSync(boundPath);
+      }
+      return { ok: true, code: 'ok', state: this.readRance10Uid(gameDir) };
+    } catch (_err) {
+      return { ok: false, code: 'io_error', state: this.readRance10Uid(gameDir) };
+    }
   }
 }

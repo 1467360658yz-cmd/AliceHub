@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using AliceHub.Core;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -15,6 +16,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 using Windows.Storage.Streams;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace AliceHub.WinUI;
 
@@ -161,7 +163,7 @@ public sealed partial class RuntimeControlWindow : Window
         }
 
         ConfigureWindowChrome();
-        ConfigureKeyboardAccelerators();
+        ConfigureKeyboardShortcuts();
         ApplyLocalization(App.Language);
         InitializeControlsFromSession();
 
@@ -255,23 +257,26 @@ public sealed partial class RuntimeControlWindow : Window
         FitWindow(restorePosition: true);
     }
 
-    private void ConfigureKeyboardAccelerators()
+    private void ConfigureKeyboardShortcuts()
     {
-        var quickSaveAccel = new KeyboardAccelerator
-        {
-            Key = VirtualKey.F5,
-            Modifiers = VirtualKeyModifiers.None,
-        };
-        quickSaveAccel.Invoked += QuickSaveAccelerator_Invoked;
-        RootGrid.KeyboardAccelerators.Add(quickSaveAccel);
+        // Do NOT attach KeyboardAccelerators directly to RootGrid: WinUI 3 defaults
+        // KeyboardAcceleratorPlacementMode to Auto and synthesizes a bare "F5" ToolTip
+        // covering the entire window. Hovering near the extended titlebar edge repeatedly
+        // pops that "F5" ToolTip and can trigger WinUI 3's WM_NCMOUSELEAVE input freeze.
+        RootGrid.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        RootGrid.PreviewKeyDown += RootGrid_PreviewKeyDown;
+    }
 
-        var quickLoadAccel = new KeyboardAccelerator
-        {
-            Key = VirtualKey.F7,
-            Modifiers = VirtualKeyModifiers.None,
-        };
-        quickLoadAccel.Invoked += QuickLoadAccelerator_Invoked;
-        RootGrid.KeyboardAccelerators.Add(quickLoadAccel);
+    private static bool IsAnyModifierKeyDown()
+    {
+        static bool IsDown(VirtualKey key) =>
+            (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+        return IsDown(VirtualKey.Control) ||
+               IsDown(VirtualKey.Menu) ||
+               IsDown(VirtualKey.Shift) ||
+               IsDown(VirtualKey.LeftWindows) ||
+               IsDown(VirtualKey.RightWindows);
     }
 
     private bool IsTextInputFocused()
@@ -296,34 +301,20 @@ public sealed partial class RuntimeControlWindow : Window
         _quickSaveList is { Supported: true } &&
         !IsTextInputFocused();
 
-    private async void QuickSaveAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private async void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         try
         {
-            if (!CanTriggerQuickSaveShortcut())
+            if (e.Key is not (VirtualKey.F5 or VirtualKey.F7))
                 return;
-            args.Handled = true;
-            await QuickSaveDefaultSlotAsync();
-        }
-        catch (COMException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch
-        {
-        }
-    }
+            if (e.KeyStatus.WasKeyDown || IsAnyModifierKeyDown() || !CanTriggerQuickSaveShortcut())
+                return;
 
-    private async void QuickLoadAccelerator_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        try
-        {
-            if (!CanTriggerQuickSaveShortcut())
-                return;
-            args.Handled = true;
-            await QuickLoadDefaultSlotAsync();
+            e.Handled = true;
+            if (e.Key == VirtualKey.F5)
+                await QuickSaveDefaultSlotAsync();
+            else
+                await QuickLoadDefaultSlotAsync();
         }
         catch (COMException)
         {

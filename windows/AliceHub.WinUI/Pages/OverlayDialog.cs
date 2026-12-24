@@ -2,6 +2,8 @@ using AliceHub.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -106,6 +108,24 @@ internal static class OverlayDialog
         OverlayRelease[]? renderedReleases = null;
         OverlayVersion? renderedInstalled = null;
         bool renderingReleases = false;
+        bool showRance10Uid = !patch && string.Equals(titleId, "rance10", StringComparison.OrdinalIgnoreCase);
+        bool showingUidPage = false;
+        StackPanel? uidPageStack = null;
+        TextBlock? uidEntrySummaryText = null;
+        Button? uidOpenBtn = null;
+        Button? uidBackBtn = null;
+        TextBlock? uidValueText = null;
+        TextBlock? uidBindText = null;
+        TextBox? uidInputBox = null;
+        Button? uidCopyBtn = null;
+        Button? uidSaveBtn = null;
+        Button? uidGenerateBtn = null;
+        Button? uidResetBindBtn = null;
+        Button? uidClearBtn = null;
+        string? uidPendingConfirm = null;
+        string? lastLoadedUid = null;
+        string installFolderLabel = T("安装文件夹…", "Install folder…", "フォルダを選択…");
+        string installArchiveLabel = T("安装压缩包…", "Install archive…", "アーカイブを選択…");
 
         void SetStatus(string message, InfoBarSeverity severity = InfoBarSeverity.Informational, string? details = null)
         {
@@ -258,7 +278,70 @@ internal static class OverlayDialog
                     planText.Text += "\n" + notes;
             }
             activity.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
-            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = idle && !pickingLocal;
+            if (showRance10Uid && uidValueText is not null && uidBindText is not null)
+            {
+                Rance10UidState uidState = Rance10UidManager.ReadState(game.FolderPath);
+                string uidDisplayLine = uidState.IsLaunchConfigConflict
+                    ? T("UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入",
+                        "UID: AsraTest.ini is a launch config (CodeName=); edits disabled",
+                        "UID：AsraTest.ini は起動設定（CodeName=）のため編集できません")
+                    : uidState.Uid is not null
+                        ? T($"UID：{uidState.Uid}", $"UID: {uidState.Uid}", $"UID：{uidState.Uid}")
+                        : uidState.IsMalformedUidFile
+                            ? T("UID：AsraTest.ini 内容格式异常",
+                                "UID: AsraTest.ini has an invalid format",
+                                "UID：AsraTest.ini の形式が不正です")
+                            : T("UID：未生成（首次启动日不落 MOD 时自动创建）",
+                                "UID: Not generated (created on first MOD launch)",
+                                "UID：未生成（MOD初回起動時に自動作成されます）");
+                uidValueText.Text = uidDisplayLine;
+                if (uidEntrySummaryText is not null)
+                    uidEntrySummaryText.Text = uidDisplayLine;
+                uidBindText.Text = uidState.IsBoundLocally && uidState.BoundUid is not null
+                    ? T($"本地绑定缓存：已绑定（{uidState.BoundUid}）",
+                        $"Local bind cache: Bound ({uidState.BoundUid})",
+                        $"ローカル連携キャッシュ：連携済（{uidState.BoundUid}）")
+                    : uidState.BoundUid is not null
+                        ? T($"本地绑定缓存：UID 不一致（{uidState.BoundUid}）",
+                            $"Local bind cache: Mismatched ({uidState.BoundUid})",
+                            $"ローカル連携キャッシュ：不一致（{uidState.BoundUid}）")
+                        : T("本地绑定缓存：未缓存 · 保存在 AsraTest.ini",
+                            "Local bind cache: Not cached · stored in AsraTest.ini",
+                            "ローカル連携キャッシュ：なし · AsraTest.ini に保存");
+
+                if (uidOpenBtn is not null)
+                    uidOpenBtn.IsEnabled = idle;
+                if (uidBackBtn is not null)
+                    uidBackBtn.IsEnabled = idle;
+                if (uidInputBox is not null && uidInputBox.FocusState == FocusState.Unfocused && lastLoadedUid != (uidState.Uid ?? ""))
+                {
+                    uidInputBox.Text = uidState.Uid ?? "";
+                    lastLoadedUid = uidState.Uid ?? "";
+                }
+                if (uidInputBox is not null)
+                    uidInputBox.IsEnabled = idle && !uidState.IsLaunchConfigConflict;
+                if (uidCopyBtn is not null)
+                    uidCopyBtn.IsEnabled = uidState.Uid is not null;
+                if (uidSaveBtn is not null)
+                    uidSaveBtn.IsEnabled = idle && !uidState.IsLaunchConfigConflict;
+                if (uidGenerateBtn is not null)
+                {
+                    uidGenerateBtn.IsEnabled = idle && !uidState.IsLaunchConfigConflict;
+                    uidGenerateBtn.Content = uidPendingConfirm == "generate"
+                        ? T("再次点击确认生成", "Click again to replace", "もう一度押して上書き")
+                        : T("随机生成新 UID", "Generate Random UID", "ランダムUID生成");
+                }
+                if (uidResetBindBtn is not null)
+                    uidResetBindBtn.IsEnabled = idle && uidState.HasBoundFile;
+                if (uidClearBtn is not null)
+                {
+                    uidClearBtn.IsEnabled = idle && !uidState.IsLaunchConfigConflict && (uidState.HasUidFile || uidState.HasBoundFile);
+                    uidClearBtn.Content = uidPendingConfirm == "clear"
+                        ? T("再次点击确认清除", "Click again to clear", "もう一度押して削除")
+                        : T("清除 UID", "Clear UID", "UIDを削除");
+                }
+            }
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !showingUidPage && idle && !pickingLocal;
             dialog.CloseButtonText = idle ? T("关闭", "Close", "閉じる") : T("取消", "Cancel", "キャンセル");
         }
 
@@ -420,17 +503,19 @@ internal static class OverlayDialog
                     dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = operation is null;
                 }
             }
-            dialog.PrimaryButtonText = T("安装文件夹…", "Install folder…", "フォルダを選択…");
-            dialog.SecondaryButtonText = T("安装压缩包…", "Install archive…", "アーカイブを選択…");
+            dialog.PrimaryButtonText = installFolderLabel;
+            dialog.SecondaryButtonText = installArchiveLabel;
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true;
-                await PickLocalAsync(true);
+                if (!showingUidPage)
+                    await PickLocalAsync(true);
             };
             dialog.SecondaryButtonClick += async (_, args) =>
             {
                 args.Cancel = true;
-                await PickLocalAsync(false);
+                if (!showingUidPage)
+                    await PickLocalAsync(false);
             };
             restore = ActionButton(T("恢复原版", "Restore vanilla", "オリジナルに戻す"), () =>
                 RunAsync(manager.RestoreVanillaAsync, restoring));
@@ -440,6 +525,194 @@ internal static class OverlayDialog
                 hero.Children.Add(Split(browse, restore, 248));
             else
                 hero.Children.Add(restore);
+
+            if (showRance10Uid)
+            {
+                void SetUidPageVisible(bool show)
+                {
+                    if (uidPageStack is null)
+                        return;
+                    showingUidPage = show;
+                    uidPendingConfirm = null;
+                    notice.IsOpen = false;
+                    scroller.Content = show ? uidPageStack : stack;
+                    scroller.ChangeView(null, 0, null, true);
+                    dialog.Title = show ? T("MOD UID 管理", "MOD UID Manager", "MOD UID 管理") : title;
+                    dialog.PrimaryButtonText = show ? "" : installFolderLabel;
+                    dialog.SecondaryButtonText = show ? "" : installArchiveLabel;
+                    Refresh();
+                }
+
+                // Compact entry card on the primary MOD management page.
+                uidEntrySummaryText = new TextBlock
+                {
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 12,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Style = OverlayStyle("OverlayMuted"),
+                };
+                var uidEntryLabels = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+                uidEntryLabels.Children.Add(Heading(T("MOD UID 管理", "MOD UID Manager", "MOD UID 管理")));
+                uidEntryLabels.Children.Add(uidEntrySummaryText);
+                uidOpenBtn = ActionButton(T("管理 UID", "Manage UID", "UID 管理"), () =>
+                {
+                    SetUidPageVisible(true);
+                    return Task.CompletedTask;
+                });
+                stack.Children.Add(Group(Split(uidEntryLabels, uidOpenBtn, 260)));
+
+                // Dedicated secondary MOD UID management page inside the dialog.
+                uidPageStack = new StackPanel { Spacing = 8, Padding = new Thickness(0, 0, 10, 0) };
+                uidBackBtn = ActionButton(T("← 返回 MOD 管理", "← Back to MODs", "← MOD 管理へ戻る"), () =>
+                {
+                    SetUidPageVisible(false);
+                    return Task.CompletedTask;
+                });
+                uidBackBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                var uidPageTop = new StackPanel { Spacing = 4 };
+                uidPageTop.Children.Add(Split(
+                    uidBackBtn,
+                    Muted(game.GetDisplayTitle(Strings.ResolveLanguage(App.Settings.Language))),
+                    260));
+                uidPageStack.Children.Add(uidPageTop);
+
+                var uidStatusCard = Section(T("当前状态", "Current Status", "現在の状態"));
+                uidValueText = new TextBlock
+                {
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 13,
+                    IsTextSelectionEnabled = true,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                uidBindText = Muted("");
+                uidStatusCard.Children.Add(uidValueText);
+                uidStatusCard.Children.Add(uidBindText);
+                uidPageStack.Children.Add(Group(uidStatusCard));
+
+                var uidActionsCard = Section(T("常用操作", "Actions", "よく使う操作"),
+                    T("修改 UID 后会自动清除本地绑定缓存（AsraBound.ini），下次进入游戏将重新校验绑定状态。",
+                      "Changing the UID clears the local bind cache (AsraBound.ini) so the MOD re-verifies binding on next launch.",
+                      "UIDを変更するとローカル連携キャッシュ（AsraBound.ini）が削除され、次回起動時に再確認されます。"));
+                uidInputBox = new TextBox
+                {
+                    PlaceholderText = T("输入 1–32 位纯数字（或粘贴 DKuid:…）",
+                        "Enter 1–32 digits (or paste DKuid:…)",
+                        "1〜32桁の数字（または DKuid:…）を入力"),
+                    FontFamily = new FontFamily("Consolas"),
+                };
+                AutomationProperties.SetName(uidInputBox, T("MOD UID 输入框", "MOD UID input", "MOD UID 入力"));
+                uidInputBox.TextChanged += (_, _) =>
+                {
+                    if (uidPendingConfirm is not null)
+                    {
+                        uidPendingConfirm = null;
+                        Refresh();
+                    }
+                };
+                uidSaveBtn = ActionButton(T("保存 UID", "Save UID", "UIDを保存"), () =>
+                {
+                    uidPendingConfirm = null;
+                    string raw = uidInputBox.Text ?? "";
+                    if (Rance10UidManager.NormalizeUidInput(raw) is null)
+                    {
+                        SetStatus(
+                            T("UID 格式无效：请输入 1–32 位纯数字（或 DKuid:数字）",
+                              "Invalid UID: enter 1–32 digits (or DKuid:digits)",
+                              "無効なUIDです：1〜32桁の数字（または DKuid:数字）を入力してください"),
+                            InfoBarSeverity.Warning);
+                        Refresh();
+                        return Task.CompletedTask;
+                    }
+                    Rance10UidState saved = Rance10UidManager.WriteUid(game, raw);
+                    lastLoadedUid = saved.Uid ?? "";
+                    uidInputBox.Text = lastLoadedUid;
+                    SetStatus(
+                        T($"已保存 UID：{saved.Uid}", $"Saved UID: {saved.Uid}", $"UIDを保存しました：{saved.Uid}"),
+                        InfoBarSeverity.Success);
+                    Refresh();
+                    return Task.CompletedTask;
+                }, primary: true);
+                uidCopyBtn = ActionButton(T("复制 UID", "Copy UID", "UIDをコピー"), () =>
+                {
+                    uidPendingConfirm = null;
+                    string? uid = Rance10UidManager.ReadState(game.FolderPath).Uid;
+                    if (uid is null)
+                        return Task.CompletedTask;
+                    var package = new DataPackage();
+                    package.SetText(uid);
+                    Clipboard.SetContent(package);
+                    Clipboard.Flush();
+                    SetStatus(
+                        T($"已复制 UID：{uid}", $"Copied UID: {uid}", $"UIDをコピーしました：{uid}"),
+                        InfoBarSeverity.Success);
+                    Refresh();
+                    return Task.CompletedTask;
+                });
+                uidGenerateBtn = ActionButton(T("随机生成新 UID", "Generate Random UID", "ランダムUID生成"), () =>
+                {
+                    Rance10UidState current = Rance10UidManager.ReadState(game.FolderPath);
+                    if (current.Uid is not null && uidPendingConfirm != "generate")
+                    {
+                        uidPendingConfirm = "generate";
+                        SetStatus(
+                            T($"再次点击以覆盖当前 UID（{current.Uid}）并清除本地绑定缓存。",
+                              $"Click again to replace current UID ({current.Uid}) and clear local bind cache.",
+                              $"もう一度押すと現在の UID（{current.Uid}）を上書きし、ローカル連携キャッシュを削除します。"),
+                            InfoBarSeverity.Warning);
+                        Refresh();
+                        return Task.CompletedTask;
+                    }
+                    uidPendingConfirm = null;
+                    Rance10UidState generated = Rance10UidManager.GenerateAndWriteUid(game);
+                    lastLoadedUid = generated.Uid ?? "";
+                    uidInputBox.Text = lastLoadedUid;
+                    SetStatus(
+                        T($"已生成新 UID：{generated.Uid}", $"Generated UID: {generated.Uid}", $"新しいUIDを生成しました：{generated.Uid}"),
+                        InfoBarSeverity.Success);
+                    Refresh();
+                    return Task.CompletedTask;
+                });
+                uidResetBindBtn = ActionButton(T("重置绑定缓存", "Reset Bind Cache", "連携キャッシュ削除"), () =>
+                {
+                    uidPendingConfirm = null;
+                    Rance10UidManager.ClearBoundCache(game);
+                    SetStatus(
+                        T("已清除本地绑定缓存（AsraBound.ini）。",
+                          "Local bind cache (AsraBound.ini) cleared.",
+                          "ローカル連携キャッシュ（AsraBound.ini）を削除しました。"),
+                        InfoBarSeverity.Success);
+                    Refresh();
+                    return Task.CompletedTask;
+                });
+                uidClearBtn = ActionButton(T("清除 UID", "Clear UID", "UIDを削除"), () =>
+                {
+                    if (uidPendingConfirm != "clear")
+                    {
+                        uidPendingConfirm = "clear";
+                        SetStatus(
+                            T("再次点击以删除 AsraTest.ini 与 AsraBound.ini（下次启动 MOD 将自动生成新 UID）。",
+                              "Click again to delete AsraTest.ini and AsraBound.ini (the MOD will generate a new UID on next launch).",
+                              "もう一度押すと AsraTest.ini と AsraBound.ini を削除します（次回起動時に新規生成されます）。"),
+                            InfoBarSeverity.Warning);
+                        Refresh();
+                        return Task.CompletedTask;
+                    }
+                    uidPendingConfirm = null;
+                    Rance10UidManager.ClearUid(game);
+                    lastLoadedUid = "";
+                    uidInputBox.Text = "";
+                    SetStatus(
+                        T("已清除 UID 文件。", "UID files cleared.", "UIDファイルを削除しました。"),
+                        InfoBarSeverity.Success);
+                    Refresh();
+                    return Task.CompletedTask;
+                });
+
+                uidActionsCard.Children.Add(Split(uidInputBox, uidSaveBtn, 260));
+                uidActionsCard.Children.Add(Split(uidCopyBtn, uidGenerateBtn, 260));
+                uidActionsCard.Children.Add(Split(uidResetBindBtn, uidClearBtn, 260));
+                uidPageStack.Children.Add(Group(uidActionsCard));
+            }
         }
 
         Refresh();
@@ -466,6 +739,14 @@ internal static class OverlayDialog
 
         return error switch
         {
+            Rance10UidConflictException =>
+                T("AsraTest.ini 包含 System 4 启动配置，为防损坏未执行写入。",
+                    "AsraTest.ini contains a System 4 launch config and was not modified.",
+                    "AsraTest.ini はSystem 4起動設定のため変更されませんでした。"),
+            GameInstanceBusyException =>
+                T("游戏正在运行或正在执行其他操作，请先关闭游戏后重试。",
+                    "The game is currently running or busy. Close the game and try again.",
+                    "ゲームが実行中または処理中です。終了してからもう一度お試しください。"),
             UnauthorizedAccessException or IOException { HResult: unchecked((int)0x80070005) or unchecked((int)0x80070020) or unchecked((int)0x80070021) } =>
                 T("文件被占用或没有访问权限。请关闭正在使用该文件的程序，或检查文件权限后重试。",
                     "A file is in use or access was denied. Close the program using the file or check its permissions and try again.",

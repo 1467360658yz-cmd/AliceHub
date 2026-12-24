@@ -82,6 +82,11 @@ int deleteInstance(const QString &root, int engine, const QString &name, bool de
 
 // ---- mods (read-only status) ----
 QVariantMap modsStatus(const QString &gameDir, int engine);
+QVariantMap rance10UidState(const QString &gameDir);
+QVariantMap rance10UidWrite(const QString &gameDir, const QString &rawInput);
+QVariantMap rance10UidGenerate(const QString &gameDir);
+QVariantMap rance10UidClearBound(const QString &gameDir);
+QVariantMap rance10UidClear(const QString &gameDir);
 
 // ---- online catalog / installer ----
 struct CatalogItem { QString id, title; };

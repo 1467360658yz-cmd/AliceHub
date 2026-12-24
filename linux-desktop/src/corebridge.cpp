@@ -351,6 +351,71 @@ QVariantMap Core::modsStatus(const QString &dir, int engine)
     return m;
 }
 
+static QVariantMap uidStateToMap(const ModsRance10Uid &st)
+{
+    return QVariantMap{
+        {"uid", st.has_uid ? s(st.uid) : QString()},
+        {"boundUid", st.has_bound ? s(st.bound_uid) : QString()},
+        {"hasUid", st.has_uid},
+        {"hasBound", st.has_bound},
+        {"hasUidFile", st.has_uid_file},
+        {"hasBoundFile", st.has_bound_file},
+        {"isBoundLocally", st.is_bound_locally},
+        {"isLaunchConfigConflict", st.is_launch_config_conflict},
+        {"isMalformed", st.is_malformed},
+    };
+}
+
+static QVariantMap uidResultToMap(ModsUidResult r, const ModsRance10Uid &st)
+{
+    QString code = QStringLiteral("ok");
+    if (r == MODS_UID_INVALID) code = QStringLiteral("invalid");
+    else if (r == MODS_UID_CONFLICT) code = QStringLiteral("conflict");
+    else if (r != MODS_UID_OK) code = QStringLiteral("io_error");
+    return QVariantMap{
+        {"ok", r == MODS_UID_OK},
+        {"code", code},
+        {"uid", st.has_uid ? s(st.uid) : QString()},
+        {"state", uidStateToMap(st)},
+    };
+}
+
+QVariantMap Core::rance10UidState(const QString &dir)
+{
+    ModsRance10Uid st{};
+    if (!dir.isEmpty() && QFileInfo(dir).isDir())
+        mods_rance10_uid_read(b(dir).constData(), &st);
+    return uidStateToMap(st);
+}
+
+QVariantMap Core::rance10UidWrite(const QString &dir, const QString &rawInput)
+{
+    ModsRance10Uid st{};
+    const ModsUidResult r = mods_rance10_uid_write(b(dir).constData(), b(rawInput).constData(), &st);
+    return uidResultToMap(r, st);
+}
+
+QVariantMap Core::rance10UidGenerate(const QString &dir)
+{
+    ModsRance10Uid st{};
+    const ModsUidResult r = mods_rance10_uid_generate_and_write(b(dir).constData(), &st);
+    return uidResultToMap(r, st);
+}
+
+QVariantMap Core::rance10UidClearBound(const QString &dir)
+{
+    ModsRance10Uid st{};
+    const ModsUidResult r = mods_rance10_uid_clear_bound(b(dir).constData(), &st);
+    return uidResultToMap(r, st);
+}
+
+QVariantMap Core::rance10UidClear(const QString &dir)
+{
+    ModsRance10Uid st{};
+    const ModsUidResult r = mods_rance10_uid_clear(b(dir).constData(), &st);
+    return uidResultToMap(r, st);
+}
+
 QList<Core::CatalogItem> Core::onlineCatalog()
 {
     QList<CatalogItem> out;

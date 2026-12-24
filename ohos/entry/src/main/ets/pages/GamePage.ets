@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { promptAction, router, window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub, { LaunchConfig } from 'libalicehub_ohos.so';
 import { contrastOnColor } from '../model/Theme';
@@ -16,6 +17,7 @@ import {
 } from '../model/Types';
 import { AiTranslateService } from '../services/AiTranslateService';
 import { GameStorageService } from '../services/GameStorageService';
+import { httpRequestRawBytes } from '../services/HttpUtil';
 import { SettingsService } from '../services/SettingsService';
 import { InGameOverlay, OverlayPage } from '../overlay/InGameOverlay';
 import { VirtualGamepadOverlay } from '../overlay/VirtualGamepadOverlay';
@@ -155,6 +157,8 @@ struct GamePage {
   private exitWaitTimerId: number = -1;
   private immersiveLandscapeInFlight: boolean = false;
   private windowSessionEpoch: number = 0;
+  private activeHttpRequests: Map<number, http.HttpRequest> = new Map<number, http.HttpRequest>();
+  private httpBridgeAttached: boolean = false;
   private boundAvoidAreaWindow: window.Window | null = null;
   private avoidAreaChangeHandler: (data: window.AvoidAreaOptions) => void = (_data: window.AvoidAreaOptions) => {
     this.refreshAvoidAreasFromWindow(this.boundAvoidAreaWindow);
@@ -235,6 +239,7 @@ struct GamePage {
       } catch (_err) {
         // Ignore
       }
+      this.detachHttpBackend();
       try {
         if (this.gameRunning || alicehub.isGameRunning()) {
           alicehub.stopGame();
@@ -822,9 +827,77 @@ struct GamePage {
         alicehub.setGamepadConfigJson(this.gamepadConfigJson);
       }
       AiTranslateService.getInstance().attachToNativeBridge(this.aiTranslateEnabled);
+      this.attachHttpBackend();
     } catch (err) {
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'applyInitialRuntimeOptions warning: %{public}s', msg);
+    }
+  }
+
+  private attachHttpBackend(): void {
+    this.detachHttpBackend();
+    if (this.engine !== 'xsystem4') {
+      return;
+    }
+    this.httpBridgeAttached = true;
+    try {
+      alicehub.setHttpBackend(
+        (reqId: number, isPost: boolean, url: string, body: ArrayBuffer | null) => {
+          httpRequestRawBytes(url, isPost, body, this.activeHttpRequests, reqId)
+            .then((buf: ArrayBuffer | null) => {
+              if (!this.httpBridgeAttached) {
+                return;
+              }
+              try {
+                alicehub.submitHttpResponse(reqId, buf !== null, buf);
+              } catch (_err) {
+                // Engine may have exited while request was in flight
+              }
+            })
+            .catch(() => {
+              if (!this.httpBridgeAttached) {
+                return;
+              }
+              try {
+                alicehub.submitHttpResponse(reqId, false, null);
+              } catch (_err) {
+                // Ignore
+              }
+            });
+        },
+        (reqId: number) => {
+          const req: http.HttpRequest | undefined = this.activeHttpRequests.get(reqId);
+          if (req !== undefined) {
+            this.activeHttpRequests.delete(reqId);
+            try {
+              req.destroy();
+            } catch (_err) {
+              // Ignore
+            }
+          }
+        }
+      );
+    } catch (err) {
+      this.httpBridgeAttached = false;
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setHttpBackend warning: %{public}s', msg);
+    }
+  }
+
+  private detachHttpBackend(): void {
+    this.httpBridgeAttached = false;
+    this.activeHttpRequests.forEach((req: http.HttpRequest) => {
+      try {
+        req.destroy();
+      } catch (_err) {
+        // Ignore
+      }
+    });
+    this.activeHttpRequests.clear();
+    try {
+      alicehub.setHttpBackend(null, null);
+    } catch (_err) {
+      // Ignore
     }
   }
 
@@ -946,6 +1019,7 @@ struct GamePage {
 
   private handleLaunchFailure(message: string): void {
     this.gameRunning = false;
+    this.detachHttpBackend();
     this.releaseStorageSession();
     try {
       promptAction.showToast({ message: message, duration: 2800 });
@@ -958,6 +1032,7 @@ struct GamePage {
 
   private handleGameExited(exitCode: number, errorMessage: string): void {
     this.gameRunning = false;
+    this.detachHttpBackend();
     this.releaseStorageSession();
     if (this.pageDisappeared) {
       return;
@@ -1005,6 +1080,7 @@ struct GamePage {
     } catch (_err) {
       // Ignore
     }
+    this.detachHttpBackend();
     let wasRunning: boolean = false;
     try {
       if (this.gameRunning || alicehub.isGameRunning()) {

@@ -70,6 +70,7 @@ void hub_sha256_update(HubSha256 *ctx, const void *data, size_t len);
 void hub_sha256_final(HubSha256 *ctx, uint8_t hash[32]);
 
 bool hub_open_url(const char *url);
+bool hub_set_clipboard_text(const char *text);
 /* Returns 0 = EN, 1 = JA, 2 = ZH */
 int hub_system_language(void);
 

@@ -4708,6 +4708,70 @@ int main(void)
         assert(mods_catalog_parse(&cat, &cg, json) && cat.count == 1);
         free(cat.rows);
     }
+
+    // Verify Rance 10 MOD UID helpers (normalize, generate, write/read, bind cache, clear, launch-config guard).
+    {
+        char norm[MODS_UID_MAX_LEN + 1];
+        assert(mods_rance10_uid_normalize("604922342518", norm) && !strcmp(norm, "604922342518"));
+        assert(mods_rance10_uid_normalize("  DKuid:604922342518\r\n", norm) && !strcmp(norm, "604922342518"));
+        assert(mods_rance10_uid_normalize("dkuid: 114514 ", norm) && !strcmp(norm, "114514"));
+        assert(!mods_rance10_uid_normalize("", norm));
+        assert(!mods_rance10_uid_normalize("123abc", norm));
+        assert(!mods_rance10_uid_normalize("123456789012345678901234567890123", norm));
+
+        struct tm t = {0};
+        t.tm_mon = 11;  // December -> 12 + 10 = 22
+        t.tm_mday = 24; // 24 + 10 = 34
+        t.tm_hour = 15; // 15 + 10 = 25
+        int digits[3] = {6, 7, 8};
+        char gen[13];
+        assert(mods_rance10_uid_generate_at(&t, digits, gen) && !strcmp(gen, "607492234258"));
+        assert(mods_rance10_uid_generate(gen) && strlen(gen) == 12);
+
+        assert(mkdir("r10_uid", 0755) == 0);
+        ModsRance10Uid st;
+        mods_rance10_uid_read("r10_uid", &st);
+        assert(!st.has_uid && !st.has_uid_file && !st.is_bound_locally && !st.is_launch_config_conflict);
+
+        assert(mods_rance10_uid_write("r10_uid", "DKuid:604922342518", &st) == MODS_UID_OK);
+        assert(st.has_uid && !strcmp(st.uid, "604922342518") && !st.is_bound_locally);
+
+        FILE *bf = fopen("r10_uid/AsraBound.ini", "wb");
+        assert(bf != NULL);
+        fputs("\xEF\xBB\xBF" "bound:604922342518\r\n", bf);
+        fclose(bf);
+        mods_rance10_uid_read("r10_uid", &st);
+        assert(st.is_bound_locally && !strcmp(st.bound_uid, "604922342518"));
+
+        assert(mods_rance10_uid_write("r10_uid", "114514", &st) == MODS_UID_OK);
+        assert(st.has_uid && !strcmp(st.uid, "114514") && !st.has_bound_file && !st.is_bound_locally);
+
+        bf = fopen("r10_uid/AsraBound.ini", "wb");
+        assert(bf != NULL);
+        fputs("bound:114514", bf);
+        fclose(bf);
+        assert(mods_rance10_uid_clear_bound("r10_uid", &st) == MODS_UID_OK);
+        assert(st.has_uid && !strcmp(st.uid, "114514") && !st.has_bound_file);
+
+        bf = fopen("r10_uid/AsraBound.ini", "wb");
+        assert(bf != NULL);
+        fputs("bound:114514", bf);
+        fclose(bf);
+        assert(mods_rance10_uid_clear("r10_uid", &st) == MODS_UID_OK);
+        assert(!st.has_uid && !st.has_uid_file && !st.has_bound_file);
+
+        assert(mkdir("r10_conflict", 0755) == 0);
+        FILE *cf = fopen("r10_conflict/AsraTest.ini", "wb");
+        assert(cf != NULL);
+        fputs("CodeName = \"Rance10.ain\"\r\nGameName = \"Rance 10\"\r\n", cf);
+        fclose(cf);
+        mods_rance10_uid_read("r10_conflict", &st);
+        assert(st.is_launch_config_conflict && !st.has_uid);
+        assert(mods_rance10_uid_write("r10_conflict", "604922342518", &st) == MODS_UID_CONFLICT);
+        assert(mods_rance10_uid_clear("r10_conflict", &st) == MODS_UID_CONFLICT);
+        mods_rance10_uid_read("r10_conflict", &st);
+        assert(st.is_launch_config_conflict && st.has_uid_file);
+    }
     return 0;
 }
 """,
@@ -10103,6 +10167,7 @@ bool hub_move_focus(size_t *f, size_t count, size_t cols, size_t page, HubInput 
 const char *hub_storage_label(void) { return "Memory Card (ux0)"; }
 const char *hub_browse_root(void) { return "ux0:/"; }
 bool hub_is_absolute_browse_path(const char *p) { return p && strncmp(p, "ux0:/", 5) == 0; }
+bool hub_set_clipboard_text(const char *t) { (void)t; return false; }
 bool hub_text_prompt(HubApp *a, const char *h, const char *g, const char *init, bool num, char *out, size_t cap) {
     (void)a; (void)h; (void)g; (void)num;
     assert(init && strcmp(init, "ux0:/") == 0);

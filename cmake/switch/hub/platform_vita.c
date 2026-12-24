@@ -1273,6 +1273,12 @@ bool hub_open_url(const char *url)
     return sceAppMgrLaunchAppByUri(0x20000, uri) >= 0;
 }
 
+bool hub_set_clipboard_text(const char *text)
+{
+    (void)text;
+    return false;
+}
+
 void hub_exit_lock(void)
 {
     atomic_fetch_add_explicit(&vita_exit_lock_count, 1, memory_order_relaxed);

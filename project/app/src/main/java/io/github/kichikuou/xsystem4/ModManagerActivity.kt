@@ -179,6 +179,12 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         findViewById<View>(R.id.btn_mod_mgr_restore).setOnClickListener {
             confirmRestoreVanilla()
         }
+        findViewById<View>(R.id.mod_mgr_uid_card).setOnClickListener {
+            openRance10UidManager()
+        }
+        findViewById<View>(R.id.btn_mod_mgr_uid_open).setOnClickListener {
+            openRance10UidManager()
+        }
 
         listView.setOnItemClickListener { _, _, pos, _ ->
             val index = pos - listView.headerViewsCount
@@ -522,10 +528,16 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         appliedAccentColor = accent
         findViewById<View>(R.id.mod_mgr_header_card)?.background =
             UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
+        findViewById<View>(R.id.mod_mgr_uid_card)?.background =
+            UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = true)
         findViewById<Button>(R.id.btn_mod_mgr_update)?.let {
             UiKit.styleFilledAccentButton(it, accent)
         }
-        for (id in intArrayOf(R.id.btn_mod_mgr_local, R.id.btn_mod_mgr_switch_game)) {
+        for (id in intArrayOf(
+            R.id.btn_mod_mgr_local,
+            R.id.btn_mod_mgr_switch_game,
+            R.id.btn_mod_mgr_uid_open
+        )) {
             findViewById<Button>(id)?.let { UiKit.styleTonalAccentButton(it, accent) }
         }
         if (::adapter.isInitialized) {
@@ -660,6 +672,8 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
         btnRestore.isEnabled = canRestore && !isBusy
 
+        updateUidCard(target, isBusy)
+
         renderGroupTabs(groups, visible = onlineEnabled && groups.size > 1, enabled = !isBusy)
 
         val btnUpdate = findViewById<Button>(R.id.btn_mod_mgr_update)
@@ -754,6 +768,47 @@ class ModManagerActivity : ThemedActivity(), GameListObserver, GameAccentHost {
         }
 
         adapter.rebuild(visible)
+    }
+
+    private fun isRance10UidSupported(): Boolean =
+        targetGameId == GameCatalog.ID_RANCE10 && !isCnPatch
+
+    private fun updateUidCard(target: Item, isBusy: Boolean) {
+        val card = findViewById<View>(R.id.mod_mgr_uid_card) ?: return
+        if (!isRance10UidSupported()) {
+            card.visibility = View.GONE
+            return
+        }
+        card.visibility = View.VISIBLE
+        val state = Rance10UidManager.readState(target.path)
+        val valueView = findViewById<TextView>(R.id.mod_mgr_uid_value)
+        val statusView = findViewById<TextView>(R.id.mod_mgr_uid_status)
+
+        valueView.text = when {
+            state.isLaunchConfigConflict -> getString(R.string.mod_mgr_uid_conflict)
+            state.uid != null -> getString(R.string.mod_mgr_uid_value_format, state.uid)
+            state.isMalformedUidFile -> getString(R.string.mod_mgr_uid_malformed)
+            else -> getString(R.string.mod_mgr_uid_unset)
+        }
+        statusView.text = when {
+            state.isBoundLocally -> getString(R.string.mod_mgr_uid_bind_cached, state.boundUid ?: "")
+            state.boundUid != null -> getString(R.string.mod_mgr_uid_bind_mismatch, state.boundUid)
+            else -> getString(R.string.mod_mgr_uid_bind_none)
+        }
+        card.isEnabled = !isBusy
+        findViewById<Button>(R.id.btn_mod_mgr_uid_open).isEnabled = !isBusy
+    }
+
+    private fun openRance10UidManager() {
+        if (!isRance10UidSupported()) return
+        if (gameList.installState is InstallState.Installing || gameList.isRestoringMod) return
+        val target = currentTarget ?: return
+        startActivity(
+            Intent(this, Rance10UidManagerActivity::class.java).apply {
+                putExtra(Rance10UidManagerActivity.EXTRA_GAME_PATH, target.path.path)
+                putExtra(Rance10UidManagerActivity.EXTRA_GAME_ID, targetGameId)
+            }
+        )
     }
 
     private fun showOtherInstallBusyToast() {

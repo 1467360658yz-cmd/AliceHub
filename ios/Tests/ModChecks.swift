@@ -781,5 +781,43 @@ struct ModChecks {
         let droppedGot = try Data(contentsOf: droppedResumed)
         precondition(droppedGot == segExpected)
         print("PASS: segmented Range download (8x), segmented resume at concurrency=1, 200 OK fallback, and pre-header disconnect retry")
+
+        // Rance 10 MOD UID Manager checks
+        precondition(Rance10UidManager.normalizeUidInput("604922342518") == "604922342518")
+        precondition(Rance10UidManager.normalizeUidInput("  DKuid:604922342518\r\n") == "604922342518")
+        precondition(Rance10UidManager.normalizeUidInput("dkuid: 114514 ") == "114514")
+        precondition(Rance10UidManager.normalizeUidInput("") == nil)
+        precondition(Rance10UidManager.normalizeUidInput("123abc") == nil)
+        precondition(Rance10UidManager.normalizeUidInput(String(repeating: "9", count: 33)) == nil)
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let refDate = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 15, minute: 0))!
+        precondition(Rance10UidManager.generateRandomUid(date: refDate, calendar: utcCal, randomDigits: [6, 7, 8]) == "607492234258")
+
+        let uidDir = try directory("r10-uid")
+        let emptyUid = Rance10UidManager.readState(in: uidDir)
+        precondition(emptyUid.uid == nil && !emptyUid.hasUidFile && !emptyUid.isBoundLocally)
+        let savedUid = try Rance10UidManager.writeUid("DKuid:604922342518", in: uidDir)
+        precondition(savedUid.uid == "604922342518" && !savedUid.isBoundLocally)
+        precondition(try read(uidDir, "AsraTest.ini") == "DKuid:604922342518")
+        try write(uidDir, "AsraBound.ini", "\u{FEFF}bound:604922342518\r\n")
+        precondition(Rance10UidManager.readState(in: uidDir).isBoundLocally)
+        let updatedUid = try Rance10UidManager.writeUid("114514", in: uidDir)
+        precondition(updatedUid.uid == "114514" && !updatedUid.hasBoundFile && !updatedUid.isBoundLocally)
+        try write(uidDir, "AsraBound.ini", "bound:114514")
+        let resetUid = try Rance10UidManager.clearBoundCache(in: uidDir)
+        precondition(resetUid.uid == "114514" && !resetUid.hasBoundFile)
+        try write(uidDir, "AsraBound.ini", "bound:114514")
+        let clearedUid = try Rance10UidManager.clearUid(in: uidDir)
+        precondition(clearedUid.uid == nil && !clearedUid.hasUidFile && !clearedUid.hasBoundFile)
+
+        let conflictDir = try directory("r10-uid-conflict")
+        let iniPayload = "CodeName = \"Rance10.ain\"\r\nGameName = \"Rance 10\"\r\n"
+        try write(conflictDir, "AsraTest.ini", iniPayload)
+        precondition(Rance10UidManager.readState(in: conflictDir).isLaunchConfigConflict)
+        do { _ = try Rance10UidManager.writeUid("604922342518", in: conflictDir); preconditionFailure("Overwrote launch config") } catch {}
+        do { _ = try Rance10UidManager.clearUid(in: conflictDir); preconditionFailure("Deleted launch config") } catch {}
+        precondition(try read(conflictDir, "AsraTest.ini") == iniPayload)
+        print("PASS: Rance 10 MOD UID normalize, generate, bind cache reset, clear, and launch-config guard")
     }
 }

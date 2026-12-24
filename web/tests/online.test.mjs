@@ -1494,4 +1494,33 @@ describe('online.js — Opt-in consent, 173-game catalog matching, All-CG saves,
     assert.equal(appSrc.includes('launchCatalogEntrySync({ entry, existing })'), true);
     assert.equal(appSrc.includes('streamLaunchPending'), false);
   });
+
+  it('resolveLaunchTargetAfterOverlays ignores DKuid AsraTest.ini but promotes launch-config AsraTest.ini', async () => {
+    const enc = new TextEncoder();
+    const baseGame = {
+      engine: 'xsystem4',
+      catalogGameId: 'rance10',
+      activeIni: 'AliceStart.ini',
+      codeFile: 'Rance10.ain',
+    };
+
+    const uidMap = new Map([
+      ['AliceStart.ini', enc.encode('CodeName = "Rance10.ain"\r\n')],
+      ['Rance10.ain', new Uint8Array([1, 2, 3, 4])],
+      ['AsraTest.ini', enc.encode('DKuid:123456789012\n')],
+    ]);
+    const afterUid = await resolveLaunchTargetAfterOverlays(baseGame, uidMap);
+    assert.equal(afterUid.activeIni, 'AliceStart.ini');
+    assert.equal(afterUid.codeFile, 'Rance10.ain');
+
+    const cfgMap = new Map([
+      ['AliceStart.ini', enc.encode('CodeName = "Rance10.ain"\r\n')],
+      ['Rance10.ain', new Uint8Array([1, 2, 3, 4])],
+      ['Rance10Mod.ain', new Uint8Array([5, 6, 7, 8])],
+      ['AsraTest.ini', enc.encode('CodeName = "Rance10Mod.ain"\r\n')],
+    ]);
+    const afterCfg = await resolveLaunchTargetAfterOverlays(baseGame, cfgMap);
+    assert.equal(afterCfg.activeIni, 'AsraTest.ini');
+    assert.equal(afterCfg.codeFile, 'Rance10Mod.ain');
+  });
 });

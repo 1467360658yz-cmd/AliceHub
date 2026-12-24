@@ -795,6 +795,42 @@ bool hub_open_url(const char *url)
     return (INT_PTR)res > 32;
 }
 
+bool hub_set_clipboard_text(const char *text)
+{
+    if (!text || !*text)
+        return false;
+    wchar_t *wtext = utf8_to_wide(text);
+    if (!wtext)
+        return false;
+    size_t bytes = (wcslen(wtext) + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) {
+        free(wtext);
+        return false;
+    }
+    void *dst = GlobalLock(mem);
+    if (!dst) {
+        GlobalFree(mem);
+        free(wtext);
+        return false;
+    }
+    memcpy(dst, wtext, bytes);
+    GlobalUnlock(mem);
+    free(wtext);
+    if (!OpenClipboard(NULL)) {
+        GlobalFree(mem);
+        return false;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+        CloseClipboard();
+        GlobalFree(mem);
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
 int hub_system_language(void)
 {
     char override_lang[HUB_PATH_SIZE];

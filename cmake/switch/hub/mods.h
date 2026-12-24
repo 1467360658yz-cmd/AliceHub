@@ -4,6 +4,7 @@
 #include "hub.h"
 
 #include <stdint.h>
+#include <time.h>
 
 #define MODS_MAX_MANIFEST (1024 * 1024)
 
@@ -62,5 +63,35 @@ bool mods_installed(const char *directory, ModsKind kind, ModsInstalled *);
 bool mods_apply(const char *root, const HubGame *, ModsKind kind,
                 const ModsRelease *release, const ModsRelease *base,
                 const char *local_archive, const ModsCallbacks *, char error[160]);
+
+#define MODS_UID_MAX_LEN 32
+
+typedef enum {
+    MODS_UID_OK = 0,
+    MODS_UID_INVALID = 1,
+    MODS_UID_CONFLICT = 2,
+    MODS_UID_IO_ERROR = 3,
+} ModsUidResult;
+
+typedef struct {
+    char uid[MODS_UID_MAX_LEN + 1];
+    char bound_uid[MODS_UID_MAX_LEN + 1];
+    bool has_uid;
+    bool has_bound;
+    bool has_uid_file;
+    bool has_bound_file;
+    bool is_bound_locally;
+    bool is_launch_config_conflict;
+    bool is_malformed;
+} ModsRance10Uid;
+
+bool mods_rance10_uid_normalize(const char *raw, char out[MODS_UID_MAX_LEN + 1]);
+bool mods_rance10_uid_generate(char out[13]);
+bool mods_rance10_uid_generate_at(const struct tm *tm_local, const int random_digits[3], char out[13]);
+void mods_rance10_uid_read(const char *game_dir, ModsRance10Uid *out);
+ModsUidResult mods_rance10_uid_write(const char *game_dir, const char *raw_input, ModsRance10Uid *out);
+ModsUidResult mods_rance10_uid_generate_and_write(const char *game_dir, ModsRance10Uid *out);
+ModsUidResult mods_rance10_uid_clear_bound(const char *game_dir, ModsRance10Uid *out);
+ModsUidResult mods_rance10_uid_clear(const char *game_dir, ModsRance10Uid *out);
 
 #endif

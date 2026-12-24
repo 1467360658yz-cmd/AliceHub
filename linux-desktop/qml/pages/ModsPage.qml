@@ -13,6 +13,8 @@ Kirigami.ScrollablePage {
     globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
     property var game: ({})
     property var st: Mods.state(game.engine, game.name)
+    property var uidState: (st && st.supported && st.id === "rance10") ? Mods.rance10UidState(game.engine, game.name) : ({})
+    readonly property bool showRance10Uid: !!st && !!st.supported && st.id === "rance10"
     readonly property var kindNames: [I18n.tr("MOD / 资源包", "MOD / Archive", "MOD／アーカイブ"), I18n.tr("汉化补丁", "Translation patch", "翻訳パッチ"), I18n.tr("无修正补丁", "Uncensored patch", "無修正パッチ")]
     readonly property var kindKeys: ["archive", "translation", "uncensored"]
     readonly property var tabs: {
@@ -38,10 +40,17 @@ Kirigami.ScrollablePage {
         Mods.clear()
         if (onlineForKind(k) && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, k)
     }
-    function refresh() { st = Mods.state(game.engine, game.name) }
+    function refresh() {
+        st = Mods.state(game.engine, game.name)
+        uidState = (st && st.supported && st.id === "rance10") ? Mods.rance10UidState(game.engine, game.name) : ({})
+    }
     title: I18n.tr("补丁与 MOD", "Patches & mods", "パッチと MOD") + " · " + (game.title || "")
 
-    Connections { target: Mods; function onFinished(ok, message) { page.refresh(); msg.ok = ok; msg.text = message } }
+    Connections {
+        target: Mods
+        function onFinished(ok, message) { page.refresh(); msg.ok = ok; msg.text = message }
+        function onUidChanged() { page.refresh() }
+    }
     Component.onCompleted: {
         Mods.clear()
         if (onlineForKind(selectedKind) && Prefs.onlineFeaturesEnabled) Mods.browse(game.engine, game.name, selectedKind)
@@ -126,6 +135,63 @@ Kirigami.ScrollablePage {
             visible: Mods.busy || Mods.status.length > 0
             QQC2.Label { text: Mods.status; Layout.fillWidth: true; wrapMode: Text.Wrap }
             QQC2.ProgressBar { Layout.fillWidth: true; visible: Mods.busy; from: 0; to: 1; value: Mods.progress; indeterminate: Mods.progress <= 0 }
+        }
+
+        Kirigami.AbstractCard {
+            Layout.fillWidth: true
+            visible: page.showRance10Uid
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.largeSpacing
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing / 2
+                    Kirigami.Heading {
+                        level: 4
+                        text: I18n.tr("MOD UID 管理", "MOD UID Manager", "MOD UID 管理")
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.family: "monospace"
+                        color: page.uidState.isLaunchConfigConflict ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                        text: page.uidState.isLaunchConfigConflict
+                            ? I18n.tr("UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入",
+                                      "UID: AsraTest.ini is a launch config (CodeName=); edits disabled",
+                                      "UID：AsraTest.ini は起動設定（CodeName=）のため編集できません")
+                            : (page.uidState.hasUid
+                                ? ("UID: " + page.uidState.uid)
+                                : (page.uidState.isMalformed
+                                    ? I18n.tr("UID：AsraTest.ini 内容格式异常",
+                                              "UID: AsraTest.ini has an invalid format",
+                                              "UID：AsraTest.ini の形式が不正です")
+                                    : I18n.tr("UID：未生成（首次启动日不落 MOD 时自动创建）",
+                                              "UID: Not generated (created on first MOD launch)",
+                                              "UID：未生成（MOD初回起動時に自動作成されます）")))
+                    }
+                    QQC2.Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        opacity: 0.75
+                        text: page.uidState.isBoundLocally
+                            ? I18n.tr("本地绑定缓存：已绑定（" + page.uidState.boundUid + "）",
+                                      "Local bind cache: Bound (" + page.uidState.boundUid + ")",
+                                      "ローカル連携キャッシュ：連携済（" + page.uidState.boundUid + "）")
+                            : (page.uidState.hasBound
+                                ? I18n.tr("本地绑定缓存：UID 不一致（" + page.uidState.boundUid + "）",
+                                          "Local bind cache: Mismatched (" + page.uidState.boundUid + ")",
+                                          "ローカル連携キャッシュ：不一致（" + page.uidState.boundUid + "）")
+                                : I18n.tr("本地绑定缓存：未缓存 · 保存在 AsraTest.ini",
+                                          "Local bind cache: Not cached · stored in AsraTest.ini",
+                                          "ローカル連携キャッシュ：なし · AsraTest.ini に保存"))
+                    }
+                }
+                QQC2.Button {
+                    text: I18n.tr("管理 UID", "Manage UID", "UID 管理")
+                    icon.name: "go-next"
+                    enabled: !Mods.busy
+                    onClicked: applicationWindow().pageStack.layers.push(Qt.resolvedUrl("Rance10UidPage.qml"), { game: page.game })
+                }
+            }
         }
 
         Kirigami.Heading { level: 3; text: I18n.tr("在线版本", "Online releases", "オンライン版"); visible: Mods.releases.length > 0 }

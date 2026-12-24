@@ -42,9 +42,16 @@ public:
     Q_INVOKABLE void installLocal(int engine, const QString &name, int kind, const QString &archive);
     Q_INVOKABLE void uninstall(int engine, const QString &name, int kind);
     Q_INVOKABLE void cancel() { if (m_stop) m_stop->store(true); }
+    Q_INVOKABLE QVariantMap rance10UidState(int engine, const QString &name) const;
+    Q_INVOKABLE QVariantMap saveRance10Uid(int engine, const QString &name, const QString &rawInput);
+    Q_INVOKABLE QVariantMap generateRance10Uid(int engine, const QString &name);
+    Q_INVOKABLE QVariantMap resetRance10UidBind(int engine, const QString &name);
+    Q_INVOKABLE QVariantMap clearRance10Uid(int engine, const QString &name);
+    Q_INVOKABLE bool copyTextToClipboard(const QString &text) const;
 signals:
     void changed();
     void finished(bool ok, const QString &message);
+    void uidChanged();
 private:
     void apply(int engine, const QString &name, int kind, int index, const QString &local);
     void releaseGameLock();

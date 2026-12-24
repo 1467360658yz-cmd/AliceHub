@@ -2,6 +2,7 @@ project('system4', 'c',
         meson_version: '>= 0.59',
         default_options : ['c_std=c11'])
 add_project_arguments('-D_DEFAULT_SOURCE', language : 'c')
+add_project_arguments('-DHAVE_SDL_CLIPBOARD=1', language : 'c')
 add_project_arguments('-DXSYS4_DATA_DIR="' + get_option('prefix') / get_option('datadir') / 'xsystem4"', language : 'c')
 
 if get_option('buildtype').startswith('release')
@@ -41,6 +42,8 @@ endif
 
 chibi = dependency('chibi-scheme', required : false, static : static_libs)
 readline = dependency('readline', required : false, static : static_libs)
+libcurl = dependency('libcurl', required : false, static : static_libs)
+winhttp_lib = host_machine.system() == 'windows' ? meson.get_compiler('c').find_library('winhttp', required : true) : dependency('', required : false)
 
 flex = find_program('flex')
 bison = find_program('bison')

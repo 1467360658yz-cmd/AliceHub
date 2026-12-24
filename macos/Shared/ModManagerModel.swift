@@ -68,6 +68,7 @@ enum ModManagerPolicy {
     @Published private(set) var installed: InstalledModInfo?
     @Published private(set) var hasMod = false
     @Published private(set) var canRestore = false
+    @Published private(set) var uidState = Rance10UidState()
     private let transferToken = UUID()
     @Published private(set) var busy = false {
         didSet { HubTransferActivity.setActive(busy, token: transferToken) }
@@ -100,6 +101,7 @@ enum ModManagerPolicy {
         }.store(in: &subscriptions)
     }
 
+    var isRance10UidSupported: Bool { descriptor.id == "rance10" && !descriptor.isCnPatch }
     var availableGroups: [String] { ModCatalog.distinctModGroups(releases) }
     var visibleReleases: [ModReleaseEntry] { ModCatalog.releasesForGroup(releases, group: selectedGroup) }
     var switchBlockedByNoBackup: Bool {
@@ -193,6 +195,7 @@ enum ModManagerPolicy {
         let targetDirectory = directory
         installed = InstalledModInfo.readOrInfer(targetDirectory)
         hasMod = ModOverlay.detectInstalledMod(targetDirectory)
+        uidState = isRance10UidSupported ? Rance10UidManager.readState(in: targetDirectory) : Rance10UidState()
         if let fastRestore = Self.fastCanRestoreVanilla(targetDirectory) {
             canRestore = fastRestore
             return
@@ -246,5 +249,64 @@ enum ModManagerPolicy {
     func restore() {
         restoring = true; notice = nil
         installer.restoreVanilla(directory, descriptor: descriptor)
+    }
+
+    func refreshUidState() {
+        uidState = isRance10UidSupported ? Rance10UidManager.readState(in: directory) : Rance10UidState()
+    }
+
+    func markUidCopied(_ uid: String) {
+        notice = hubText("已复制 UID：%@", uid)
+    }
+
+    @discardableResult
+    func saveUid(_ raw: String) -> Bool {
+        guard isRance10UidSupported && !busy else { return false }
+        do {
+            uidState = try Rance10UidManager.writeUid(raw, in: directory)
+            notice = hubText("已保存 UID：%@", uidState.uid ?? "")
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            refreshUidState()
+            return false
+        }
+    }
+
+    func generateUid() {
+        guard isRance10UidSupported && !busy else { return }
+        do {
+            uidState = try Rance10UidManager.generateAndWriteUid(in: directory)
+            notice = hubText("已生成新 UID：%@", uidState.uid ?? "")
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+            refreshUidState()
+        }
+    }
+
+    func resetUidBindCache() {
+        guard isRance10UidSupported && !busy else { return }
+        do {
+            uidState = try Rance10UidManager.clearBoundCache(in: directory)
+            notice = hubText("已清除本地绑定缓存")
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+            refreshUidState()
+        }
+    }
+
+    func clearUid() {
+        guard isRance10UidSupported && !busy else { return }
+        do {
+            uidState = try Rance10UidManager.clearUid(in: directory)
+            notice = hubText("已清除 UID 文件")
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+            refreshUidState()
+        }
     }
 }

@@ -2848,5 +2848,55 @@
 	<string>自訂局內修改器選單各分組的顯示順序。</string>
 	<key>恢复默认顺序</key>
 	<string>恢復預設順序</string>
+	<key>MOD UID 管理</key>
+	<string>MOD UID 管理</string>
+	<key>UID：%@</key>
+	<string>UID：%@</string>
+	<key>UID：未生成（首次启动日不落 MOD 时自动创建）</key>
+	<string>UID：未產生（首次啟動日不落 MOD 時自動建立）</string>
+	<key>UID：AsraTest.ini 内容格式异常</key>
+	<string>UID：AsraTest.ini 內容格式異常</string>
+	<key>UID：AsraTest.ini 为启动配置（CodeName=），已保护禁止写入</key>
+	<string>UID：AsraTest.ini 為啟動設定（CodeName=），已保護禁止寫入</string>
+	<key>本地绑定缓存：已绑定（%@）</key>
+	<string>本機綁定快取：已綁定（%@）</string>
+	<key>本地绑定缓存：UID 不一致（%@）</key>
+	<string>本機綁定快取：UID 不一致（%@）</string>
+	<key>本地绑定缓存：未缓存 · 保存在 AsraTest.ini</key>
+	<string>本機綁定快取：未快取 · 儲存在 AsraTest.ini</string>
+	<key>复制 UID</key>
+	<string>複製 UID</string>
+	<key>编辑 / 导入 UID</key>
+	<string>編輯 / 匯入 UID</string>
+	<key>随机生成新 UID</key>
+	<string>隨機產生新 UID</string>
+	<key>重置本地绑定缓存</key>
+	<string>重設本機綁定快取</string>
+	<key>清除 UID</key>
+	<string>清除 UID</string>
+	<key>编辑 / 导入 MOD UID</key>
+	<string>編輯 / 匯入 MOD UID</string>
+	<key>输入 1–32 位纯数字（或粘贴 DKuid:…）</key>
+	<string>輸入 1–32 位純數字（或貼上 DKuid:…）</string>
+	<key>修改 UID 后会自动清除本地绑定缓存（AsraBound.ini），下次进入游戏将重新校验绑定状态。</key>
+	<string>修改 UID 後會自動清除本機綁定快取（AsraBound.ini），下次進入遊戲將重新驗證綁定狀態。</string>
+	<key>确定用新的随机 12 位 UID 覆盖当前 UID（%@）吗？本地绑定缓存也会一并清除。</key>
+	<string>確定用新的隨機 12 位 UID 覆蓋目前 UID（%@）嗎？本機綁定快取也會一併清除。</string>
+	<key>确定删除当前目录下的 AsraTest.ini 与 AsraBound.ini 吗？下次启动 MOD 将自动生成新 UID。</key>
+	<string>確定刪除目前目錄下的 AsraTest.ini 與 AsraBound.ini 嗎？下次啟動 MOD 將自動產生新 UID。</string>
+	<key>已复制 UID：%@</key>
+	<string>已複製 UID：%@</string>
+	<key>已保存 UID：%@</key>
+	<string>已儲存 UID：%@</string>
+	<key>已生成新 UID：%@</key>
+	<string>已產生新 UID：%@</string>
+	<key>已清除本地绑定缓存</key>
+	<string>已清除本機綁定快取</string>
+	<key>已清除 UID 文件</key>
+	<string>已清除 UID 檔案</string>
+	<key>UID 格式无效：请输入 1–32 位纯数字（或 DKuid:数字）</key>
+	<string>UID 格式無效：請輸入 1–32 位純數字（或 DKuid:數字）</string>
+	<key>AsraTest.ini 包含 System 4 启动配置，为防损坏未执行写入</key>
+	<string>AsraTest.ini 包含 System 4 啟動設定，為防損壞未執行寫入</string>
 </dict>
 </plist>

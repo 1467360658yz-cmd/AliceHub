@@ -559,6 +559,33 @@
     <string name="notif_failed_title">Installation Failed</string>
     <string name="mod_mgr_btn_downloading">Progress</string>
 
+    <string name="mod_mgr_uid_title">MOD UID Manager</string>
+    <string name="mod_mgr_uid_btn_manage">Manage</string>
+    <string name="mod_mgr_uid_value_format">UID: %1$s</string>
+    <string name="mod_mgr_uid_unset">UID: Not generated (created on first MOD launch)</string>
+    <string name="mod_mgr_uid_malformed">UID: AsraTest.ini has an invalid format</string>
+    <string name="mod_mgr_uid_conflict">UID: AsraTest.ini is a launch config (CodeName=); edits disabled</string>
+    <string name="mod_mgr_uid_bind_cached">Local bind cache: Bound (%1$s)</string>
+    <string name="mod_mgr_uid_bind_mismatch">Local bind cache: Mismatched (%1$s)</string>
+    <string name="mod_mgr_uid_bind_none">Local bind cache: Not cached · stored in AsraTest.ini</string>
+    <string name="mod_mgr_uid_btn_copy">Copy UID</string>
+    <string name="mod_mgr_uid_btn_edit">Edit / Import</string>
+    <string name="mod_mgr_uid_btn_generate">Generate</string>
+    <string name="mod_mgr_uid_btn_reset_bind">Reset Bind</string>
+    <string name="mod_mgr_uid_btn_clear">Clear UID</string>
+    <string name="mod_mgr_uid_edit_title">Edit / Import MOD UID</string>
+    <string name="mod_mgr_uid_edit_hint">Enter 1–32 digits (or paste DKuid:…)</string>
+    <string name="mod_mgr_uid_edit_message">Changing the UID clears the local bind cache (AsraBound.ini) so the MOD re-verifies binding on next launch.</string>
+    <string name="mod_mgr_uid_generate_confirm">Replace the current UID (%1$s) with a new random 12-digit UID? Local bind cache will also be cleared.</string>
+    <string name="mod_mgr_uid_clear_confirm">Delete AsraTest.ini and AsraBound.ini in this directory? The MOD will generate a new UID on next launch.</string>
+    <string name="mod_mgr_uid_copied_toast">Copied UID: %1$s</string>
+    <string name="mod_mgr_uid_saved_toast">Saved UID: %1$s</string>
+    <string name="mod_mgr_uid_generated_toast">Generated UID: %1$s</string>
+    <string name="mod_mgr_uid_bind_reset_toast">Local bind cache cleared</string>
+    <string name="mod_mgr_uid_cleared_toast">UID files cleared</string>
+    <string name="mod_mgr_uid_invalid_toast">Invalid UID: enter 1–32 digits (or DKuid:digits)</string>
+    <string name="mod_mgr_uid_conflict_toast">AsraTest.ini contains a System 4 launch config and was not modified</string>
+
     <string name="select_game_title">AliceHub</string>
     <string name="game_rance10_title">Rance 10: Showdown</string>
     <string name="game_dohnadohna_title">Dohna Dohna: Let\'s Do Bad Things Together</string>

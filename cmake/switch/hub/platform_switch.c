@@ -345,6 +345,12 @@ bool hub_open_url(const char *url)
            reason != WebExitReason_ErrorDialog;
 }
 
+bool hub_set_clipboard_text(const char *text)
+{
+    (void)text;
+    return false;
+}
+
 int hub_system_language(void)
 {
     static bool cached;

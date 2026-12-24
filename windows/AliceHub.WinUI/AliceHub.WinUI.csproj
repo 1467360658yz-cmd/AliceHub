@@ -28,7 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250108002" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.3233" />
     <Content Include="$(ApplicationIcon)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\project\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png"

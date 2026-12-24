@@ -16,5 +16,7 @@
         <domain includeSubdomains="true">local</domain>
         <domain includeSubdomains="true">lan</domain>
         <domain includeSubdomains="true">home.arpa</domain>
+        <!-- Rance 10 Ribuluo MOD World Boss server uses cleartext HTTP on port 18765 -->
+        <domain includeSubdomains="false">rance10sns.cn</domain>
     </domain-config>
 </network-security-config>

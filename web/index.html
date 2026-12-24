@@ -694,6 +694,7 @@
         </div>
       </div>
 
+      <div id="gs-page-main">
       <h3 class="setting-heading" data-i18n="gameSettings.groupInfo">游戏信息</h3>
       <div class="setting-group">
         <label class="field-label" for="gs-title-input" data-i18n="gameSettings.nameLabel">显示名称</label>
@@ -726,6 +727,19 @@
       <div id="gs-official-group" class="setting-group" hidden>
         <h3 class="setting-heading" data-i18n="gameSettings.officialTitle">支持正版</h3>
         <div id="gs-store-links" class="gs-store-links"></div>
+      </div>
+
+      <div id="gs-r10-uid-group" class="setting-group" hidden>
+        <h3 class="setting-heading" data-i18n="gameSettings.r10UidTitle">MOD UID 管理</h3>
+        <div class="gs-online-row gs-uid-entry-row">
+          <div class="gs-online-info">
+            <div id="gs-r10-uid-summary" class="gs-uid-value"></div>
+            <span id="gs-r10-uid-summary-bind" class="panel-hint"></span>
+          </div>
+          <div class="gs-online-actions">
+            <button type="button" id="btn-gs-r10-uid-open" class="btn btn-secondary btn-sm" data-i18n="gameSettings.r10UidManage">管理 UID</button>
+          </div>
+        </div>
       </div>
 
       <div id="gs-online-group" class="setting-group" hidden>
@@ -790,6 +804,30 @@
       <div class="panel-footer-row">
         <span></span>
         <button type="button" id="btn-gs-save" class="btn btn-primary" data-i18n="gameSettings.save">保存设置</button>
+      </div>
+      </div>
+
+      <div id="gs-page-r10-uid" class="gs-subpage" hidden>
+        <div class="gs-subpage-bar">
+          <button type="button" id="btn-gs-r10-uid-back" class="btn btn-ghost btn-sm" data-i18n="gameSettings.r10UidBack">← 返回设置</button>
+          <span class="gs-subpage-title" data-i18n="gameSettings.r10UidTitle">MOD UID 管理</span>
+        </div>
+        <div class="setting-group">
+          <div class="gs-uid-box">
+            <div id="gs-r10-uid-value" class="gs-uid-value"></div>
+            <p id="gs-r10-uid-bind" class="panel-hint"></p>
+            <div class="gs-uid-input-row">
+              <input type="text" id="gs-r10-uid-input" class="panel-input gs-uid-input" autocomplete="off" spellcheck="false" data-i18n-placeholder="gameSettings.r10UidPlaceholder" placeholder="输入 1–32 位纯数字（或粘贴 DKuid:…）" />
+              <button type="button" id="btn-gs-r10-uid-save" class="btn btn-primary btn-sm" data-i18n="gameSettings.r10UidSave">保存 UID</button>
+            </div>
+            <div class="gs-online-actions">
+              <button type="button" id="btn-gs-r10-uid-copy" class="btn btn-secondary btn-sm" data-i18n="gameSettings.r10UidCopy">复制 UID</button>
+              <button type="button" id="btn-gs-r10-uid-generate" class="btn btn-secondary btn-sm" data-i18n="gameSettings.r10UidGenerate">随机生成</button>
+              <button type="button" id="btn-gs-r10-uid-reset-bind" class="btn btn-ghost btn-sm" data-i18n="gameSettings.r10UidResetBind">重置绑定缓存</button>
+              <button type="button" id="btn-gs-r10-uid-clear" class="btn btn-danger btn-sm" data-i18n="gameSettings.r10UidClear">清除 UID</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

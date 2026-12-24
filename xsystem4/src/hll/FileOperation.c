@@ -17,10 +17,19 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
+
+#ifdef HAVE_SDL_CLIPBOARD
+#include <SDL.h>
+#endif
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "system4/file.h"
 #include "system4/string.h"
@@ -33,6 +42,56 @@
 #include "hll.h"
 
 static char *fileop_resolve_path(const char *sjis_path);
+
+#ifdef __EMSCRIPTEN__
+static const char *wasm_uid_persist_basename(const char *path)
+{
+	if (!path || !*path)
+		return NULL;
+	const char *base = path;
+	for (const char *p = path; *p; p++) {
+		if (*p == '/' || *p == '\\')
+			base = p + 1;
+	}
+	if (!strcasecmp(base, "AsraTest.ini"))
+		return "AsraTest.ini";
+	if (!strcasecmp(base, "AsraBound.ini"))
+		return "AsraBound.ini";
+	return NULL;
+}
+
+static void wasm_mirror_uid_file_to_savedir(const char *sjis_path, const char *src_utf8_path)
+{
+	if (!config.save_dir || !src_utf8_path)
+		return;
+	const char *base = wasm_uid_persist_basename(sjis_path);
+	if (!base)
+		return;
+	char *dst = savedir_path(base);
+	if (!dst)
+		return;
+	if (strcmp(dst, src_utf8_path) != 0 && file_copy(src_utf8_path, dst)) {
+		EM_ASM(if (globalThis.alicehubSyncFS) globalThis.alicehubSyncFS(););
+	}
+	free(dst);
+}
+
+static void wasm_delete_mirrored_uid_file(const char *sjis_path)
+{
+	if (!config.save_dir)
+		return;
+	const char *base = wasm_uid_persist_basename(sjis_path);
+	if (!base)
+		return;
+	char *dst = savedir_path(base);
+	if (!dst)
+		return;
+	if (remove_utf8(dst) == 0) {
+		EM_ASM(if (globalThis.alicehubSyncFS) globalThis.alicehubSyncFS(););
+	}
+	free(dst);
+}
+#endif
 
 static bool FileOperation_ExistFile(struct string *file_name)
 {
@@ -70,6 +129,10 @@ static bool FileOperation_DeleteFile(struct string *file_name)
 		return false;
 	char *path = fileop_resolve_path(file_name->text);
 	bool result = path && remove_utf8(path) == 0;
+#ifdef __EMSCRIPTEN__
+	if (result)
+		wasm_delete_mirrored_uid_file(file_name->text);
+#endif
 	free(path);
 	return result;
 }
@@ -564,11 +627,53 @@ static void Clipboard_SetText(struct string *text)
 {
 	free(clipboard_buf);
 	clipboard_buf = xstrdup(text ? text->text : "");
+#ifdef HAVE_SDL_CLIPBOARD
+	char *utf8 = sjis2utf(clipboard_buf, strlen(clipboard_buf));
+	if (utf8) {
+		SDL_SetClipboardText(utf8);
+#ifdef __EMSCRIPTEN__
+		EM_ASM({
+			try {
+				const s = UTF8ToString($0);
+				if (typeof navigator !== 'undefined' && navigator.clipboard &&
+				    typeof navigator.clipboard.writeText === 'function') {
+					const p = navigator.clipboard.writeText(s);
+					if (p && typeof p.catch === 'function') p.catch(() => {});
+				}
+			} catch (_e) {}
+		}, utf8);
+#endif
+		free(utf8);
+	}
+#endif
+}
+
+static struct string *clipboard_read_string(void)
+{
+#ifdef HAVE_SDL_CLIPBOARD
+	if (SDL_HasClipboardText()) {
+		char *utf8 = SDL_GetClipboardText();
+		if (utf8) {
+			if (utf8[0] != '\0') {
+				char *encoded = utf2sjis(utf8, 0);
+				SDL_free(utf8);
+				if (encoded) {
+					struct string *res = cstr_to_string(encoded);
+					free(encoded);
+					return res;
+				}
+			} else {
+				SDL_free(utf8);
+			}
+		}
+	}
+#endif
+	return cstr_to_string(clipboard_buf ? clipboard_buf : "");
 }
 
 static struct string *Clipboard_GetText(void)
 {
-	return cstr_to_string(clipboard_buf ? clipboard_buf : "");
+	return clipboard_read_string();
 }
 
 static bool Clipboard_GetText_ref(struct string **text)
@@ -577,7 +682,7 @@ static bool Clipboard_GetText_ref(struct string **text)
 		return false;
 	if (*text)
 		free_string(*text);
-	*text = cstr_to_string(clipboard_buf ? clipboard_buf : "");
+	*text = clipboard_read_string();
 	return true;
 }
 
@@ -597,6 +702,10 @@ HLL_LIBRARY(Clipboard,
 	    HLL_OVERLOAD(GetText, Clipboard_ResolveGetText));
 
 static FILE *text_file_fp = NULL;
+#ifdef __EMSCRIPTEN__
+static char *text_file_sjis_path = NULL;
+static char *text_file_utf8_path = NULL;
+#endif
 
 struct text_file_entry {
 	bool used;
@@ -605,6 +714,10 @@ struct text_file_entry {
 	char *buf;
 	size_t len;
 	size_t pos;
+#ifdef __EMSCRIPTEN__
+	char *sjis_path;
+	char *utf8_path;
+#endif
 };
 
 static struct text_file_entry *tf_entries = NULL;
@@ -694,6 +807,14 @@ static bool TextFile_Close(void)
 		return false;
 	fclose(text_file_fp);
 	text_file_fp = NULL;
+#ifdef __EMSCRIPTEN__
+	if (text_file_sjis_path && text_file_utf8_path)
+		wasm_mirror_uid_file_to_savedir(text_file_sjis_path, text_file_utf8_path);
+	free(text_file_sjis_path);
+	free(text_file_utf8_path);
+	text_file_sjis_path = NULL;
+	text_file_utf8_path = NULL;
+#endif
 	return true;
 }
 
@@ -705,6 +826,10 @@ static void TextFile_ModuleFini(void)
 			if (tf_entries[i].fp)
 				fclose(tf_entries[i].fp);
 			free(tf_entries[i].buf);
+#ifdef __EMSCRIPTEN__
+			free(tf_entries[i].sjis_path);
+			free(tf_entries[i].utf8_path);
+#endif
 		}
 	}
 	free(tf_entries);
@@ -723,6 +848,12 @@ static bool TextFile_Close_v14(int handle)
 		return false;
 	if (tf_entries[handle].fp)
 		fclose(tf_entries[handle].fp);
+#ifdef __EMSCRIPTEN__
+	if (tf_entries[handle].is_writer && tf_entries[handle].sjis_path && tf_entries[handle].utf8_path)
+		wasm_mirror_uid_file_to_savedir(tf_entries[handle].sjis_path, tf_entries[handle].utf8_path);
+	free(tf_entries[handle].sjis_path);
+	free(tf_entries[handle].utf8_path);
+#endif
 	free(tf_entries[handle].buf);
 	memset(&tf_entries[handle], 0, sizeof(tf_entries[handle]));
 	return true;
@@ -733,8 +864,10 @@ static void *TextFile_ResolveClose(const struct ain_hll_function *f)
 	return f->nr_arguments == 1 ? (void *)TextFile_Close_v14 : (void *)TextFile_Close;
 }
 
-static FILE *open_text_writer_path(struct string *file_name)
+static FILE *open_text_writer_path_ex(struct string *file_name, char **out_utf8_path)
 {
+	if (out_utf8_path)
+		*out_utf8_path = NULL;
 	if (!file_name)
 		return NULL;
 	char *path = fileop_resolve_write_path(file_name->text);
@@ -746,26 +879,56 @@ static FILE *open_text_writer_path(struct string *file_name)
 		mkdir_p(dir);
 	free(path_copy);
 	FILE *fp = file_open_utf8(path, "wb");
-	free(path);
+	if (fp && out_utf8_path) {
+		*out_utf8_path = path;
+	} else {
+		free(path);
+	}
 	return fp;
 }
 
 static bool TextFile_Create(struct string *file_name)
 {
 	TextFile_Close();
-	text_file_fp = open_text_writer_path(file_name);
+#ifdef __EMSCRIPTEN__
+	char *utf8_path = NULL;
+	text_file_fp = open_text_writer_path_ex(file_name, &utf8_path);
+	if (text_file_fp) {
+		text_file_sjis_path = xstrdup(file_name->text);
+		text_file_utf8_path = utf8_path;
+	} else {
+		free(utf8_path);
+	}
+#else
+	text_file_fp = open_text_writer_path_ex(file_name, NULL);
+#endif
 	return text_file_fp != NULL;
 }
 
 static int TextFile_CreateWriter(struct string *file_name)
 {
-	FILE *fp = open_text_writer_path(file_name);
+#ifdef __EMSCRIPTEN__
+	char *utf8_path = NULL;
+	FILE *fp = open_text_writer_path_ex(file_name, &utf8_path);
+	if (!fp) {
+		free(utf8_path);
+		return -1;
+	}
+	int h = alloc_tf_handle();
+	tf_entries[h].is_writer = true;
+	tf_entries[h].fp = fp;
+	tf_entries[h].sjis_path = xstrdup(file_name->text);
+	tf_entries[h].utf8_path = utf8_path;
+	return h;
+#else
+	FILE *fp = open_text_writer_path_ex(file_name, NULL);
 	if (!fp)
 		return -1;
 	int h = alloc_tf_handle();
 	tf_entries[h].is_writer = true;
 	tf_entries[h].fp = fp;
 	return h;
+#endif
 }
 
 static bool TextFile_Write(struct string *text)
@@ -800,7 +963,23 @@ static bool TextFile_WriteLine(int handle, struct string *text)
 
 static bool TextFile_WriteAll(struct string *file_name, struct string *text)
 {
-	FILE *fp = open_text_writer_path(file_name);
+#ifdef __EMSCRIPTEN__
+	char *utf8_path = NULL;
+	FILE *fp = open_text_writer_path_ex(file_name, &utf8_path);
+	if (!fp) {
+		free(utf8_path);
+		return false;
+	}
+	bool ok = true;
+	if (text && text->size > 0)
+		ok = fwrite(text->text, 1, text->size, fp) == (size_t)text->size;
+	fclose(fp);
+	if (ok && utf8_path)
+		wasm_mirror_uid_file_to_savedir(file_name->text, utf8_path);
+	free(utf8_path);
+	return ok;
+#else
+	FILE *fp = open_text_writer_path_ex(file_name, NULL);
 	if (!fp)
 		return false;
 	bool ok = true;
@@ -808,6 +987,7 @@ static bool TextFile_WriteAll(struct string *file_name, struct string *text)
 		ok = fwrite(text->text, 1, text->size, fp) == (size_t)text->size;
 	fclose(fp);
 	return ok;
+#endif
 }
 
 static bool TextFile_ReadAll(struct string *file_name, struct string **text)

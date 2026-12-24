@@ -548,6 +548,53 @@ internal static class OverlayChecks
         await customS4Manager.RestoreVanillaAsync(default);
         check(!File.Exists(Path.Combine(customS4Dir, "日本語.ain")),
             "Restoring Info-ZIP 0x7075 MOD ZIP removes extracted Unicode file cleanly");
+
+        // Rance 10 MOD UID Manager checks
+        check(Rance10UidManager.NormalizeUidInput("604922342518") == "604922342518" &&
+            Rance10UidManager.NormalizeUidInput("  DKuid:604922342518\r\n") == "604922342518" &&
+            Rance10UidManager.NormalizeUidInput("dkuid: 114514 ") == "114514" &&
+            Rance10UidManager.NormalizeUidInput("") is null &&
+            Rance10UidManager.NormalizeUidInput("123abc") is null &&
+            Rance10UidManager.NormalizeUidInput(new string('9', 33)) is null,
+            "Rance10UidManager normalizes valid UIDs and rejects invalid input");
+        check(Rance10UidManager.GenerateRandomUid(new DateTime(2026, 12, 24, 15, 0, 0), [6, 7, 8]) == "607492234258",
+            "Rance10UidManager generates 12-digit Ribuluo MOD UIDs matching SceneTitle formula");
+
+        string uidDir = Directory.CreateDirectory(Path.Combine(parent, "r10-uid")).FullName;
+        Rance10UidState emptyUid = Rance10UidManager.ReadState(uidDir);
+        check(emptyUid.Uid is null && !emptyUid.HasUidFile && !emptyUid.IsBoundLocally,
+            "Rance10UidManager reports unset state on empty game directory");
+        Rance10UidState savedUid = Rance10UidManager.WriteUid(uidDir, "DKuid:604922342518");
+        check(savedUid.Uid == "604922342518" && File.ReadAllText(Path.Combine(uidDir, "AsraTest.ini")) == "DKuid:604922342518",
+            "Rance10UidManager writes canonical DKuid:<digits> file");
+        File.WriteAllText(Path.Combine(uidDir, "AsraBound.ini"), "\uFEFFbound:604922342518\r\n");
+        check(Rance10UidManager.ReadState(uidDir).IsBoundLocally,
+            "Rance10UidManager detects local bind cache with BOM and CRLF");
+        Rance10UidState updatedUid = Rance10UidManager.WriteUid(uidDir, "114514");
+        check(updatedUid.Uid == "114514" && !updatedUid.HasBoundFile && !updatedUid.IsBoundLocally,
+            "Rance10UidManager clears stale AsraBound.ini when UID changes");
+        File.WriteAllText(Path.Combine(uidDir, "AsraBound.ini"), "bound:114514");
+        Rance10UidState resetBind = Rance10UidManager.ClearBoundCache(uidDir);
+        check(resetBind.Uid == "114514" && !resetBind.HasBoundFile,
+            "Rance10UidManager resets local bind cache without removing UID");
+        File.WriteAllText(Path.Combine(uidDir, "AsraBound.ini"), "bound:114514");
+        Rance10UidState clearedUid = Rance10UidManager.ClearUid(uidDir);
+        check(clearedUid.Uid is null && !clearedUid.HasUidFile && !clearedUid.HasBoundFile,
+            "Rance10UidManager clears AsraTest.ini and AsraBound.ini");
+
+        string conflictDir = Directory.CreateDirectory(Path.Combine(parent, "r10-uid-conflict")).FullName;
+        string iniContent = "CodeName = \"Rance10.ain\"\r\nGameName = \"Rance 10\"\r\n";
+        File.WriteAllText(Path.Combine(conflictDir, "AsraTest.ini"), iniContent);
+        check(Rance10UidManager.ReadState(conflictDir).IsLaunchConfigConflict,
+            "Rance10UidManager detects CodeName= System 4 launch config conflict");
+        bool writeBlocked = false;
+        try { Rance10UidManager.WriteUid(conflictDir, "604922342518"); }
+        catch (Rance10UidConflictException) { writeBlocked = true; }
+        bool clearBlocked = false;
+        try { Rance10UidManager.ClearUid(conflictDir); }
+        catch (Rance10UidConflictException) { clearBlocked = true; }
+        check(writeBlocked && clearBlocked && File.ReadAllText(Path.Combine(conflictDir, "AsraTest.ini")) == iniContent,
+            "Rance10UidManager refuses to overwrite or delete System 4 launch config AsraTest.ini");
     }
 
     private static byte[] MakeSystem3DiskBytes(string tag)

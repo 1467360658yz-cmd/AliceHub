@@ -22,6 +22,7 @@
 #include <string.h>
 #include "cJSON.h"
 #include "gfx/gfx.h"
+#include "http_downloader.h"
 #include "input.h"
 #include "mixer.h"
 #include "modifier_api.h"
@@ -313,6 +314,13 @@ EMSCRIPTEN_KEEPALIVE
 void alicehub_xsystem4_set_display_size(int w, int h)
 {
 	gfx_request_display_size(w, h);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void alicehub_xsystem4_http_complete_wasm(uint32_t req_id, int ok, const uint8_t *data, int len)
+{
+	size_t slen = len > 0 ? (size_t)len : 0;
+	alicehub_xsystem4_http_complete(req_id, ok != 0, data, slen);
 }
 
 #endif /* __EMSCRIPTEN__ */

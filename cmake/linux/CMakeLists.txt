@@ -191,8 +191,7 @@ else()
   set(ENV{PKG_CONFIG_PATH} "${CMAKE_BINARY_DIR}/pkgconfig")
 endif()
 
-# 3. Minimal static mbedTLS + HTTPS-only static libcurl (only needed by the SDL Hub binary)
-if(ALICEHUB_BUILD_SDL_HUB)
+# 3. Minimal static mbedTLS + HTTP/HTTPS-only static libcurl (used by SDL Hub and xsystem4 HTTPDownloader)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
@@ -246,7 +245,6 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(alicehub_curl)
 set(ALICEHUB_CURL_LICENSE_FILE "${alicehub_curl_SOURCE_DIR}/COPYING" CACHE FILEPATH "" FORCE)
-endif()
 
 # Build AliceHub launcher (when enabled) and all 3 bundled AliceSoft engines.
 set(CMAKE_BUILD_RPATH "$ORIGIN/../lib")
@@ -342,10 +340,8 @@ set(_linux_fetched_licenses
   "ymfm.txt|${_sys3_lic_dir}/ymfm"
   "SDL2_ttf.txt|${_sys3_lic_dir}/SDL2_ttf"
   "dr_mp3.txt|${_sys3_lic_dir}/dr_mp3"
-  "stb_vorbis.txt|${_sys3_lic_dir}/stb_vorbis")
-if(ALICEHUB_BUILD_SDL_HUB)
-  list(APPEND _linux_fetched_licenses "mbedtls.txt|${ALICEHUB_MBEDTLS_LICENSE_FILE}")
-endif()
+  "stb_vorbis.txt|${_sys3_lic_dir}/stb_vorbis"
+  "mbedtls.txt|${ALICEHUB_MBEDTLS_LICENSE_FILE}")
 foreach(_pair IN LISTS _linux_fetched_licenses)
   string(REPLACE "|" ";" _pair_parts "${_pair}")
   list(GET _pair_parts 0 _dst_name)
