@@ -915,8 +915,9 @@ QString WebDavController::importSshKeyFile(const QString &pathOrUrl)
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return tr("Could not read key file");
-    const QByteArray bytes = f.read(HUB_WEBDAV_SSH_KEY_SIZE);
-    if (bytes.isEmpty() || bytes.size() >= HUB_WEBDAV_SSH_KEY_SIZE)
+    constexpr qint64 kMaxSshKeyBytes = 8192;
+    const QByteArray bytes = f.read(kMaxSshKeyBytes);
+    if (bytes.isEmpty() || bytes.size() >= kMaxSshKeyBytes)
         return tr("Invalid or oversized SSH private key file");
     const QString pem = QString::fromUtf8(bytes).trimmed();
     if (!pem.contains(QStringLiteral("PRIVATE KEY")))
