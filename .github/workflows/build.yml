@@ -2,26 +2,15 @@ name: Build
 
 on:
   push:
-    branches: [ main, master, macos ]
+    # Branch pushes (including PR merges into main) intentionally do not re-run the full multi-platform
+    # build: PRs already run CI, and releases/manual builds run via workflow_dispatch or a release tag.
     # Release tags are the 7-character commit SHA of the released commit (e.g. 5690699), the same
     # convention every client's updater relies on. Pushing such a tag builds + publishes that commit
     # (job "release"); the usual way is the workflow_dispatch input below. See RELEASING.md.
     tags: [ '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]' ]
+  pull_request:
     # Website-only changes (alice.000.moe) don't need the full multi-platform build; pages.yml deploys them.
     # docs/game-sort-vndb-snapshot.json is left out on purpose: the Android catalog tests read it.
-    # Tag pushes ignore path filters, so pushing a release tag still builds and publishes.
-    paths-ignore:
-      - '**/*.md'
-      - '.github/FUNDING.yml'
-      - 'docs/.nojekyll'
-      - 'docs/CNAME'
-      - 'docs/index.html'
-      - 'docs/site.css'
-      - 'docs/site.js'
-      - 'docs/assets/**'
-      - 'docs/vendor/**'
-      - 'scripts/verify_site.py'
-  pull_request:
     paths-ignore:
       - '**/*.md'
       - '.github/FUNDING.yml'

@@ -1,6 +1,6 @@
 # 发版流程（RELEASING）
 
-AliceHub 的发布由 `.github/workflows/build.yml` 里的 `release` → `stores` → `site` 三个作业完成。平时的 PR / push 只构建、不发布。
+AliceHub 的发布由 `.github/workflows/build.yml` 里的 `release` → `stores` → `site` 三个作业完成。平时的 PR 只构建、不发布；合并到 `main` 的分支推送不会重复触发全平台构建（需要手动构建或发版时使用 `workflow_dispatch` 或推送 7 位 SHA 标签）。
 
 ## 一条命令发版
 
@@ -35,7 +35,7 @@ git tag "$(git rev-parse --short=7 HEAD)" && git push origin "$(git rev-parse --
 | `stores` | `release` 成功后 | 调用 `update-stores.yml`（`workflow_call`）同步自建软件源 |
 | `site` | `release` 成功后 | 触发 `pages.yml`（main）重新部署官网，并校验官网的资产匹配能找到新版本的每个平台 |
 
-PR 与普通 push 上 `release` / `stores` / `site` 为“跳过”，不会失败。GITHUB_TOKEN 创建的 Release / 标签不会触发其它工作流，所以 `stores` 和 `site` 由 `release` 显式调用；手动在网页上发布的 Release 仍会通过 `release: published` 触发 `update-stores.yml`。
+PR 与非发版手动触发（`release=false`）上 `release` / `stores` / `site` 为“跳过”，不会失败。GITHUB_TOKEN 创建的 Release / 标签不会触发其它工作流，所以 `stores` 和 `site` 由 `release` 显式调用；手动在网页上发布的 Release 仍会通过 `release: published` 触发 `update-stores.yml`。
 
 ## Release 资产（沿用既有命名）
 

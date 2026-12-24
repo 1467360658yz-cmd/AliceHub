@@ -159,6 +159,19 @@ class WorkflowValidationTests(unittest.TestCase):
                     checked += 1
         self.assertGreaterEqual(checked, 4)
 
+    def test_build_push_trigger_is_release_tags_only(self) -> None:
+        triggers = self.build_doc["on"] if "on" in self.build_doc else self.build_doc[True]
+        self.assertIsInstance(triggers, dict)
+        push = triggers["push"]
+        self.assertIsInstance(push, dict)
+        self.assertNotIn("branches", push)
+        self.assertNotIn("branches-ignore", push)
+        self.assertNotIn("paths", push)
+        self.assertNotIn("paths-ignore", push)
+        self.assertEqual(push.get("tags"), ["[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"])
+        self.assertIn("pull_request", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+
     def test_build_concurrency_keeps_release_runs_independent(self) -> None:
         concurrency = self.build_doc["concurrency"]
         group = " ".join(concurrency["group"].split())
