@@ -34,6 +34,8 @@
 
 **AliceHub** is an open-source launcher and game manager for running AliceSoft **System 1–4** titles natively on **Android, iOS / iPadOS, HarmonyOS NEXT, macOS (Apple Silicon / Intel), Windows x64, Nintendo Switch, PlayStation Vita, Linux, Steam Deck, and Web browsers (WebAssembly)**. Powered by SDL2 / SDL3 and WebAssembly, it runs games natively without Wine, Winlator, or x86 translation. **No game files are included** — please supply legally obtained game files; each game page also provides official store links to support the original releases.
 
+This project is for educational and discussion purposes only. It is independently developed by an individual and is not affiliated with the official developers. All related trademarks and copyrights belong to their respective official owners.
+
 ## Key Features
 
 - **Native three-engine runtime**: Bundles `system3-sdl2`, `xsystem35`, and `xsystem4` with no Wine or translation layer, automatically detecting the engine and multiple launch entries.
@@ -351,10 +353,18 @@ bash cmake/wasm/build.sh --package
 - [kichikuou/system3-sdl2](https://github.com/kichikuou/system3-sdl2) — Early System 1–3 runtime
 - [kichikuou/xsystem35-sdl2](https://github.com/kichikuou/xsystem35-sdl2) — System 3.x (`xsystem35`) engine
 - [kichikuou/xsystem4-android](https://github.com/kichikuou/xsystem4-android) — Original Android port framework
-- And all project contributors:
+- And every project contributor and sponsor:
+<p align="center">
 <a href="https://github.com/TomorrowX6/AliceHub/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=TomorrowX6/AliceHub&max=100&columns=12&anon=0" alt="Contributors" />
 </a>
+</p>
+
+<p align="center">
+  <a href="https://sponsors.000.moe/sponsors.svg">
+    <img src="https://sponsors.000.moe/sponsors.svg" alt="Sponsors" />
+  </a>
+</p>
 
 Licensed under [GNU GPL-2.0](xsystem4/COPYING) (see also [xsystem35/COPYING](xsystem35/COPYING)).
 

@@ -34,6 +34,8 @@
 
 **AliceHub** は、**Android・iOS / iPadOS・HarmonyOS NEXT・macOS（Apple Silicon / Intel）・Windows x64・Nintendo Switch・PlayStation Vita・Linux・Steam Deck・ブラウザ（WebAssembly）** でアリスソフトの **System 1–4** 作品をネイティブ実行・管理するオープンソースランチャーです。SDL2 / SDL3 と WebAssembly によりネイティブ動作し、Wine・Winlator・x86 変換は不要です。**アプリ本体にゲームデータは含まれません**。正規に入手したゲームファイルをご用意ください（各作品の詳細ページには公式ストアへの購入リンクも備えています）。
 
+本プロジェクトは学習および交流目的のみで公開されており、個人が独立して開発したものです。公式とは一切関係ありません。関連する商標および著作権はすべて公式に帰属します。
+
 ## 主な機能
 
 - **3 エンジンネイティブ実行**：`system3-sdl2`・`xsystem35`・`xsystem4` を内蔵し、Wine や変換レイヤー不要でエンジンと複数起動エントリを自動判別。
@@ -351,10 +353,18 @@ bash cmake/wasm/build.sh --package
 - [kichikuou/system3-sdl2](https://github.com/kichikuou/system3-sdl2) — 初期 System 1–3 ランタイム
 - [kichikuou/xsystem35-sdl2](https://github.com/kichikuou/xsystem35-sdl2) — System 3.x（`xsystem35`）エンジン
 - [kichikuou/xsystem4-android](https://github.com/kichikuou/xsystem4-android) — Android 移植基盤フレームワーク
-- およびプロジェクト貢献者の皆さま：
+- およびすべてのプロジェクト貢献者・スポンサーの皆さま：
+<p align="center">
 <a href="https://github.com/TomorrowX6/AliceHub/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=TomorrowX6/AliceHub&max=100&columns=12&anon=0" alt="Contributors" />
 </a>
+</p>
+
+<p align="center">
+  <a href="https://sponsors.000.moe/sponsors.svg">
+    <img src="https://sponsors.000.moe/sponsors.svg" alt="Sponsors" />
+  </a>
+</p>
 
 [GNU GPL-2.0](xsystem4/COPYING) ライセンスのもとで公開されています（あわせて [xsystem35/COPYING](xsystem35/COPYING) も参照）。
 
