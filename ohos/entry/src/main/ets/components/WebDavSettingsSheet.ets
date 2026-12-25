@@ -117,7 +117,9 @@ export struct WebDavSettingsSheet {
     this.tlsInsecure = same ? s.syncTlsInsecure === true : false;
     this.testStatus = '';
     this.testing = false;
-    this.editingProtocol = proto;
+    animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, () => {
+      this.editingProtocol = proto;
+    });
   }
 
   private resolvedAccent(): string {
@@ -161,7 +163,9 @@ export struct WebDavSettingsSheet {
       promptAction.showToast({ message: syncProtocolLabel(this.protocol) + ' 同步配置已保存' });
     }
     if (returnToList) {
-      this.editingProtocol = null;
+      animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, () => {
+        this.editingProtocol = null;
+      });
     }
   }
 
@@ -195,7 +199,9 @@ export struct WebDavSettingsSheet {
         screenInset: $screenInset,
         onBack: () => {
           if (this.editingProtocol !== null) {
-            this.editingProtocol = null;
+            animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, () => {
+              this.editingProtocol = null;
+            });
             this.refreshSavedSummary();
           } else {
             this.onClose();
@@ -203,9 +209,10 @@ export struct WebDavSettingsSheet {
         }
       })
 
-      Scroll() {
+      Stack({ alignContent: Alignment.Top }) {
         if (this.editingProtocol === null) {
-          Column({ space: 12 }) {
+          Scroll() {
+            Column({ space: 12 }) {
             Column({ space: 12 }) {
               Row({ space: 12 }) {
                 TonalIconBox({
@@ -304,8 +311,17 @@ export struct WebDavSettingsSheet {
           }
           .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 24 })
           .width('100%')
+          }
+          .align(Alignment.Top)
+          .width('100%')
+          .height('100%')
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+          .transition(
+            TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: -48 }))
+          )
         } else {
-          Column({ space: 12 }) {
+          Scroll() {
+            Column({ space: 12 }) {
             SectionHeader({
               headerTitle: '同步开关',
               accentHex: this.resolvedAccent(),
@@ -548,11 +564,19 @@ export struct WebDavSettingsSheet {
           }
           .padding({ left: this.screenInset, right: this.screenInset, top: 8, bottom: 24 })
           .width('100%')
+          }
+          .align(Alignment.Top)
+          .width('100%')
+          .height('100%')
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+          .transition(
+            TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 64 }))
+          )
         }
       }
-      .align(Alignment.Top)
       .layoutWeight(1)
       .width('100%')
+      .clip(true)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     }
     .width('100%')

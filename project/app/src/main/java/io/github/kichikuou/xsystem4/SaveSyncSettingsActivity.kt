@@ -8,12 +8,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -43,7 +45,11 @@ class SaveSyncSettingsActivity : ThemedActivity() {
 
     companion object {
         private const val STATE_EDITING_PROTOCOL = "STATE_SYNC_EDITING_PROTOCOL"
+        private const val ENTER_ANIM_DURATION_MS = 240L
+        private const val EXIT_ANIM_DURATION_MS = 180L
     }
+
+    private enum class TransitionDir { NONE, FORWARD, BACKWARD }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val trackedDialogs = mutableListOf<Dialog>()
@@ -119,7 +125,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             cancelActiveWork()
             dismissTrackedDialogs()
             editingProtocol = null
-            renderCurrentLevel()
+            renderCurrentLevel(TransitionDir.BACKWARD)
         } else {
             finish()
         }
@@ -150,16 +156,78 @@ class SaveSyncSettingsActivity : ThemedActivity() {
         trackedDialogs.clear()
     }
 
-    private fun renderCurrentLevel() {
-        contentHost.removeAllViews()
+    private fun shouldAnimateTransitions(): Boolean {
+        if (contentHost.width <= 0) return false
+        return try {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun clearIdsForExit(view: View) {
+        view.id = View.NO_ID
+        view.isClickable = false
+        view.isFocusable = false
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                clearIdsForExit(view.getChildAt(i))
+            }
+        }
+    }
+
+    private fun renderCurrentLevel(dir: TransitionDir = TransitionDir.NONE) {
         val proto = editingProtocol
-        if (proto == null) {
+        val incoming: View = if (proto == null) {
             title = getString(R.string.settings_webdav_sync)
-            contentHost.addView(buildProtocolListView())
+            buildProtocolListView()
         } else {
             title = "${proto.displayName} · ${getString(R.string.settings_webdav_sync)}"
-            contentHost.addView(buildProtocolConfigView(proto))
+            buildProtocolConfigView(proto)
         }
+
+        val outgoing = if (contentHost.childCount > 0) contentHost.getChildAt(contentHost.childCount - 1) else null
+        if (dir == TransitionDir.NONE || outgoing == null || !shouldAnimateTransitions()) {
+            for (i in 0 until contentHost.childCount) {
+                contentHost.getChildAt(i).animate().cancel()
+            }
+            contentHost.removeAllViews()
+            contentHost.addView(incoming)
+            return
+        }
+
+        // Remove any older already-exiting ghost layers before starting the new transition.
+        while (contentHost.childCount > 1) {
+            val stale = contentHost.getChildAt(0)
+            stale.animate().cancel()
+            contentHost.removeViewAt(0)
+        }
+        outgoing.animate().cancel()
+        clearIdsForExit(outgoing)
+
+        val rtlSign = if (contentHost.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1f else 1f
+        val width = contentHost.width.toFloat()
+        val enterOffset = (if (dir == TransitionDir.FORWARD) width * 0.26f else -width * 0.22f) * rtlSign
+        val exitOffset = (if (dir == TransitionDir.FORWARD) -width * 0.20f else width * 0.24f) * rtlSign
+
+        incoming.alpha = 0f
+        incoming.translationX = enterOffset
+        contentHost.addView(incoming)
+
+        outgoing.animate()
+            .alpha(0f)
+            .translationX(exitOffset)
+            .setDuration(EXIT_ANIM_DURATION_MS)
+            .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f))
+            .withEndAction { contentHost.removeView(outgoing) }
+            .start()
+
+        incoming.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .setDuration(ENTER_ANIM_DURATION_MS)
+            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+            .start()
     }
 
     private fun protocolColor(p: SyncProtocol): Int = when (p) {
@@ -330,7 +398,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             row.addView(chevron)
             row.setOnClickListener {
                 editingProtocol = proto
-                renderCurrentLevel()
+                renderCurrentLevel(TransitionDir.FORWARD)
             }
             protocolCard.addView(row)
         }
@@ -940,14 +1008,14 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                 WebDavSaveSync.saveConfig(this, draft)
             }
             editingProtocol = null
-            renderCurrentLevel()
+            renderCurrentLevel(TransitionDir.BACKWARD)
         }
 
         btnClear?.setOnClickListener {
             cancelActiveWork()
             WebDavSaveSync.clearConfig(this)
             editingProtocol = null
-            renderCurrentLevel()
+            renderCurrentLevel(TransitionDir.BACKWARD)
         }
 
         return ScrollView(this).apply {

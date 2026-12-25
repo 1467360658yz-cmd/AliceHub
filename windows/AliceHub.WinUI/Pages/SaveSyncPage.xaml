@@ -16,6 +16,9 @@
 
             <!-- Level 1: Protocol Selection -->
             <Border x:Name="ProtocolListCard" Style="{StaticResource HubCard}">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="ProtocolListSlide" />
+                </Border.RenderTransform>
                 <StackPanel Spacing="10">
                     <TextBlock x:Name="SyncProtocolHeader" FontSize="12" FontWeight="SemiBold"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -177,6 +180,9 @@
 
             <!-- Level 2: Protocol Connection Configuration -->
             <Border x:Name="ProtocolConfigCard" Style="{StaticResource HubCard}" Visibility="Collapsed">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="ProtocolConfigSlide" />
+                </Border.RenderTransform>
                 <StackPanel Spacing="10">
                     <ToggleSwitch x:Name="WebDavEnabled" />
                     <TextBox x:Name="WebDavServer" />

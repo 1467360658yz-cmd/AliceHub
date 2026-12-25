@@ -1,6 +1,8 @@
 using AliceHub.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace AliceHub.WinUI.Pages;
 
@@ -8,6 +10,7 @@ public sealed partial class SaveSyncPage : Page
 {
     private SyncProtocol? _editingProtocol;
     private Func<string, string>? _status;
+    private Storyboard? _transitionStoryboard;
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
 
     public SaveSyncPage()
@@ -50,7 +53,38 @@ public sealed partial class SaveSyncPage : Page
         WebDavStatus.Text = _status?.Invoke(lang) ?? "";
     }
 
-    private void RenderCurrentLevel()
+    private void PlaySlideIn(UIElement target, TranslateTransform transform, int direction)
+    {
+        _transitionStoryboard?.Stop();
+        if (direction == 0)
+        {
+            target.Opacity = 1;
+            transform.X = 0;
+            return;
+        }
+
+        target.Opacity = 0;
+        transform.X = direction > 0 ? 40 : -40;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = new Duration(TimeSpan.FromMilliseconds(220));
+
+        var slide = new DoubleAnimation { To = 0, Duration = duration, EasingFunction = ease };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, nameof(TranslateTransform.X));
+
+        var fade = new DoubleAnimation { From = 0, To = 1, Duration = duration, EasingFunction = ease };
+        Storyboard.SetTarget(fade, target);
+        Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
+
+        var sb = new Storyboard();
+        sb.Children.Add(slide);
+        sb.Children.Add(fade);
+        _transitionStoryboard = sb;
+        sb.Begin();
+    }
+
+    private void RenderCurrentLevel(int transitionDirection = 0)
     {
         string lang = Lang;
         if (_editingProtocol is null)
@@ -59,6 +93,7 @@ public sealed partial class SaveSyncPage : Page
             ProtocolListCard.Visibility = Visibility.Visible;
             ProtocolConfigCard.Visibility = Visibility.Collapsed;
             UpdateProtocolBadges(lang);
+            PlaySlideIn(ProtocolListCard, ProtocolListSlide, transitionDirection);
             return;
         }
 
@@ -66,6 +101,7 @@ public sealed partial class SaveSyncPage : Page
         HeaderTitle.Text = $"{SyncProtocolInfo.DisplayName(proto)} · {WebDavText.Title}";
         ProtocolListCard.Visibility = Visibility.Collapsed;
         ProtocolConfigCard.Visibility = Visibility.Visible;
+        PlaySlideIn(ProtocolConfigCard, ProtocolConfigSlide, transitionDirection);
 
         WebDavServer.Header = proto switch
         {
@@ -126,7 +162,7 @@ public sealed partial class SaveSyncPage : Page
             _editingProtocol = null;
             _status = null;
             WebDavStatus.Text = "";
-            RenderCurrentLevel();
+            RenderCurrentLevel(-1);
         }
         else
         {
@@ -157,7 +193,7 @@ public sealed partial class SaveSyncPage : Page
         WebDavSmbDomain.Text = same ? (prefs.SmbDomain ?? "") : "";
         WebDavSshKey.Text = "";
         WebDavTlsInsecure.IsChecked = same && prefs.TlsInsecure;
-        RenderCurrentLevel();
+        RenderCurrentLevel(1);
 
         WebDavSave.IsEnabled = WebDavTest.IsEnabled = false;
         try
@@ -210,7 +246,7 @@ public sealed partial class SaveSyncPage : Page
             _editingProtocol = null;
             _status = null;
             WebDavStatus.Text = "";
-            RenderCurrentLevel();
+            RenderCurrentLevel(-1);
             App.MainAppWindow?.ShowBanner(Strings.T(Lang, "存档同步设置已保存。", "Save sync settings saved.", "セーブ同期設定を保存しました。"));
         }
         catch (Exception ex) { SetStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }

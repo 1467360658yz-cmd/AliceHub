@@ -122,6 +122,14 @@ Kirigami.ScrollablePage {
             }
         }
         editingProto = proto
+        playLevelTransition(true)
+    }
+
+    function playLevelTransition(forward) {
+        levelTransition.stop()
+        contentSlide.x = forward ? Kirigami.Units.gridUnit * 2.5 : -Kirigami.Units.gridUnit * 2.5
+        contentColumn.opacity = 0
+        levelTransition.start()
     }
 
     function assembleServerUrl() {
@@ -189,6 +197,7 @@ Kirigami.ScrollablePage {
                 if (page.editingProto !== "") {
                     page.editingProto = ""
                     page.loadSummary()
+                    page.playLevelTransition(false)
                 } else {
                     applicationWindow().pageStack.layers.pop()
                 }
@@ -196,8 +205,28 @@ Kirigami.ScrollablePage {
         }
     ]
 
+    ParallelAnimation {
+        id: levelTransition
+        NumberAnimation {
+            target: contentSlide
+            property: "x"
+            to: 0
+            duration: Kirigami.Units.longDuration
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: contentColumn
+            property: "opacity"
+            to: 1
+            duration: Kirigami.Units.longDuration
+            easing.type: Easing.OutCubic
+        }
+    }
+
     ColumnLayout {
+        id: contentColumn
         spacing: Kirigami.Units.largeSpacing
+        transform: Translate { id: contentSlide; x: 0 }
 
         Kirigami.Heading {
             visible: page.editingProto === ""
