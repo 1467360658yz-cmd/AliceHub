@@ -1,233 +1,72 @@
 package io.github.kichikuou.xsystem4
 
 import android.app.AlertDialog
-import android.app.Dialog
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.PathInterpolator
 import android.widget.Button
 import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Two-level secondary settings screen for multi-protocol save sync
- * (SMB / SFTP / WebDAV / FTP(S) / NFS).
- *
- * Level 1 lists the 5 protocols; tapping a protocol drills into Level 2
- * to configure toggles, server credentials, and run test/sync actions.
- */
+private const val EXTRA_PROTOCOL = "sync_protocol"
+
+// Keep the picker on the back stack. Both navigation steps then use the same
+// system window transition, including the action bar and gesture back preview.
 class SaveSyncSettingsActivity : ThemedActivity() {
-
-    companion object {
-        private const val STATE_EDITING_PROTOCOL = "STATE_SYNC_EDITING_PROTOCOL"
-        private const val ENTER_ANIM_DURATION_MS = 240L
-        private const val EXIT_ANIM_DURATION_MS = 180L
-    }
-
-    private enum class TransitionDir { NONE, FORWARD, BACKWARD }
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val trackedDialogs = mutableListOf<Dialog>()
-    private lateinit var contentHost: FrameLayout
-    private var editingProtocol: SyncProtocol? = null
-    private var activeJob: Job? = null
-    private var activeCancel: WebDavCancelHandle? = null
-    private var backInvokedCallback: Any? = null
+    private val statusBadges = mutableMapOf<SyncProtocol, TextView>()
+    private var openingProtocol = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.setDisplayHomeAsUpEnabled(true)
-
-        contentHost = FrameLayout(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(getColor(R.color.ui_bg))
-        }
-        setContentView(contentHost)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cb = OnBackInvokedCallback { handleBackNavigation() }
-            backInvokedCallback = cb
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                cb
-            )
-        }
-
-        val savedProto = savedInstanceState?.getString(STATE_EDITING_PROTOCOL)
-        editingProtocol = savedProto?.let { SyncProtocol.fromId(it) }
-        renderCurrentLevel()
+        setContentView(buildProtocolListView())
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        editingProtocol?.let { outState.putString(STATE_EDITING_PROTOCOL, it.id) }
-    }
-
-    override fun onDestroy() {
-        cancelActiveWork()
-        dismissTrackedDialogs()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            (backInvokedCallback as? OnBackInvokedCallback)?.let {
-                try {
-                    onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
-                } catch (_: Throwable) {
-                }
+    override fun onResume() {
+        super.onResume()
+        openingProtocol = false
+        // Save, clear and Sync now can all change the badge. Keep the existing
+        // rows and scroll position when returning from the protocol screen.
+        val saved = WebDavSaveSync.loadConfigSummary(this)
+        for ((proto, badge) in statusBadges) {
+            if (saved.isConfigured && saved.protocol == proto) {
+                badge.setText(when {
+                    !saved.enabled -> R.string.webdav_status_disabled
+                    saved.autoSync -> R.string.webdav_status_auto
+                    else -> R.string.webdav_status_manual
+                })
+                badge.visibility = View.VISIBLE
+            } else {
+                badge.visibility = View.GONE
             }
-            backInvokedCallback = null
         }
-        scope.cancel()
-        super.onDestroy()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         if (item.itemId == android.R.id.home) {
-            handleBackNavigation()
+            finish()
             return true
         }
         return super.onOptionsItemSelected(item)
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        handleBackNavigation()
-    }
-
-    internal fun handleBackNavigation() {
-        if (editingProtocol != null) {
-            cancelActiveWork()
-            dismissTrackedDialogs()
-            editingProtocol = null
-            renderCurrentLevel(TransitionDir.BACKWARD)
-        } else {
-            finish()
-        }
-    }
-
-    private fun cancelActiveWork() {
-        activeCancel?.cancel()
-        activeCancel = null
-        activeJob?.cancel()
-        activeJob = null
-    }
-
-    private fun trackDialog(dlg: Dialog) {
-        HighRefreshRate.apply(dlg)
-        trackedDialogs.removeAll { !it.isShowing }
-        trackedDialogs.add(dlg)
-    }
-
-    private fun dismissTrackedDialogs() {
-        for (dlg in trackedDialogs.toList()) {
-            if (dlg.isShowing) {
-                try {
-                    dlg.dismiss()
-                } catch (_: Throwable) {
-                }
-            }
-        }
-        trackedDialogs.clear()
-    }
-
-    private fun shouldAnimateTransitions(): Boolean {
-        if (contentHost.width <= 0) return false
-        return try {
-            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-        } catch (_: Throwable) {
-            true
-        }
-    }
-
-    private fun clearIdsForExit(view: View) {
-        view.id = View.NO_ID
-        view.isClickable = false
-        view.isFocusable = false
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                clearIdsForExit(view.getChildAt(i))
-            }
-        }
-    }
-
-    private fun renderCurrentLevel(dir: TransitionDir = TransitionDir.NONE) {
-        val proto = editingProtocol
-        val incoming: View = if (proto == null) {
-            title = getString(R.string.settings_webdav_sync)
-            buildProtocolListView()
-        } else {
-            title = "${proto.displayName} · ${getString(R.string.settings_webdav_sync)}"
-            buildProtocolConfigView(proto)
-        }
-
-        val outgoing = if (contentHost.childCount > 0) contentHost.getChildAt(contentHost.childCount - 1) else null
-        if (dir == TransitionDir.NONE || outgoing == null || !shouldAnimateTransitions()) {
-            for (i in 0 until contentHost.childCount) {
-                contentHost.getChildAt(i).animate().cancel()
-            }
-            contentHost.removeAllViews()
-            contentHost.addView(incoming)
-            return
-        }
-
-        // Remove any older already-exiting ghost layers before starting the new transition.
-        while (contentHost.childCount > 1) {
-            val stale = contentHost.getChildAt(0)
-            stale.animate().cancel()
-            contentHost.removeViewAt(0)
-        }
-        outgoing.animate().cancel()
-        clearIdsForExit(outgoing)
-
-        val rtlSign = if (contentHost.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1f else 1f
-        val width = contentHost.width.toFloat()
-        val enterOffset = (if (dir == TransitionDir.FORWARD) width * 0.26f else -width * 0.22f) * rtlSign
-        val exitOffset = (if (dir == TransitionDir.FORWARD) -width * 0.20f else width * 0.24f) * rtlSign
-
-        incoming.alpha = 0f
-        incoming.translationX = enterOffset
-        contentHost.addView(incoming)
-
-        outgoing.animate()
-            .alpha(0f)
-            .translationX(exitOffset)
-            .setDuration(EXIT_ANIM_DURATION_MS)
-            .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f))
-            .withEndAction { contentHost.removeView(outgoing) }
-            .start()
-
-        incoming.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .setDuration(ENTER_ANIM_DURATION_MS)
-            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
-            .start()
     }
 
     private fun protocolColor(p: SyncProtocol): Int = when (p) {
@@ -256,7 +95,6 @@ class SaveSyncSettingsActivity : ThemedActivity() {
 
     private fun buildProtocolListView(): View {
         val accent = UiKit.primaryColor(this)
-        val saved = WebDavSaveSync.loadConfigSummary(this)
         val padH = resources.getDimensionPixelSize(R.dimen.ui_screen_padding_h)
 
         val container = LinearLayout(this).apply {
@@ -344,33 +182,27 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(getColor(R.color.ui_text_primary))
             })
-            if (saved.isConfigured && saved.protocol == proto) {
-                val statusRes = when {
-                    !saved.enabled -> R.string.webdav_status_disabled
-                    saved.autoSync -> R.string.webdav_status_auto
-                    else -> R.string.webdav_status_manual
+            titleRow.addView(TextView(this).apply {
+                visibility = View.GONE
+                statusBadges[proto] = this
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(activeBadgeFg)
+                setPadding(
+                    UiKit.dpInt(this@SaveSyncSettingsActivity, 7),
+                    UiKit.dpInt(this@SaveSyncSettingsActivity, 2),
+                    UiKit.dpInt(this@SaveSyncSettingsActivity, 7),
+                    UiKit.dpInt(this@SaveSyncSettingsActivity, 2)
+                )
+                background = GradientDrawable().apply {
+                    setColor(activeBadgeBg)
+                    cornerRadius = UiKit.dpInt(this@SaveSyncSettingsActivity, 99).toFloat()
                 }
-                titleRow.addView(TextView(this).apply {
-                    setText(statusRes)
-                    textSize = 11f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(activeBadgeFg)
-                    setPadding(
-                        UiKit.dpInt(this@SaveSyncSettingsActivity, 7),
-                        UiKit.dpInt(this@SaveSyncSettingsActivity, 2),
-                        UiKit.dpInt(this@SaveSyncSettingsActivity, 7),
-                        UiKit.dpInt(this@SaveSyncSettingsActivity, 2)
-                    )
-                    background = GradientDrawable().apply {
-                        setColor(activeBadgeBg)
-                        cornerRadius = UiKit.dpInt(this@SaveSyncSettingsActivity, 99).toFloat()
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { marginStart = UiKit.dpInt(this@SaveSyncSettingsActivity, 8) }
-                })
-            }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = UiKit.dpInt(this@SaveSyncSettingsActivity, 8) }
+            })
             col.addView(titleRow)
             col.addView(TextView(this).apply {
                 setText(protocolDescRes(proto))
@@ -397,8 +229,10 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             row.addView(col)
             row.addView(chevron)
             row.setOnClickListener {
-                editingProtocol = proto
-                renderCurrentLevel(TransitionDir.FORWARD)
+                if (openingProtocol || isFinishing) return@setOnClickListener
+                openingProtocol = true
+                startActivity(Intent(this, SaveSyncProtocolActivity::class.java)
+                    .putExtra(EXTRA_PROTOCOL, proto.id))
             }
             protocolCard.addView(row)
         }
@@ -406,9 +240,52 @@ class SaveSyncSettingsActivity : ThemedActivity() {
         container.addView(protocolCard)
 
         return ScrollView(this).apply {
+            setBackgroundColor(getColor(R.color.ui_bg))
             isFillViewport = true
             addView(container)
         }
+    }
+}
+
+class SaveSyncProtocolActivity : ThemedActivity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var activeCancel: WebDavCancelHandle? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val protocolId = intent.getStringExtra(EXTRA_PROTOCOL)
+        val proto = SyncProtocol.UI_ORDER.firstOrNull { it.id == protocolId }
+        if (proto == null) {
+            finish()
+            return
+        }
+        actionBar?.setDisplayHomeAsUpEnabled(true)
+        title = "${proto.displayName} · ${getString(R.string.settings_webdav_sync)}"
+        setContentView(buildProtocolConfigView(proto))
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == android.R.id.home) {
+            finish()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    override fun onPause() {
+        if (isFinishing) cancelActiveWork()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        cancelActiveWork()
+        super.onDestroy()
+    }
+
+    private fun cancelActiveWork() {
+        activeCancel?.cancel()
+        activeCancel = null
+        scope.cancel()
     }
 
     private fun buildProtocolConfigView(proto: SyncProtocol): View {
@@ -421,7 +298,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(padH, UiKit.dpInt(this@SaveSyncSettingsActivity, 12), padH, UiKit.dpInt(this@SaveSyncSettingsActivity, 28))
+            setPadding(padH, UiKit.dpInt(this@SaveSyncProtocolActivity, 12), padH, UiKit.dpInt(this@SaveSyncProtocolActivity, 28))
         }
 
         fun makeCard(): LinearLayout = LinearLayout(this).apply {
@@ -431,7 +308,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = UiKit.dpInt(this@SaveSyncSettingsActivity, 12) }
+            ).apply { bottomMargin = UiKit.dpInt(this@SaveSyncProtocolActivity, 12) }
         }
 
         fun makeFieldLabel(textRes: Int, isFirst: Boolean = false): TextView = TextView(this).apply {
@@ -463,12 +340,12 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, UiKit.dpInt(this@SaveSyncSettingsActivity, 4), 0, UiKit.dpInt(this@SaveSyncSettingsActivity, 4))
+                setPadding(0, UiKit.dpInt(this@SaveSyncProtocolActivity, 4), 0, UiKit.dpInt(this@SaveSyncProtocolActivity, 4))
             }
             val textCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = UiKit.dpInt(this@SaveSyncSettingsActivity, 12)
+                    marginEnd = UiKit.dpInt(this@SaveSyncProtocolActivity, 12)
                 }
             }
             textCol.addView(TextView(this).apply {
@@ -518,7 +395,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = UiKit.dpInt(this@SaveSyncSettingsActivity, 4) }
+            ).apply { marginEnd = UiKit.dpInt(this@SaveSyncProtocolActivity, 4) }
         }
         fun refreshGamesValue() {
             gamesValueView.text = if (syncAllGames) {
@@ -533,15 +410,15 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             id = R.id.row_webdav_games
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = UiKit.dpInt(this@SaveSyncSettingsActivity, 44)
-            setPadding(0, UiKit.dpInt(this@SaveSyncSettingsActivity, 6), 0, UiKit.dpInt(this@SaveSyncSettingsActivity, 6))
+            minimumHeight = UiKit.dpInt(this@SaveSyncProtocolActivity, 44)
+            setPadding(0, UiKit.dpInt(this@SaveSyncProtocolActivity, 6), 0, UiKit.dpInt(this@SaveSyncProtocolActivity, 6))
             setBackgroundResource(R.drawable.bg_row_action)
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = UiKit.dpInt(this@SaveSyncSettingsActivity, 2) }
+            ).apply { topMargin = UiKit.dpInt(this@SaveSyncProtocolActivity, 2) }
         }
         gamesRow.addView(TextView(this).apply {
             setText(R.string.webdav_sync_games)
@@ -549,7 +426,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(getColor(R.color.ui_text_primary))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiKit.dpInt(this@SaveSyncSettingsActivity, 8)
+                marginEnd = UiKit.dpInt(this@SaveSyncProtocolActivity, 8)
             }
         })
         gamesRow.addView(gamesValueView)
@@ -557,8 +434,8 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             setImageResource(R.drawable.ic_chevron_right)
             imageTintList = ColorStateList.valueOf(getColor(R.color.ui_text_tertiary))
             layoutParams = LinearLayout.LayoutParams(
-                UiKit.dpInt(this@SaveSyncSettingsActivity, 18),
-                UiKit.dpInt(this@SaveSyncSettingsActivity, 18)
+                UiKit.dpInt(this@SaveSyncProtocolActivity, 18),
+                UiKit.dpInt(this@SaveSyncProtocolActivity, 18)
             )
         })
         optionsCard.addView(gamesRow)
@@ -612,12 +489,12 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             val togglePassBtn = TextView(this).apply {
                 setText(R.string.webdav_show_password)
                 textSize = 12.5f
-                setTextColor(UiKit.accentOnSurface(this@SaveSyncSettingsActivity, accent))
+                setTextColor(UiKit.accentOnSurface(this@SaveSyncProtocolActivity, accent))
                 setPadding(
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 10),
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 8),
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 4),
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 8)
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 10),
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 8),
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 4),
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 8)
                 )
                 setOnClickListener {
                     passwordVisible = !passwordVisible
@@ -683,12 +560,12 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             val clearBtn = TextView(this).apply {
                 setText(R.string.sync_ssh_key_clear)
                 textSize = 12f
-                setTextColor(UiKit.accentOnSurface(this@SaveSyncSettingsActivity, accent))
+                setTextColor(UiKit.accentOnSurface(this@SaveSyncProtocolActivity, accent))
                 setPadding(
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 8),
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 4),
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 8),
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 4),
                     0,
-                    UiKit.dpInt(this@SaveSyncSettingsActivity, 4)
+                    UiKit.dpInt(this@SaveSyncProtocolActivity, 4)
                 )
                 setOnClickListener { keyEdit.setText("") }
             }
@@ -750,7 +627,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
             UiKit.styleTonalAccentButton(this, accent)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = UiKit.dpInt(this@SaveSyncSettingsActivity, 10)
+                marginEnd = UiKit.dpInt(this@SaveSyncProtocolActivity, 10)
             }
         }
         val btnSyncNow = Button(this, null, 0).apply {
@@ -786,7 +663,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = UiKit.dpInt(this@SaveSyncSettingsActivity, 10) }
+            ).apply { topMargin = UiKit.dpInt(this@SaveSyncProtocolActivity, 10) }
         }
         actionsCard.addView(btnSave)
 
@@ -805,12 +682,12 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                 setTextColor(getColor(R.color.tone_danger_fg))
                 background = GradientDrawable().apply {
                     setColor(getColor(R.color.tone_danger_bg))
-                    cornerRadius = UiKit.dpInt(this@SaveSyncSettingsActivity, 14).toFloat()
+                    cornerRadius = UiKit.dpInt(this@SaveSyncProtocolActivity, 14).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = UiKit.dpInt(this@SaveSyncSettingsActivity, 10) }
+                ).apply { topMargin = UiKit.dpInt(this@SaveSyncProtocolActivity, 10) }
             }
             actionsCard.addView(btnClear)
         }
@@ -822,7 +699,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = UiKit.dpInt(this@SaveSyncSettingsActivity, 10) }
+            ).apply { topMargin = UiKit.dpInt(this@SaveSyncProtocolActivity, 10) }
         }
         actionsCard.addView(statusView)
         root.addView(actionsCard)
@@ -877,7 +754,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                 val keys = withContext(Dispatchers.IO) {
                     WebDavSaveSync.availableGameKeys(applicationContext, selectedGames)
                 }
-                if (isFinishing || isDestroyed || editingProtocol != proto) return@launch
+                if (isFinishing || isDestroyed) return@launch
                 if (keys.isEmpty()) {
                     showStatus(getString(R.string.webdav_no_games_available))
                     return@launch
@@ -886,7 +763,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                 val checked = BooleanArray(keys.size) { idx ->
                     syncAllGames || selectedGames.contains(keys[idx])
                 }
-                val picker = AlertDialog.Builder(this@SaveSyncSettingsActivity)
+                val picker = AlertDialog.Builder(this@SaveSyncProtocolActivity)
                     .setTitle(R.string.webdav_select_games_title)
                     .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
                         checked[which] = isChecked
@@ -914,7 +791,8 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                     .create()
                 picker.show()
                 UiKit.tintAlertDialog(picker, accent)
-                trackDialog(picker)
+                HighRefreshRate.apply(picker)
+                trackHostedDialog(picker)
             }
         }
 
@@ -926,7 +804,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             }
             setBusy(true)
             showStatus(getString(R.string.webdav_testing))
-            activeJob = scope.launch {
+            scope.launch {
                 val err = withContext(Dispatchers.IO) {
                     try {
                         WebDavSaveSync.testConnection(draft)
@@ -935,7 +813,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                         t.message ?: t.javaClass.simpleName
                     }
                 }
-                if (isFinishing || isDestroyed || editingProtocol != proto) return@launch
+                if (isFinishing || isDestroyed) return@launch
                 setBusy(false)
                 if (err == null) {
                     showStatus(getString(R.string.webdav_test_ok))
@@ -964,7 +842,7 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             showStatus(getString(R.string.webdav_syncing))
             val cancelHandle = WebDavCancelHandle()
             activeCancel = cancelHandle
-            activeJob = scope.launch {
+            scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     try {
                         Result.success(
@@ -980,11 +858,11 @@ class SaveSyncSettingsActivity : ThemedActivity() {
                     }
                 }
                 if (activeCancel === cancelHandle) activeCancel = null
-                if (isFinishing || isDestroyed || editingProtocol != proto) return@launch
+                if (isFinishing || isDestroyed) return@launch
                 setBusy(false)
                 result.fold(
                     onSuccess = { summary ->
-                        showStatus(WebDavSettingsDialog.formatSummary(this@SaveSyncSettingsActivity, summary))
+                        showStatus(WebDavSettingsDialog.formatSummary(this@SaveSyncProtocolActivity, summary))
                     },
                     onFailure = { err ->
                         showStatus(
@@ -1007,18 +885,16 @@ class SaveSyncSettingsActivity : ThemedActivity() {
             } else {
                 WebDavSaveSync.saveConfig(this, draft)
             }
-            editingProtocol = null
-            renderCurrentLevel(TransitionDir.BACKWARD)
+            finish()
         }
 
         btnClear?.setOnClickListener {
-            cancelActiveWork()
             WebDavSaveSync.clearConfig(this)
-            editingProtocol = null
-            renderCurrentLevel(TransitionDir.BACKWARD)
+            finish()
         }
 
         return ScrollView(this).apply {
+            setBackgroundColor(getColor(R.color.ui_bg))
             isFillViewport = true
             addView(root)
         }

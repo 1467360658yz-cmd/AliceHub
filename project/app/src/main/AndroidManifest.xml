@@ -198,6 +198,13 @@
             android:exported="false">
         </activity>
 
+        <activity android:name="io.github.kichikuou.xsystem4.SaveSyncProtocolActivity"
+            android:label="@string/settings_webdav_sync"
+            android:parentActivityName="io.github.kichikuou.xsystem4.SaveSyncSettingsActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:exported="false">
+        </activity>
+
         <activity android:name="io.github.kichikuou.xsystem4.DeveloperSettingsActivity"
             android:label="@string/action_developer_settings"
             android:parentActivityName="io.github.kichikuou.xsystem4.SettingsActivity"

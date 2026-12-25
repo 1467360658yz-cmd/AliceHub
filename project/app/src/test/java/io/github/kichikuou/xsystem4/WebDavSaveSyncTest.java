@@ -23,6 +23,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
+import org.robolectric.fakes.RoboMenuItem;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowLooper;
 
@@ -59,6 +60,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
 import static org.robolectric.Shadows.shadowOf;
@@ -520,6 +522,27 @@ public class WebDavSaveSyncTest {
         assertFalse(writeRan.get());
     }
 
+    private ActivityController<SaveSyncProtocolActivity> openProtocol(
+            SaveSyncSettingsActivity list, SyncProtocol protocol) {
+        ViewGroup picker = list.findViewById(R.id.sync_protocol_picker);
+        // Protocol rows alternate with dividers.
+        picker.getChildAt(2 * SyncProtocol.UI_ORDER.indexOf(protocol)).performClick();
+        Intent launch = shadowOf(list).getNextStartedActivity();
+        assertNotNull(launch);
+        assertEquals(SaveSyncProtocolActivity.class.getName(), launch.getComponent().getClassName());
+        assertEquals(0, launch.getFlags() & Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        assertSame(picker, list.findViewById(R.id.sync_protocol_picker));
+        assertNull(list.findViewById(R.id.btn_webdav_save));
+
+        ActivityController<SaveSyncProtocolActivity> detail =
+                Robolectric.buildActivity(SaveSyncProtocolActivity.class, launch).create().start().resume();
+        assertEquals(protocol.getDisplayName() + " · " + list.getString(R.string.settings_webdav_sync),
+                detail.get().getTitle());
+        assertNull(detail.get().findViewById(R.id.sync_protocol_picker));
+        assertNotNull(detail.get().findViewById(R.id.btn_webdav_save));
+        return detail;
+    }
+
     @Test
     public void webDavSettingsDialogButtonsCenteredAndGameRowPresent() {
         SettingsActivity settings = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
@@ -532,15 +555,12 @@ public class WebDavSaveSyncTest {
         assertNotNull("Expected SaveSyncSettingsActivity to be launched", started);
         assertEquals(SaveSyncSettingsActivity.class.getName(), started.getComponent().getClassName());
 
-        SaveSyncSettingsActivity syncActivity = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
+        SaveSyncSettingsActivity list = Robolectric.buildActivity(SaveSyncSettingsActivity.class, started)
                 .create().start().resume().get();
-        ViewGroup picker = syncActivity.findViewById(R.id.sync_protocol_picker);
+        ViewGroup picker = list.findViewById(R.id.sync_protocol_picker);
         assertNotNull("Expected Level 1 5-protocol picker", picker);
-        assertNull("Expected Level 2 buttons hidden on Level 1", syncActivity.findViewById(R.id.btn_webdav_test));
-
-        // Drill into Level 2 (WebDAV = index 4: 0=SMB, 1=div, 2=SFTP, 3=div, 4=WebDAV)
-        picker.getChildAt(4).performClick();
-        ShadowLooper.idleMainLooper();
+        assertNull("Expected Level 2 buttons hidden on Level 1", list.findViewById(R.id.btn_webdav_test));
+        SaveSyncProtocolActivity syncActivity = openProtocol(list, SyncProtocol.WEBDAV).get();
 
         Button btnTest = syncActivity.findViewById(R.id.btn_webdav_test);
         Button btnSync = syncActivity.findViewById(R.id.btn_webdav_sync_now);
@@ -559,17 +579,70 @@ public class WebDavSaveSyncTest {
         // Back from Level 2 returns to Level 1 protocol picker
         syncActivity.onBackPressed();
         ShadowLooper.idleMainLooper();
-        assertNotNull("Expected Level 1 protocol picker after back", syncActivity.findViewById(R.id.sync_protocol_picker));
+        assertTrue(syncActivity.isFinishing());
+        assertFalse(list.isFinishing());
+        assertSame(picker, list.findViewById(R.id.sync_protocol_picker));
+    }
+
+    @Test
+    public void protocolNavigationRejectsDoubleTapAndRestoresDetailAfterRecreation() {
+        ActivityController<SaveSyncSettingsActivity> list =
+                Robolectric.buildActivity(SaveSyncSettingsActivity.class).create().start().resume();
+        ViewGroup picker = list.get().findViewById(R.id.sync_protocol_picker);
+        for (SyncProtocol protocol : SyncProtocol.UI_ORDER) {
+            ActivityController<SaveSyncProtocolActivity> detail = openProtocol(list.get(), protocol);
+            picker.getChildAt(0).performClick();
+            assertNull("A second tap must not stack another detail", shadowOf(list.get()).getNextStartedActivity());
+            list.pause();
+            if (protocol == SyncProtocol.FTP) {
+                CharSequence title = detail.get().getTitle();
+                detail.recreate();
+                assertEquals(title, detail.get().getTitle());
+                assertNotNull(detail.get().findViewById(R.id.btn_webdav_save));
+            }
+            assertTrue(detail.get().onOptionsItemSelected(new RoboMenuItem(android.R.id.home)));
+            assertTrue(detail.get().isFinishing());
+            detail.pause().stop().destroy();
+            list.resume();
+            assertSame(picker, list.get().findViewById(R.id.sync_protocol_picker));
+        }
+        list.pause().stop().destroy();
+    }
+
+    @Test
+    public void savingAndClearingRefreshStatusWithoutReplacingPicker() {
+        ActivityController<SaveSyncSettingsActivity> list =
+                Robolectric.buildActivity(SaveSyncSettingsActivity.class).create().start().resume();
+        ViewGroup picker = list.get().findViewById(R.id.sync_protocol_picker);
+        WebDavSaveSync.INSTANCE.saveConfig(context, testConfig(true));
+        ActivityController<SaveSyncProtocolActivity> detail = openProtocol(list.get(), SyncProtocol.WEBDAV);
+        list.pause();
+        detail.get().findViewById(R.id.btn_webdav_save).performClick();
+        assertTrue(detail.get().isFinishing());
+        detail.pause().stop().destroy();
+        list.resume();
+
+        ArrayList<View> badges = new ArrayList<>();
+        picker.findViewsWithText(badges, list.get().getString(R.string.webdav_status_auto), View.FIND_VIEWS_WITH_TEXT);
+        assertEquals(1, badges.size());
+        assertEquals(View.VISIBLE, badges.get(0).getVisibility());
+        detail = openProtocol(list.get(), SyncProtocol.WEBDAV);
+        list.pause();
+        detail.get().findViewById(R.id.btn_webdav_clear).performClick();
+        assertTrue(detail.get().isFinishing());
+        detail.pause().stop().destroy();
+        list.resume();
+        assertSame(picker, list.get().findViewById(R.id.sync_protocol_picker));
+        assertEquals(View.GONE, badges.get(0).getVisibility());
+        assertFalse(WebDavSaveSync.INSTANCE.loadConfigSummary(context).isConfigured());
+        list.pause().stop().destroy();
     }
 
     @Test
     public void webDavPasswordStartsMaskedAndCanBeShownAndHidden() {
-        SaveSyncSettingsActivity syncActivity = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
+        SaveSyncSettingsActivity list = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
                 .create().start().resume().get();
-        ViewGroup picker = syncActivity.findViewById(R.id.sync_protocol_picker);
-        assertNotNull(picker);
-        picker.getChildAt(4).performClick(); // WebDAV -> Level 2
-        ShadowLooper.idleMainLooper();
+        SaveSyncProtocolActivity syncActivity = openProtocol(list, SyncProtocol.WEBDAV).get();
 
         ArrayList<View> buttons = new ArrayList<>();
         syncActivity.getWindow().getDecorView().findViewsWithText(
@@ -633,11 +706,7 @@ public class WebDavSaveSyncTest {
         ArrayList<View> hintMatches = new ArrayList<>();
         syncActivity.getWindow().getDecorView().findViewsWithText(hintMatches, "Not sure?", View.FIND_VIEWS_WITH_TEXT);
         assertTrue("SMB recommendation hint text should be removed", hintMatches.isEmpty());
-        // Tap SMB (row 0) -> drills into Level 2 config page
-        ((ViewGroup) picker).getChildAt(0).performClick();
-        ShadowLooper.idleMainLooper();
-        assertNull(syncActivity.findViewById(R.id.sync_protocol_picker));
-        assertNotNull(syncActivity.findViewById(R.id.btn_webdav_save));
+        openProtocol(syncActivity, SyncProtocol.SMB);
     }
 
     @Test
