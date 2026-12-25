@@ -52,6 +52,55 @@ modules:
         url: https://github.com/frankosterfeld/qtkeychain/archive/refs/tags/0.15.0.tar.gz
         sha256: f4254dc8f0933b06d90672d683eab08ef770acd8336e44dfa030ce041dc2ca22
 
+  - name: libsmb2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      - -DBUILD_SHARED_LIBS=OFF
+      - -DENABLE_EXAMPLES=OFF
+      - -DENABLE_UTILS=OFF
+      - -DENABLE_LIBKRB5=OFF
+      - -DENABLE_GSSAPI=OFF
+      - -DENABLE_LIBDCERPC=OFF
+      - -DENABLE_LIBQUIC=OFF
+      - -DENABLE_RDMA=OFF
+      - -DENABLE_OPENSSL=OFF
+    sources:
+      - type: archive
+        url: https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
+        sha256: 494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+
+  - name: libnfs
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      - -DBUILD_SHARED_LIBS=OFF
+      - -DENABLE_TESTS=OFF
+      - -DENABLE_DOCUMENTATION=OFF
+      - -DENABLE_UTILS=OFF
+      - -DENABLE_EXAMPLES=OFF
+      - -DENABLE_MULTITHREADING=OFF
+      - -DENABLE_NFS4_2=ON
+      - -DENABLE_TLS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
+        sha256: 03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+
+  - name: libssh2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      - -DBUILD_STATIC_LIBS=ON
+      - -DBUILD_SHARED_LIBS=OFF
+      - -DBUILD_EXAMPLES=OFF
+      - -DBUILD_TESTING=OFF
+      - -DCRYPTO_BACKEND=OpenSSL
+    sources:
+      - type: archive
+        url: https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz
+        sha256: 9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+
   - name: alicehub-engines
     buildsystem: simple
     build-options:

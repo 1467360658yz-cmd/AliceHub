@@ -193,12 +193,14 @@ private:
     bool m_progressEmitPending = false;
 };
 
-// ---------------------------------------------------------------- WebDAV
+// ---------------------------------------------------------------- Cloud Save Sync (WebDAV/SMB/SFTP/FTP/NFS)
 class WebDavController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantMap config READ config NOTIFY changed)
     Q_PROPERTY(bool hasPassword READ hasPassword NOTIFY changed)
+    Q_PROPERTY(bool hasSshKey READ hasSshKey NOTIFY changed)
+    Q_PROPERTY(QStringList supportedProtocols READ supportedProtocols CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool keyringAvailable READ keyringAvailable CONSTANT)
@@ -207,16 +209,22 @@ public:
     ~WebDavController() override;
     QVariantMap config() const { return m_cfg; }
     bool hasPassword() const;
+    bool hasSshKey() const;
+    QStringList supportedProtocols() const;
     bool busy() const { return m_busy; }
     QString status() const { return m_status; }
     bool keyringAvailable() const;
     Q_INVOKABLE void reload();
     Q_INVOKABLE QString save(const QVariantMap &cfg);          // returns error or empty
     Q_INVOKABLE void setPassword(const QString &password);
+    Q_INVOKABLE void setSshKey(const QString &pem);
+    Q_INVOKABLE QString importSshKeyFile(const QString &pathOrUrl);
+    Q_INVOKABLE QString normalizeUrl(const QString &protocol, const QString &rawUrl) const;
     Q_INVOKABLE void test();
     Q_INVOKABLE void syncNow(bool uploadOnly = false);
     Q_INVOKABLE void stop() { if (m_stop) m_stop->store(true); }
     static QString secretKey(const QVariantMap &cfg);
+    static QString sshKeySecretKey(const QVariantMap &cfg);
     // Automatic per-game sync around launches (hub_webdav_sync_before_launch / exit upload).
     Q_INVOKABLE bool autoSyncActive() const;
     Q_INVOKABLE QString gameKey(int engine, const QString &name) const;
@@ -232,6 +240,7 @@ signals:
     void finished(bool ok, const QString &message);
 private:
     QString password() const;
+    QString sshKey() const;
     void releaseGameLock();
     void releaseGlobalSyncLock();
     SecretStore *m_secrets;

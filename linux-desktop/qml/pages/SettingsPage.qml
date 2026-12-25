@@ -124,29 +124,44 @@ Kirigami.ScrollablePage {
             QQC2.Label { visible: !Updater.canDownload; opacity: 0.75; text: I18n.tr("Flatpak 版请从发布页下载新的 .flatpak 包，用 flatpak install --user 安装。", "In Flatpak, download the new .flatpak bundle from the release page and install it with flatpak install --user.", "Flatpak 版はリリースページから新しい .flatpak をダウンロードし、flatpak install --user でインストールしてください。") }
         }
 
-        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("WebDAV 存档同步", "WebDAV save sync", "WebDAV セーブ同期") }
-        QQC2.CheckBox { id: davEnabled; Kirigami.FormData.label: I18n.tr("启用", "Enabled", "有効"); checked: !!WebDav.config.enabled }
-        QQC2.CheckBox { id: davAuto; Kirigami.FormData.label: I18n.tr("自动同步", "Auto sync", "自動同期"); text: I18n.tr("启动前拉取，退出后上传", "Pull before launch, push after exit", "起動前に取得、終了後にアップロード"); checked: !!WebDav.config.autoSync }
-        QQC2.TextField { id: davUrl; Kirigami.FormData.label: I18n.tr("服务器地址", "Server URL", "サーバー URL"); placeholderText: "https://dav.example.com/remote.php/dav/files/me"; text: WebDav.config.serverUrl || ""; implicitWidth: Kirigami.Units.gridUnit * 22 }
-        QQC2.TextField { id: davUser; Kirigami.FormData.label: I18n.tr("用户名", "Username", "ユーザー名"); text: WebDav.config.username || ""; implicitWidth: Kirigami.Units.gridUnit * 14 }
-        Kirigami.PasswordField { id: davPass; Kirigami.FormData.label: I18n.tr("密码", "Password", "パスワード"); implicitWidth: Kirigami.Units.gridUnit * 14
-            placeholderText: WebDav.hasPassword ? I18n.tr("已保存在密钥环中", "Stored in keyring", "キーリングに保存済み") : "" }
-        QQC2.TextField { id: davPath; Kirigami.FormData.label: I18n.tr("远程目录", "Remote folder", "リモートフォルダー"); text: WebDav.config.remotePath || "/AliceHub/Saves"; implicitWidth: Kirigami.Units.gridUnit * 14 }
-        QQC2.Label {
-            visible: !WebDav.keyringAvailable
-            text: I18n.tr("未检测到 Secret Service（KWallet / GNOME Keyring），密码只保留到本次退出。", "No Secret Service (KWallet / GNOME Keyring) found; the password is kept for this session only.", "Secret Service が見つかりません。パスワードはこのセッションのみ保持されます。")
-            wrapMode: Text.Wrap; Layout.maximumWidth: Kirigami.Units.gridUnit * 24; opacity: 0.75
+        Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: I18n.tr("存档同步（SMB / SFTP / WebDAV / FTP / NFS）", "Save sync (SMB / SFTP / WebDAV / FTP / NFS)", "セーブ同期（SMB / SFTP / WebDAV / FTP / NFS）") }
+        RowLayout {
+            Kirigami.FormData.label: I18n.tr("当前协议", "Protocol", "プロトコル")
+            QQC2.Label {
+                font.bold: true
+                text: (WebDav.config.protocol || "webdav").toUpperCase()
+            }
+            QQC2.Label {
+                opacity: 0.75
+                elide: Text.ElideMiddle
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 20
+                text: WebDav.config.serverUrl ? ("· " + WebDav.config.serverUrl) : I18n.tr("· 未配置服务器", "· Not configured", "· 未設定")
+            }
+        }
+        QQC2.CheckBox {
+            Kirigami.FormData.label: I18n.tr("启用", "Enabled", "有効")
+            checked: !!WebDav.config.enabled
+            onToggled: {
+                const e = WebDav.save({ enabled: checked })
+                if (e) applicationWindow().showMessage(e)
+            }
+        }
+        QQC2.CheckBox {
+            Kirigami.FormData.label: I18n.tr("自动同步", "Auto sync", "自動同期")
+            text: I18n.tr("启动前拉取，退出后上传", "Pull before launch, push after exit", "起動前に取得、終了後にアップロード")
+            checked: !!WebDav.config.autoSync
+            onToggled: {
+                const e = WebDav.save({ autoSync: checked })
+                if (e) applicationWindow().showMessage(e)
+            }
         }
         RowLayout {
             QQC2.Button {
-                text: I18n.tr("保存", "Save", "保存"); icon.name: "document-save"
-                onClicked: {
-                    const e = WebDav.save({ enabled: davEnabled.checked, autoSync: davAuto.checked, serverUrl: davUrl.text, username: davUser.text, remotePath: davPath.text })
-                    if (!e && davPass.text.length > 0) { WebDav.setPassword(davPass.text); davPass.text = "" }
-                    applicationWindow().showMessage(e || I18n.tr("已保存", "Saved", "保存しました"))
-                }
+                text: I18n.tr("配置协议与服务器…", "Configure protocol & server…", "プロトコルとサーバーを設定…")
+                icon.name: "network-server"
+                onClicked: applicationWindow().openSub("cloudsync")
             }
-            QQC2.Button { text: I18n.tr("测试连接", "Test connection", "接続テスト"); icon.name: "network-connect"; enabled: !WebDav.busy && davUrl.text.length > 0; onClicked: WebDav.test() }
+            QQC2.Button { text: I18n.tr("测试连接", "Test connection", "接続テスト"); icon.name: "network-connect"; enabled: !WebDav.busy && !!WebDav.config.serverUrl; onClicked: WebDav.test() }
             QQC2.Button { text: I18n.tr("立即同步", "Sync now", "今すぐ同期"); icon.name: "folder-sync"; enabled: !WebDav.busy && !!WebDav.config.serverUrl && Launcher.running.length === 0 && Launcher.syncing.length === 0 && Launcher.locked.length === 0; onClicked: WebDav.syncNow(false) }
             QQC2.BusyIndicator { running: WebDav.busy; visible: running; implicitHeight: Kirigami.Units.iconSizes.medium }
         }

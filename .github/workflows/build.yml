@@ -969,6 +969,7 @@ jobs:
           filters: |
             linux:
               - 'linux-desktop/**'
+              - 'cmake/sync/**'
               - 'cmake/switch/hub/**'
               - 'cmake/switch/generate_artwork.py'
               - 'xsystem4/subprojects/libsys4/**'
@@ -1039,7 +1040,7 @@ jobs:
           m = json.load(sys.stdin)
           assert (m.get('app-id') or m.get('id')) == 'org.alicehub.AliceHub'
           assert m['runtime'] == 'org.kde.Platform' and m['runtime-version'] == '6.11', m['runtime-version']
-          assert [x['name'] for x in m['modules']] == ['libsecret', 'qtkeychain', 'alicehub-engines', 'alicehub-linux']
+          assert [x['name'] for x in m['modules']] == ['libsecret', 'qtkeychain', 'libsmb2', 'libnfs', 'libssh2', 'alicehub-engines', 'alicehub-linux']
           print('manifest ok')"
 
       - name: Collect screenshots (every page, sub-page and dialog; produced by ctest ui_screenshots_all)

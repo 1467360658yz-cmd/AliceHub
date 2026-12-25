@@ -33,7 +33,7 @@ foreach(page IN LISTS ALICEHUB_UI_PAGES)
 endforeach()
 
 # Sub-pages and dialogs that need no game data (--view).
-set(ALICEHUB_UI_VIEWS "settings:input" "settings:translation" "library:onboarding" "settings:migrate"
+set(ALICEHUB_UI_VIEWS "settings:input" "settings:translation" "settings:cloudsync" "library:onboarding" "settings:migrate"
     "settings:cache" "settings:terms" "developer:export")
 foreach(pv IN LISTS ALICEHUB_UI_VIEWS)
     string(REPLACE ":" ";" parts "${pv}")

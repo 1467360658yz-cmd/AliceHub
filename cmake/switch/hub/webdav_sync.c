@@ -4,6 +4,9 @@
 #include "platform.h"
 #include "save_store.h"
 #include "save_storage.h"
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+#include "sync_transport.h"
+#endif
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -206,10 +209,67 @@ bool hub_webdav_should_ignore_name(const char *name)
 void hub_webdav_config_defaults(HubWebDavConfig *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
+    cfg->protocol = HUB_SYNC_WEBDAV;
     cfg->enabled = false;
     cfg->auto_sync = true;
     cfg->sync_all_games = true;
+    cfg->tls_insecure = false;
     snprintf(cfg->remote_path, sizeof(cfg->remote_path), "%s", HUB_WEBDAV_DEFAULT_REMOTE_PATH);
+}
+
+const char *hub_sync_protocol_id(HubSyncProtocol proto)
+{
+    switch (proto) {
+    case HUB_SYNC_SMB:  return "smb";
+    case HUB_SYNC_SFTP: return "sftp";
+    case HUB_SYNC_FTP:  return "ftp";
+    case HUB_SYNC_NFS:  return "nfs";
+    case HUB_SYNC_WEBDAV:
+    default:            return "webdav";
+    }
+}
+
+HubSyncProtocol hub_sync_protocol_from_id(const char *id)
+{
+    if (!id || !*id)
+        return HUB_SYNC_WEBDAV;
+    if (!strcasecmp(id, "smb") || !strcasecmp(id, "smb2") || !strcasecmp(id, "smb3"))
+        return HUB_SYNC_SMB;
+    if (!strcasecmp(id, "sftp") || !strcasecmp(id, "ssh"))
+        return HUB_SYNC_SFTP;
+    if (!strcasecmp(id, "ftp") || !strcasecmp(id, "ftps") || !strcasecmp(id, "ftpes"))
+        return HUB_SYNC_FTP;
+    if (!strcasecmp(id, "nfs") || !strcasecmp(id, "nfs3") || !strcasecmp(id, "nfs4"))
+        return HUB_SYNC_NFS;
+    return HUB_SYNC_WEBDAV;
+}
+
+HubSyncProtocol hub_sync_protocol_from_url(const char *url)
+{
+    if (!url)
+        return HUB_SYNC_WEBDAV;
+    while (*url && isspace((unsigned char)*url))
+        ++url;
+    if (!strncasecmp(url, "smb://", 6))
+        return HUB_SYNC_SMB;
+    if (!strncasecmp(url, "sftp://", 7))
+        return HUB_SYNC_SFTP;
+    if (!strncasecmp(url, "ftp://", 6) || !strncasecmp(url, "ftps://", 7) || !strncasecmp(url, "ftpes://", 8))
+        return HUB_SYNC_FTP;
+    if (!strncasecmp(url, "nfs://", 6))
+        return HUB_SYNC_NFS;
+    return HUB_SYNC_WEBDAV;
+}
+
+bool hub_sync_protocol_supported(HubSyncProtocol proto)
+{
+    if (proto == HUB_SYNC_WEBDAV)
+        return true;
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+    return alice_sync_protocol_is_supported((AliceSyncProtocol)proto);
+#else
+    return false;
+#endif
 }
 
 bool hub_webdav_is_game_selected(const HubWebDavConfig *cfg, const char *game_key)
@@ -310,11 +370,18 @@ bool hub_webdav_derive_game_key(const char *save_dir, const char *fallback_name,
     return false;
 }
 
-bool hub_webdav_normalize_url(const char *raw, char out[HUB_WEBDAV_URL_SIZE])
+bool hub_sync_normalize_url(HubSyncProtocol proto, const char *raw, char out[HUB_WEBDAV_URL_SIZE])
 {
     out[0] = '\0';
     if (!raw)
         return false;
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+    if (proto != HUB_SYNC_WEBDAV)
+        return alice_sync_normalize_url((AliceSyncProtocol)proto, raw, out, HUB_WEBDAV_URL_SIZE);
+#else
+    if (proto != HUB_SYNC_WEBDAV)
+        return false;
+#endif
     char tmp[HUB_WEBDAV_URL_SIZE];
     if ((size_t)snprintf(tmp, sizeof(tmp), "%s", raw) >= sizeof(tmp))
         return false;
@@ -343,6 +410,11 @@ bool hub_webdav_normalize_url(const char *raw, char out[HUB_WEBDAV_URL_SIZE])
     if (!host || !host[3] || host[3] == '/')
         return false;
     return true;
+}
+
+bool hub_webdav_normalize_url(const char *raw, char out[HUB_WEBDAV_URL_SIZE])
+{
+    return hub_sync_normalize_url(HUB_SYNC_WEBDAV, raw, out);
 }
 
 bool hub_webdav_normalize_remote_path(const char *raw, char out[HUB_WEBDAV_PATH_SIZE])
@@ -486,27 +558,38 @@ bool hub_webdav_config_load(const char *root, HubWebDavConfig *cfg)
         cJSON_Delete(json);
         return false;
     }
+    const cJSON *pr = cJSON_GetObjectItemCaseSensitive(json, "protocol");
     const cJSON *en = cJSON_GetObjectItemCaseSensitive(json, "enabled");
     const cJSON *au = cJSON_GetObjectItemCaseSensitive(json, "autoSync");
+    const cJSON *ti = cJSON_GetObjectItemCaseSensitive(json, "tlsInsecure");
     const cJSON *url = cJSON_GetObjectItemCaseSensitive(json, "serverUrl");
     const cJSON *usr = cJSON_GetObjectItemCaseSensitive(json, "username");
     const cJSON *pwd = cJSON_GetObjectItemCaseSensitive(json, "password");
+    const cJSON *dom = cJSON_GetObjectItemCaseSensitive(json, "smbDomain");
     const cJSON *rp = cJSON_GetObjectItemCaseSensitive(json, "remotePath");
     const cJSON *ts = cJSON_GetObjectItemCaseSensitive(json, "lastSyncTime");
     const cJSON *sa = cJSON_GetObjectItemCaseSensitive(json, "syncAllGames");
     const cJSON *sg = cJSON_GetObjectItemCaseSensitive(json, "selectedGames");
+    if (cJSON_IsString(pr) && pr->valuestring)
+        cfg->protocol = hub_sync_protocol_from_id(pr->valuestring);
+    else if (cJSON_IsString(url) && url->valuestring)
+        cfg->protocol = hub_sync_protocol_from_url(url->valuestring);
     if (cJSON_IsBool(en))
         cfg->enabled = cJSON_IsTrue(en);
     if (cJSON_IsBool(au))
         cfg->auto_sync = cJSON_IsTrue(au);
     if (cJSON_IsBool(sa))
         cfg->sync_all_games = cJSON_IsTrue(sa);
+    if (cJSON_IsBool(ti))
+        cfg->tls_insecure = cJSON_IsTrue(ti);
     if (cJSON_IsString(url) && url->valuestring)
-        (void)hub_webdav_normalize_url(url->valuestring, cfg->server_url);
+        (void)hub_sync_normalize_url(cfg->protocol, url->valuestring, cfg->server_url);
     if (cJSON_IsString(usr) && usr->valuestring)
         snprintf(cfg->username, sizeof(cfg->username), "%s", usr->valuestring);
     if (cJSON_IsString(pwd) && pwd->valuestring)
         snprintf(cfg->password, sizeof(cfg->password), "%s", pwd->valuestring);
+    if (cJSON_IsString(dom) && dom->valuestring)
+        snprintf(cfg->smb_domain, sizeof(cfg->smb_domain), "%s", dom->valuestring);
     if (cJSON_IsString(rp) && rp->valuestring && rp->valuestring[0]) {
         char norm[HUB_WEBDAV_PATH_SIZE];
         if (hub_webdav_normalize_remote_path(rp->valuestring, norm) && norm[0])
@@ -535,7 +618,7 @@ bool hub_webdav_config_save(const char *root, const HubWebDavConfig *cfg)
         return false;
     char norm_url[HUB_WEBDAV_URL_SIZE];
     char norm_path[HUB_WEBDAV_PATH_SIZE];
-    if (!hub_webdav_normalize_url(cfg->server_url, norm_url))
+    if (!hub_sync_normalize_url(cfg->protocol, cfg->server_url, norm_url))
         return false;
     if (!hub_webdav_normalize_remote_path(cfg->remote_path, norm_path))
         return false;
@@ -545,12 +628,16 @@ bool hub_webdav_config_save(const char *root, const HubWebDavConfig *cfg)
     cJSON *json = cJSON_CreateObject();
     if (!json)
         return false;
+    cJSON_AddStringToObject(json, "protocol", hub_sync_protocol_id(cfg->protocol));
     cJSON_AddBoolToObject(json, "enabled", cfg->enabled);
     cJSON_AddBoolToObject(json, "autoSync", cfg->auto_sync);
     cJSON_AddBoolToObject(json, "syncAllGames", cfg->sync_all_games);
+    cJSON_AddBoolToObject(json, "tlsInsecure", cfg->tls_insecure);
     cJSON_AddStringToObject(json, "serverUrl", norm_url);
     cJSON_AddStringToObject(json, "username", cfg->username);
     cJSON_AddStringToObject(json, "password", cfg->password);
+    if (cfg->smb_domain[0])
+        cJSON_AddStringToObject(json, "smbDomain", cfg->smb_domain);
     cJSON_AddStringToObject(json, "remotePath", norm_path);
     cJSON_AddNumberToObject(json, "lastSyncTime", (double)cfg->last_sync_time);
     cJSON *arr = cJSON_AddArrayToObject(json, "selectedGames");
@@ -1346,15 +1433,69 @@ static bool build_full_url(const HubWebDavConfig *cfg, const char *rel_path, boo
 
 typedef struct {
     CURL *curl;
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+    AliceSyncSession *transport;
+#endif
 } WebDavSession;
 
 static void webdav_session_close(WebDavSession *sess)
 {
-    if (sess && sess->curl) {
+    if (!sess)
+        return;
+    if (sess->curl) {
         curl_easy_cleanup(sess->curl);
         sess->curl = NULL;
     }
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+    if (sess->transport) {
+        alice_sync_session_close(sess->transport);
+        sess->transport = NULL;
+    }
+#endif
 }
+
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+static bool transport_cancel_cb(void *ctx)
+{
+    return is_stopped((const atomic_bool *)ctx);
+}
+
+static void fill_transport_endpoint(const HubWebDavConfig *cfg, AliceSyncEndpoint *ep)
+{
+    memset(ep, 0, sizeof(*ep));
+    ep->protocol = (AliceSyncProtocol)cfg->protocol;
+    snprintf(ep->server_url, sizeof(ep->server_url), "%s", cfg->server_url);
+    snprintf(ep->username, sizeof(ep->username), "%s", cfg->username);
+    snprintf(ep->password, sizeof(ep->password), "%s", cfg->password);
+    snprintf(ep->remote_path, sizeof(ep->remote_path), "%s", cfg->remote_path);
+    snprintf(ep->smb_domain, sizeof(ep->smb_domain), "%s", cfg->smb_domain);
+    snprintf(ep->ssh_private_key, sizeof(ep->ssh_private_key), "%s", cfg->ssh_private_key);
+    ep->tls_insecure = cfg->tls_insecure;
+    ep->timeout_ms = 20000;
+}
+
+static AliceSyncSession *ensure_transport_session(WebDavSession *sess,
+                                                  const HubWebDavConfig *cfg,
+                                                  const atomic_bool *stop,
+                                                  char error[160])
+{
+    if (!sess)
+        return NULL;
+    if (sess->transport)
+        return sess->transport;
+    AliceSyncEndpoint ep;
+    fill_transport_endpoint(cfg, &ep);
+    char terr[ALICE_SYNC_ERR_SIZE] = {0};
+    sess->transport = alice_sync_session_open(&ep, transport_cancel_cb, (void *)stop, terr, sizeof(terr));
+    memset(ep.password, 0, sizeof(ep.password));
+    memset(ep.ssh_private_key, 0, sizeof(ep.ssh_private_key));
+    if (!sess->transport) {
+        set_error(error, terr[0] ? terr : "Failed to connect to sync server");
+        return NULL;
+    }
+    return sess->transport;
+}
+#endif
 
 static bool webdav_request_ex(WebDavSession *sess,
                               const HubWebDavConfig *cfg,
@@ -1564,6 +1705,37 @@ static bool download_save(WebDavSession *sess, const HubWebDavConfig *cfg, const
                           const HubWebDavEntry *listed, const atomic_bool *stop,
                           MemBuf *body, char error[160])
 {
+    if (cfg->protocol != HUB_SYNC_WEBDAV) {
+        memset(body, 0, sizeof(*body));
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+        AliceSyncSession *ts = ensure_transport_session(sess, cfg, stop, error);
+        if (!ts)
+            return false;
+        unsigned char *raw = NULL;
+        size_t raw_len = 0;
+        char terr[ALICE_SYNC_ERR_SIZE] = {0};
+        AliceSyncResult rc = alice_sync_download(ts, remote_file, WEBDAV_MAX_FILE_BYTES,
+                                                 &raw, &raw_len,
+                                                 transport_cancel_cb, (void *)stop,
+                                                 terr, sizeof(terr));
+        if (rc != ALICE_SYNC_OK) {
+            set_error(error, terr[0] ? terr : "Remote download failed");
+            return false;
+        }
+        if (listed && listed->size >= 0 && listed->size != (int64_t)raw_len) {
+            alice_sync_free(raw);
+            set_error(error, "Incomplete remote download or file size changed");
+            return false;
+        }
+        body->data = raw;
+        body->len = raw_len;
+        body->cap = raw_len + 1;
+        return true;
+#else
+        set_error(error, "Selected sync protocol is not enabled in this build");
+        return false;
+#endif
+    }
     long code = 0;
     RespHeaders headers;
     if (!webdav_request(sess, cfg, "GET", remote_file, false, NULL, NULL, NULL, 0,
@@ -1588,6 +1760,25 @@ static bool webdav_ensure_dir(WebDavSession *sess, const HubWebDavConfig *cfg, c
 {
     if (!rel_dir || !*rel_dir)
         return true;
+    if (cfg->protocol != HUB_SYNC_WEBDAV) {
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+        AliceSyncSession *ts = ensure_transport_session(sess, cfg, stop, error);
+        if (!ts)
+            return false;
+        char terr[ALICE_SYNC_ERR_SIZE] = {0};
+        AliceSyncResult rc = alice_sync_ensure_dir(ts, rel_dir,
+                                                   transport_cancel_cb, (void *)stop,
+                                                   terr, sizeof(terr));
+        if (rc != ALICE_SYNC_OK) {
+            set_error(error, terr[0] ? terr : "Could not create remote directory");
+            return false;
+        }
+        return true;
+#else
+        set_error(error, "Selected sync protocol is not enabled in this build");
+        return false;
+#endif
+    }
     char copy[WEBDAV_PATH_BUF];
     if ((size_t)snprintf(copy, sizeof(copy), "%s", rel_dir) >= sizeof(copy)) {
         set_error(error, "Remote path too long");
@@ -1634,6 +1825,53 @@ static bool webdav_list_dir(WebDavSession *sess, const HubWebDavConfig *cfg, con
 {
     memset(out, 0, sizeof(*out));
     *found = false;
+    if (cfg->protocol != HUB_SYNC_WEBDAV) {
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+        AliceSyncSession *ts = ensure_transport_session(sess, cfg, stop, error);
+        if (!ts)
+            return false;
+        AliceSyncEntryList list = {0};
+        char terr[ALICE_SYNC_ERR_SIZE] = {0};
+        AliceSyncResult rc = alice_sync_list_dir(ts, rel_dir, parent_rel, &list,
+                                                 transport_cancel_cb, (void *)stop,
+                                                 terr, sizeof(terr));
+        if (rc == ALICE_SYNC_ERR_NOT_FOUND) {
+            alice_sync_entry_list_free(&list);
+            *found = false;
+            return true;
+        }
+        if (rc != ALICE_SYNC_OK) {
+            alice_sync_entry_list_free(&list);
+            set_error(error, terr[0] ? terr : "Failed to list remote directory");
+            return false;
+        }
+        PathSlot *seen = NULL;
+        for (size_t i = 0; i < list.count; ++i) {
+            const AliceSyncEntry *src = &list.items[i];
+            HubWebDavEntry dst;
+            memset(&dst, 0, sizeof(dst));
+            snprintf(dst.name, sizeof(dst.name), "%s", src->name);
+            snprintf(dst.rel_path, sizeof(dst.rel_path), "%s", src->rel_path);
+            dst.is_dir = src->is_dir;
+            dst.size = src->size;
+            snprintf(dst.etag, sizeof(dst.etag), "%s", src->meta_tag);
+            if (!entry_list_push(out, &dst, &seen)) {
+                free(seen);
+                alice_sync_entry_list_free(&list);
+                hub_webdav_entry_list_free(out);
+                set_error(error, "Out of memory");
+                return false;
+            }
+        }
+        free(seen);
+        alice_sync_entry_list_free(&list);
+        *found = true;
+        return true;
+#else
+        set_error(error, "Selected sync protocol is not enabled in this build");
+        return false;
+#endif
+    }
     long code = 0;
     MemBuf body;
     char enc_path[WEBDAV_URL_BUF];
@@ -1678,8 +1916,31 @@ bool hub_webdav_test_connection(const HubWebDavConfig *cfg,
 {
     set_error(error, "");
     if (!hub_webdav_config_is_configured(cfg)) {
-        set_error(error, "WebDAV server URL is empty");
+        set_error(error, "Sync server address is empty");
         return false;
+    }
+    if (cfg->protocol != HUB_SYNC_WEBDAV) {
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+        if (!hub_socket_acquire()) {
+            set_error(error, "Network is unavailable");
+            return false;
+        }
+        AliceSyncEndpoint ep;
+        fill_transport_endpoint(cfg, &ep);
+        char terr[ALICE_SYNC_ERR_SIZE] = {0};
+        AliceSyncResult rc = alice_sync_test(&ep, transport_cancel_cb, (void *)stop, terr, sizeof(terr));
+        memset(ep.password, 0, sizeof(ep.password));
+        memset(ep.ssh_private_key, 0, sizeof(ep.ssh_private_key));
+        hub_socket_release();
+        if (rc != ALICE_SYNC_OK) {
+            set_error(error, terr[0] ? terr : "Connection test failed");
+            return false;
+        }
+        return true;
+#else
+        set_error(error, "Selected sync protocol is not enabled in this build");
+        return false;
+#endif
     }
     if (!hub_socket_acquire()) {
         set_error(error, "Network is unavailable");
@@ -1939,7 +2200,7 @@ static void state_file_path(const char *root, const HubWebDavConfig *cfg,
 {
     char norm_url[HUB_WEBDAV_URL_SIZE] = {0};
     char norm_path[HUB_WEBDAV_PATH_SIZE] = {0};
-    (void)hub_webdav_normalize_url(cfg->server_url, norm_url);
+    (void)hub_sync_normalize_url(cfg->protocol, cfg->server_url, norm_url);
     (void)hub_webdav_normalize_remote_path(cfg->remote_path, norm_path);
     if (!norm_path[0])
         snprintf(norm_path, sizeof(norm_path), "%s", HUB_WEBDAV_DEFAULT_REMOTE_PATH);
@@ -2411,19 +2672,46 @@ static bool upload_with_conflict_check(WebDavSession *sess,
         str_list_append(ensured_dirs, remote_parent);
     }
 
-    char cond_hdr[256] = {0};
-    if (create_only) {
-        snprintf(cond_hdr, sizeof(cond_hdr), "If-None-Match: *");
-    } else if (is_strong_etag(expected_etag)) {
-        snprintf(cond_hdr, sizeof(cond_hdr), "If-Match: %.220s", expected_etag);
-    }
-
     long code = 0;
     RespHeaders rh = {0};
-    if (!webdav_request_ex(sess, cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
-                           cond_hdr[0] ? cond_hdr : NULL,
-                           loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error))
+    if (cfg->protocol != HUB_SYNC_WEBDAV) {
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+        AliceSyncSession *ts = ensure_transport_session(sess, cfg, stop, summary->error);
+        if (!ts)
+            return false;
+        AliceSyncEntry uploaded;
+        memset(&uploaded, 0, sizeof(uploaded));
+        char terr[ALICE_SYNC_ERR_SIZE] = {0};
+        AliceSyncResult rc = alice_sync_upload(ts, remote_file, loc_bytes, loc_len,
+                                               create_only ? NULL : expected_etag,
+                                               create_only, &uploaded,
+                                               transport_cancel_cb, (void *)stop,
+                                               terr, sizeof(terr));
+        if (rc == ALICE_SYNC_ERR_CONFLICT) {
+            code = 412;
+        } else if (rc != ALICE_SYNC_OK) {
+            set_error(summary->error, terr[0] ? terr : "Remote upload failed");
+            return false;
+        } else {
+            code = 200;
+            snprintf(rh.etag, sizeof(rh.etag), "%s", uploaded.meta_tag);
+        }
+#else
+        set_error(summary->error, "Selected sync protocol is not enabled in this build");
         return false;
+#endif
+    } else {
+        char cond_hdr[256] = {0};
+        if (create_only) {
+            snprintf(cond_hdr, sizeof(cond_hdr), "If-None-Match: *");
+        } else if (is_strong_etag(expected_etag)) {
+            snprintf(cond_hdr, sizeof(cond_hdr), "If-Match: %.220s", expected_etag);
+        }
+        if (!webdav_request_ex(sess, cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
+                               cond_hdr[0] ? cond_hdr : NULL,
+                               loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, summary->error))
+            return false;
+    }
 
     if (code == 412) {
         HubWebDavEntry fresh;
@@ -3493,12 +3781,40 @@ bool hub_webdav_resolve_conflict(const char *root,
 
         long code = 0;
         RespHeaders rh = {0};
-        if (!webdav_request_ex(&sess, cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
-                               NULL, loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, error)) {
+        if (cfg->protocol != HUB_SYNC_WEBDAV) {
+#ifdef ALICEHUB_HAS_SYNC_TRANSPORT
+            AliceSyncSession *ts = ensure_transport_session(&sess, cfg, stop, error);
+            if (!ts) {
+                free(loc_bytes);
+                goto cleanup;
+            }
+            AliceSyncEntry uploaded;
+            memset(&uploaded, 0, sizeof(uploaded));
+            char terr[ALICE_SYNC_ERR_SIZE] = {0};
+            AliceSyncResult rc = alice_sync_upload(ts, remote_file, loc_bytes, loc_len,
+                                                   NULL, false, &uploaded,
+                                                   transport_cancel_cb, (void *)stop,
+                                                   terr, sizeof(terr));
             free(loc_bytes);
+            if (rc != ALICE_SYNC_OK) {
+                set_error(error, terr[0] ? terr : "Remote upload failed");
+                goto cleanup;
+            }
+            code = 200;
+            snprintf(rh.etag, sizeof(rh.etag), "%s", uploaded.meta_tag);
+#else
+            free(loc_bytes);
+            set_error(error, "Selected sync protocol is not enabled in this build");
             goto cleanup;
+#endif
+        } else {
+            if (!webdav_request_ex(&sess, cfg, "PUT", remote_file, false, NULL, "application/octet-stream",
+                                   NULL, loc_bytes, loc_len, 65536, stop, &code, NULL, &rh, NULL, error)) {
+                free(loc_bytes);
+                goto cleanup;
+            }
+            free(loc_bytes);
         }
-        free(loc_bytes);
 
         if (code == 401 || code == 403) {
             snprintf(error, 160, "Authentication failed (HTTP %ld)", code);

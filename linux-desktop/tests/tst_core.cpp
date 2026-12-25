@@ -417,6 +417,25 @@ private slots:
         QCOMPARE(dav.save({{"username", "you"}}), QString());
         QVERIFY(dav.hasPassword());   // secret follows the account key
         QVERIFY(!TestUtil::slurp(cfgFile).contains("s3cret"));
+
+        // Multi-protocol URL normalization, validation, and SSH key secret isolation.
+        QCOMPARE(Core::syncNormalizeUrl("smb", "192.168.1.10/Games/"), QString("smb://192.168.1.10/Games"));
+        QVERIFY(Core::syncNormalizeUrl("smb", "smb://192.168.1.10").isEmpty()); // share required
+        QCOMPARE(Core::syncNormalizeUrl("sftp", "nas.local:2222"), QString("sftp://nas.local:2222"));
+        QCOMPARE(Core::syncNormalizeUrl("ftp", "ftpes://nas.local:2121/"), QString("ftpes://nas.local:2121"));
+        QCOMPARE(Core::syncNormalizeUrl("ftp", "ftps://nas.local"), QString("ftps://nas.local"));
+        QCOMPARE(Core::syncNormalizeUrl("nfs", "192.168.1.10/volume1/Games/"), QString("nfs://192.168.1.10/volume1/Games"));
+        QVERIFY(Core::syncNormalizeUrl("nfs", "nfs://192.168.1.10").isEmpty()); // export required
+        QVERIFY(Core::supportedSyncProtocols().contains("smb"));
+        QVERIFY(Core::supportedSyncProtocols().contains("sftp"));
+        QVERIFY(Core::supportedSyncProtocols().contains("ftp"));
+        QVERIFY(Core::supportedSyncProtocols().contains("nfs"));
+        QCOMPARE(dav.save({{"protocol", "sftp"}, {"serverUrl", "sftp://nas.local:2222"}, {"username", "alice"}}), QString());
+        dav.setSshKey("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----");
+        QVERIFY(dav.hasSshKey());
+        QVERIFY(!TestUtil::slurp(cfgFile).contains("OPENSSH PRIVATE KEY"));
+        dav.setSshKey("");
+        QVERIFY(!dav.hasSshKey());
     }
 
     void updateParsing()

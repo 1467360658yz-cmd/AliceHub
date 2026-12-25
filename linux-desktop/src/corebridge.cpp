@@ -582,17 +582,25 @@ Core::OnlinePlanInfo Core::onlineInstall(const QString &id, const StopFn &stop, 
     return i;
 }
 
-// ---- WebDAV ----
-static HubWebDavConfig toCfg(const QVariantMap &m, const QString &password)
+// ---- Cloud Save Sync (WebDAV / SMB / SFTP / FTP / NFS) ----
+static HubWebDavConfig toCfg(const QVariantMap &m, const QString &password, const QString &sshPrivateKey = QString())
 {
     HubWebDavConfig c{};
     hub_webdav_config_defaults(&c);
+    const QString protoStr = m.value("protocol").toString().trimmed();
+    if (!protoStr.isEmpty())
+        c.protocol = hub_sync_protocol_from_id(b(protoStr).constData());
+    else if (!m.value("serverUrl").toString().isEmpty())
+        c.protocol = hub_sync_protocol_from_url(b(m.value("serverUrl").toString()).constData());
     c.enabled = m.value("enabled").toBool();
     c.auto_sync = m.value("autoSync").toBool();
     c.sync_all_games = m.value("syncAllGames", true).toBool();
+    c.tls_insecure = m.value("tlsInsecure").toBool();
     copyz(c.server_url, m.value("serverUrl").toString());
     copyz(c.username, m.value("username").toString());
     copyz(c.password, password);
+    copyz(c.smb_domain, m.value("smbDomain").toString());
+    copyz(c.ssh_private_key, sshPrivateKey);
     const QString rp = m.value("remotePath").toString();
     if (!rp.isEmpty()) copyz(c.remote_path, rp);
     c.last_sync_time = m.value("lastSyncTime").toLongLong();
@@ -604,26 +612,35 @@ static HubWebDavConfig toCfg(const QVariantMap &m, const QString &password)
     return c;
 }
 
+static void wipeCfgSecrets(HubWebDavConfig &c)
+{
+    std::memset(c.password, 0, sizeof(c.password));
+    std::memset(c.ssh_private_key, 0, sizeof(c.ssh_private_key));
+}
+
 QVariantMap Core::webdavLoad(const QString &root)
 {
     HubWebDavConfig c{};
     hub_webdav_config_defaults(&c);
     hub_webdav_config_load(b(root).constData(), &c);
     QVariantMap m;
+    m["protocol"] = s(hub_sync_protocol_id(c.protocol));
     m["enabled"] = c.enabled; m["autoSync"] = c.auto_sync; m["syncAllGames"] = c.sync_all_games;
+    m["tlsInsecure"] = c.tls_insecure;
     m["serverUrl"] = s(c.server_url); m["username"] = s(c.username); m["remotePath"] = s(c.remote_path);
+    m["smbDomain"] = s(c.smb_domain);
     m["lastSyncTime"] = qint64(c.last_sync_time);
     m["legacyPassword"] = s(c.password);   // migrated into the keyring by the caller, then wiped
     QStringList sel;
     for (size_t i = 0; i < c.selected_count; ++i) sel << s(c.selected_games[i]);
     m["selectedGames"] = sel;
-    std::memset(c.password, 0, sizeof(c.password));
+    wipeCfgSecrets(c);
     return m;
 }
 
 bool Core::webdavSave(const QString &root, const QVariantMap &m)
 {
-    HubWebDavConfig c = toCfg(m, QString());
+    HubWebDavConfig c = toCfg(m, QString(), QString());
     return hub_webdav_config_save(b(root).constData(), &c);
 }
 
@@ -633,29 +650,47 @@ QString Core::webdavNormalizeUrl(const QString &url)
     return hub_webdav_normalize_url(b(url).constData(), out) ? s(out) : QString();
 }
 
-bool Core::webdavTest(const QVariantMap &m, const QString &password, QString *error)
+QString Core::syncNormalizeUrl(const QString &protocol, const QString &url)
 {
-    HubWebDavConfig c = toCfg(m, password);
+    char out[HUB_WEBDAV_URL_SIZE] = {0};
+    const HubSyncProtocol proto = hub_sync_protocol_from_id(b(protocol).constData());
+    return hub_sync_normalize_url(proto, b(url).constData(), out) ? s(out) : QString();
+}
+
+QStringList Core::supportedSyncProtocols()
+{
+    QStringList out;
+    const HubSyncProtocol all[] = {HUB_SYNC_SMB, HUB_SYNC_SFTP, HUB_SYNC_WEBDAV, HUB_SYNC_FTP, HUB_SYNC_NFS};
+    for (HubSyncProtocol p : all) {
+        if (hub_sync_protocol_supported(p))
+            out << s(hub_sync_protocol_id(p));
+    }
+    return out;
+}
+
+bool Core::webdavTest(const QVariantMap &m, const QString &password, QString *error, const QString &sshPrivateKey)
+{
+    HubWebDavConfig c = toCfg(m, password, sshPrivateKey);
     std::atomic_bool stop{false};
     char err[160] = {0};
     const bool ok = hub_webdav_test_connection(&c, flag(&stop), err);
-    std::memset(c.password, 0, sizeof(c.password));
+    wipeCfgSecrets(c);
     if (!ok && error) *error = s(err);
     return ok;
 }
 
 Core::WebDavResult Core::webdavSyncAll(const QString &root, const QVariantMap &m, const QString &password,
-                                       bool uploadOnly, const std::atomic_bool *stop)
+                                       bool uploadOnly, const std::atomic_bool *stop, const QString &sshPrivateKey)
 {
     WebDavResult r;
-    HubWebDavConfig c = toCfg(m, password);
+    HubWebDavConfig c = toCfg(m, password, sshPrivateKey);
     HubLibrary lib{};
     hub_library_scan(&lib, b(root).constData());
     HubWebDavSummary sum{};
     r.ok = hub_webdav_sync_all(b(root).constData(), &lib, &c, uploadOnly ? HUB_WEBDAV_UPLOAD_ONLY : HUB_WEBDAV_TWO_WAY,
                                flag(stop), &sum);
     hub_library_free(&lib);
-    std::memset(c.password, 0, sizeof(c.password));
+    wipeCfgSecrets(c);
     r.pulled = sum.pulled; r.pushed = sum.pushed; r.conflicts = sum.conflicts; r.skipped = sum.skipped;
     r.error = s(sum.error);
     return r;
@@ -717,17 +752,18 @@ QString Core::webdavGameKey(const QString &root, int engine, const QString &name
 }
 
 Core::WebDavResult Core::webdavSyncGame(const QString &root, const QVariantMap &m, const QString &password, int engine,
-                                        const QString &name, bool uploadOnly, bool *skipped, const std::atomic_bool *stop)
+                                        const QString &name, bool uploadOnly, bool *skipped, const std::atomic_bool *stop,
+                                        const QString &sshPrivateKey)
 {
     WebDavResult r;
     if (skipped) *skipped = true;
-    HubWebDavConfig c = toCfg(m, password);
+    HubWebDavConfig c = toCfg(m, password, sshPrivateKey);
     HubGame g{};
     char save[HUB_PATH_SIZE] = {0}, key[HUB_WEBDAV_KEY_SIZE] = {0};
     if (!hub_webdav_config_is_auto_active(&c) || !makeHub(engine, name, &g) ||
         !hub_game_save_path(b(root).constData(), &g, save) || !hub_webdav_derive_game_key(save, g.name, key) ||
         !hub_webdav_should_sync_game(&c, key)) {
-        std::memset(c.password, 0, sizeof(c.password));
+        wipeCfgSecrets(c);
         r.ok = true;
         return r;
     }
@@ -736,7 +772,7 @@ Core::WebDavResult Core::webdavSyncGame(const QString &root, const QVariantMap &
     HubWebDavSummary sum{};
     r.ok = hub_webdav_sync_dir(b(root).constData(), &c, key, save, &g,
                                uploadOnly ? HUB_WEBDAV_UPLOAD_ONLY : HUB_WEBDAV_TWO_WAY, flag(stop), &sum);
-    std::memset(c.password, 0, sizeof(c.password));
+    wipeCfgSecrets(c);
     r.pulled = sum.pulled; r.pushed = sum.pushed; r.conflicts = sum.conflicts; r.skipped = sum.skipped;
     r.error = s(sum.error);
     return r;
@@ -770,7 +806,8 @@ QList<Core::WebDavConflict> Core::webdavListConflicts(const QString &root, const
 
 bool Core::webdavResolveConflict(const QString &root, const QVariantMap &m, const QString &password,
                                  int engine, const QString &name, const QString &relPath,
-                                 bool keepCloud, QString *error, const std::atomic_bool *stop)
+                                 bool keepCloud, QString *error, const std::atomic_bool *stop,
+                                 const QString &sshPrivateKey)
 {
     HubGame g{};
     char save[HUB_PATH_SIZE] = {0}, key[HUB_WEBDAV_KEY_SIZE] = {0};
@@ -780,12 +817,12 @@ bool Core::webdavResolveConflict(const QString &root, const QVariantMap &m, cons
         if (error) *error = QStringLiteral("Invalid game");
         return false;
     }
-    HubWebDavConfig c = toCfg(m, password);
+    HubWebDavConfig c = toCfg(m, password, sshPrivateKey);
     char err[160] = {0};
     const bool ok = hub_webdav_resolve_conflict(
         b(root).constData(), &c, key, save, &g, b(relPath).constData(),
         keepCloud ? HUB_WEBDAV_KEEP_CLOUD : HUB_WEBDAV_KEEP_LOCAL, flag(stop), err);
-    std::memset(c.password, 0, sizeof(c.password));
+    wipeCfgSecrets(c);
     if (!ok && error) *error = err[0] ? s(err) : QStringLiteral("Could not resolve conflict");
     return ok;
 }
