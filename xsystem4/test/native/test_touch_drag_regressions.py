@@ -2919,16 +2919,17 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
     fake_ticks += 16; PE_UpdateInputState(16);
     assert(part_clicks[7] == 2);
     // Game switches back to MEMBER and calls EndInput/BeginInput before FINGERUP arrives.
+    // Those calls must not clear hover by themselves (Rance 10 polls them every
+    // loop); the ui_transition_gen change is detected on the next input poll.
     ctrl_stack.active = 1;
     parts_ctx_stub.ui_transition_gen++;
     PE_EndInput();
     PE_BeginInput();
-    assert(pending_touch_hover_clear);
-    // Now FINGERUP arrives before next PE_UpdateInputState -> clears immediately!
+    // FINGERUP arrives before next PE_UpdateInputState.
     fake_num_touch_fingers = 0;
     sim_finger_event(1, 20, 1170.0f / 1280.0f, 685.0f / 720.0f, false);
-    assert(touch_hover_cleared && !pending_touch_hover_clear);
     fake_ticks += 16; PE_UpdateInputState(16);
+    assert(touch_hover_cleared && !pending_touch_hover_clear);
     mouse_get_pos(&mx, &my);
     assert(mx == -1 && my == -1);
     assert(!member_back.is_hovered && member_back.state == PARTS_STATE_DEFAULT);
@@ -3205,6 +3206,19 @@ static void sim_full_touch_tap(int x, int y, SDL_FingerID fid) {
            pending_touch_hover_clear == TOUCH_HOVER_ACTIVE);
     fake_ticks += 16; PE_UpdateInputState(16);
     assert(!wheel_list.is_hovered && wheel_list.state == PARTS_STATE_DEFAULT);
+
+    // 8. Rance 10 polls PE_BeginInput/PE_EndInput around its per-frame input
+    //    loop. They must not upgrade a same-controller PARTS_SUPPRESSED hover
+    //    to CLEARED, or the hover-kept battle skill menu closes on finger-up.
+    int pos_before_loop_x = 0, pos_before_loop_y = 0;
+    mouse_get_pos(&pos_before_loop_x, &pos_before_loop_y);
+    assert(pos_before_loop_x != -1 && pos_before_loop_y != -1);
+    PE_BeginInput();
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    PE_EndInput();
+    assert(touch_hover_cleared == TOUCH_HOVER_PARTS_SUPPRESSED);
+    mouse_get_pos(&mx, &my);
+    assert(mx == pos_before_loop_x && my == pos_before_loop_y);
 """, extra_helpers=helpers))
 
 

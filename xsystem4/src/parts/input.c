@@ -1471,6 +1471,10 @@ struct string *PE_GetClickMissSoundName(void)
 	return string_ref(click_miss_sound_name ? click_miss_sound_name : &EMPTY_STRING);
 }
 
+// Rance 10 calls PE_BeginInput/EndInput around its per-frame input polling.
+// Do not clear idle touch hover here: that would upgrade PARTS_SUPPRESSED to
+// CLEARED and close hover-kept menus such as the battle skill list. Real
+// screen changes are detected by parts_check_touch_hover_transition().
 void PE_BeginInput(void)
 {
 	if (parts_v2) {
@@ -1478,20 +1482,15 @@ void PE_BeginInput(void)
 		parts_clear_focus(-1);
 	}
 	parts_began_click = true;
-	input_clear_idle_touch_hover();
 }
 
 void PE_EndInput(void)
 {
-	bool was_began = parts_began_click;
-	int prev_depth = input_depth;
 	if (parts_v2) {
 		if (input_depth > 0) input_depth--;
 		if (input_depth > 0) parts_clear_focus(-1);
 		parts_began_click = input_depth > 0;
 	} else parts_began_click = false;
-	if (was_began || (parts_v2 && prev_depth > 0))
-		input_clear_idle_touch_hover();
 	if (!parts_began_click) {
 		if (text_box_focus)
 			parts_set_focus(text_box_focus, false);
