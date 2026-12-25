@@ -47,7 +47,7 @@ Invoke-Setup $Installer $dirOption
 Assert-Data
 if (Test-Path $legacy) { throw 'Unmodified legacy font left behind' }
 if ((Get-FileHash -LiteralPath $custom).Hash -cne $modifiedHash) { throw 'Custom font changed' }
-$files = 'AliceHub.exe', 'engines\system3.exe', 'engines\xsystem35.exe', 'engines\xsystem4.exe'
+$files = 'AliceHub.exe', 'engines\system3.exe', 'engines\xsystem35.exe', 'engines\xsystem4.exe', 'engines\alicehub_sync_transport.dll'
 foreach ($file in $files) {
     if (!(Test-Path (Join-Path $destination $file))) { throw "Missing $file" }
 }

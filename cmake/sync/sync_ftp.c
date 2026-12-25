@@ -23,6 +23,8 @@
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+#elif defined(_WIN32)
+#include <wincrypt.h>
 #endif
 #endif
 
@@ -69,6 +71,23 @@ typedef struct {
 } FtpImpl;
 
 /* ---------------- Pluggable TLS Stream Layer (OpenSSL / mbedTLS) ---------------- */
+
+#if defined(ALICEHUB_SYNC_TLS_MBEDTLS) && defined(_WIN32)
+static void ftp_load_windows_root_cas(mbedtls_x509_crt *cacert)
+{
+    HCERTSTORE store = CertOpenSystemStoreA(0, "ROOT");
+    if (!store)
+        return;
+    PCCERT_CONTEXT cert = NULL;
+    while ((cert = CertEnumCertificatesInStore(store, cert)) != NULL) {
+        if (cert->dwCertEncodingType == X509_ASN_ENCODING &&
+            cert->pbCertEncoded && cert->cbCertEncoded > 0) {
+            (void)mbedtls_x509_crt_parse_der(cacert, cert->pbCertEncoded, cert->cbCertEncoded);
+        }
+    }
+    CertCloseStore(store, 0);
+}
+#endif
 
 static bool ftp_tls_ctx_init(FtpImpl *impl, char *err, size_t err_cap)
 {
@@ -128,6 +147,9 @@ static bool ftp_tls_ctx_init(FtpImpl *impl, char *err, size_t err_cap)
 #ifdef __OHOS__
         (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/certs/cacert.pem");
         (void)mbedtls_x509_crt_parse_path(&impl->cacert, "/etc/security/certificates");
+#endif
+#ifdef _WIN32
+        ftp_load_windows_root_cas(&impl->cacert);
 #endif
         (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/certs/ca-certificates.crt");
         (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/cert.pem");

@@ -469,62 +469,7 @@ private struct WebDavSettingsView: View {
     let canSync: Bool
     let onChanged: () -> Void
     @HubLocalizedText private var localized
-    @State private var syncProtocol: SyncProtocol = .webdav
-    @State private var enabled = true
-    @State private var autoSync = true
-    @State private var syncAllGames = true
-    @State private var selectedGames: Set<String> = []
-    @State private var serverUrl = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var smbDomain = ""
-    @State private var sshPrivateKey = ""
-    @State private var tlsInsecure = false
-    @State private var remotePath = WebDavConfig.defaultRemotePath
-    @State private var showPassword = false
-    @State private var hasSavedConfig = false
-    @State private var busy = false
-    @State private var feedbackText: String?
-    @State private var feedbackIsError = false
-    @State private var confirmClear = false
-    @State private var loadedOnce = false
-
-    private func loadInitial(force: Bool = false) {
-        if loadedOnce && !force { return }
-        loadedOnce = true
-        let cfg = WebDavSaveSync.loadConfig()
-        hasSavedConfig = cfg.isConfigured
-        syncProtocol = cfg.syncProtocol
-        enabled = cfg.isConfigured ? cfg.enabled : true
-        autoSync = cfg.autoSync
-        syncAllGames = cfg.syncAllGames
-        selectedGames = Set(cfg.selectedGames)
-        serverUrl = cfg.serverUrl
-        username = cfg.username
-        password = cfg.password
-        smbDomain = cfg.smbDomain
-        sshPrivateKey = cfg.sshPrivateKey
-        tlsInsecure = cfg.tlsInsecure
-        remotePath = cfg.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : cfg.remotePath
-    }
-
-    private func draftConfig() -> WebDavConfig {
-        let trimmedPath = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return WebDavConfig(
-            enabled: enabled,
-            autoSync: autoSync,
-            serverUrl: serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-            password: password,
-            remotePath: trimmedPath.isEmpty ? WebDavConfig.defaultRemotePath : trimmedPath,
-            syncAllGames: syncAllGames,
-            selectedGames: syncAllGames ? [] : Array(selectedGames).sorted(),
-            syncProtocol: syncProtocol,
-            smbDomain: smbDomain.trimmingCharacters(in: .whitespacesAndNewlines),
-            sshPrivateKey: sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            tlsInsecure: tlsInsecure
-        )
-    }
+    @State private var savedConfig: WebDavConfig = WebDavSaveSync.loadConfig()
 
     private func protocolColor(_ proto: SyncProtocol) -> Color {
         switch proto {
@@ -554,6 +499,122 @@ private struct WebDavSettingsView: View {
         case .ftp: return localized("FTP 与 FTPS 服务器、NAS 与主机空间。")
         case .nfs: return localized("Linux、NAS 与 Unix 服务器的 NFS 网络文件系统。")
         }
+    }
+
+    var body: some View {
+        List {
+            Section("同步协议") {
+                ForEach(SyncProtocol.uiOrder) { proto in
+                    NavigationLink {
+                        WebDavProtocolConfigView(
+                            targetProtocol: proto,
+                            gamesDir: gamesDir,
+                            parentSyncing: $parentSyncing,
+                            canSync: canSync
+                        ) {
+                            savedConfig = WebDavSaveSync.loadConfig()
+                            onChanged()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: protocolSymbol(proto))
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(protocolColor(proto))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(proto.displayName)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundColor(HubTheme.text)
+                                    if savedConfig.isConfigured && savedConfig.syncProtocol == proto {
+                                        Text(localized(savedConfig.enabled ? "已启用" : "已停用"))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(HubTheme.primaryChip)
+                                            .padding(.horizontal, 7).padding(.vertical, 2)
+                                            .background(HubTheme.primaryChipBackground)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text(protocolSubtitle(proto))
+                                    .font(.caption)
+                                    .foregroundColor(HubTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+            }.listRowBackground(HubTheme.surface)
+        }
+        .listStyle(.insetGrouped).modifier(HubListStyle())
+        .navigationTitle("存档云同步").navigationBarTitleDisplayMode(.inline)
+        .onAppear { savedConfig = WebDavSaveSync.loadConfig() }
+    }
+}
+
+private struct WebDavProtocolConfigView: View {
+    let targetProtocol: SyncProtocol
+    let gamesDir: URL
+    @Binding var parentSyncing: Bool
+    let canSync: Bool
+    let onChanged: () -> Void
+    @HubLocalizedText private var localized
+    @State private var enabled = true
+    @State private var autoSync = true
+    @State private var syncAllGames = true
+    @State private var selectedGames: Set<String> = []
+    @State private var serverUrl = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var smbDomain = ""
+    @State private var sshPrivateKey = ""
+    @State private var tlsInsecure = false
+    @State private var remotePath = WebDavConfig.defaultRemotePath
+    @State private var showPassword = false
+    @State private var hasSavedConfig = false
+    @State private var busy = false
+    @State private var feedbackText: String?
+    @State private var feedbackIsError = false
+    @State private var confirmClear = false
+    @State private var loadedOnce = false
+
+    private func loadInitial(force: Bool = false) {
+        if loadedOnce && !force { return }
+        loadedOnce = true
+        let cfg = WebDavSaveSync.loadConfig()
+        let same = cfg.isConfigured && cfg.syncProtocol == targetProtocol
+        hasSavedConfig = same
+        enabled = same ? cfg.enabled : true
+        autoSync = cfg.autoSync
+        syncAllGames = cfg.syncAllGames
+        selectedGames = Set(cfg.selectedGames)
+        serverUrl = same ? cfg.serverUrl : ""
+        username = same ? cfg.username : ""
+        password = same ? cfg.password : ""
+        smbDomain = same ? cfg.smbDomain : ""
+        sshPrivateKey = same ? cfg.sshPrivateKey : ""
+        tlsInsecure = same ? cfg.tlsInsecure : false
+        remotePath = cfg.remotePath.isEmpty ? WebDavConfig.defaultRemotePath : cfg.remotePath
+    }
+
+    private func draftConfig() -> WebDavConfig {
+        let trimmedPath = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return WebDavConfig(
+            enabled: enabled,
+            autoSync: autoSync,
+            serverUrl: serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: targetProtocol.supportsAuth ? username.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            password: targetProtocol.supportsAuth ? password : "",
+            remotePath: trimmedPath.isEmpty ? WebDavConfig.defaultRemotePath : trimmedPath,
+            syncAllGames: syncAllGames,
+            selectedGames: syncAllGames ? [] : Array(selectedGames).sorted(),
+            syncProtocol: targetProtocol,
+            smbDomain: targetProtocol.supportsSmbDomain ? smbDomain.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            sshPrivateKey: targetProtocol.supportsSshKey ? sshPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            tlsInsecure: targetProtocol.supportsTlsInsecure ? tlsInsecure : false
+        )
     }
 
     private func saveSettings() {
@@ -671,46 +732,6 @@ private struct WebDavSettingsView: View {
     var body: some View {
         List {
             Section {
-                ForEach(SyncProtocol.uiOrder) { proto in
-                    Button {
-                        syncProtocol = proto
-                        feedbackText = nil
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: protocolSymbol(proto))
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
-                                .background(protocolColor(proto))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(proto.displayName)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundColor(HubTheme.text)
-                                Text(protocolSubtitle(proto))
-                                    .font(.caption)
-                                    .foregroundColor(HubTheme.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 8)
-                            if syncProtocol == proto {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundColor(HubTheme.primary)
-                            }
-                        }
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } header: {
-                Text("同步协议")
-            } footer: {
-                Text("不确定？大多数局域网共享文件夹和 NAS 使用 SMB。")
-            }.listRowBackground(HubTheme.surface).disabled(busy)
-
-            Section {
                 Toggle("启用存档同步", isOn: $enabled)
                 Toggle("自动同步", isOn: $autoSync)
                 NavigationLink {
@@ -736,17 +757,17 @@ private struct WebDavSettingsView: View {
             Section("服务器") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("服务器地址").font(.caption).foregroundColor(HubTheme.secondary)
-                    TextField("", text: $serverUrl, prompt: Text(verbatim: syncProtocol.urlPlaceholder))
+                    TextField("", text: $serverUrl, prompt: Text(verbatim: targetProtocol.urlPlaceholder))
                         .disableAutocorrection(true).textInputAutocapitalization(.never)
                 }
-                if syncProtocol.supportsAuth {
+                if targetProtocol.supportsAuth {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("用户名").font(.caption).foregroundColor(HubTheme.secondary)
                         TextField("", text: $username)
                             .disableAutocorrection(true).textInputAutocapitalization(.never)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(syncProtocol == .sftp ? localized("密码 / 私钥口令") : localized("密码"))
+                        Text(targetProtocol == .sftp ? localized("密码 / 私钥口令") : localized("密码"))
                             .font(.caption).foregroundColor(HubTheme.secondary)
                         HStack {
                             if showPassword {
@@ -762,14 +783,14 @@ private struct WebDavSettingsView: View {
                         }
                     }
                 }
-                if syncProtocol.supportsSmbDomain {
+                if targetProtocol.supportsSmbDomain {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("域 / 工作组（可选）").font(.caption).foregroundColor(HubTheme.secondary)
                         TextField("", text: $smbDomain, prompt: Text(verbatim: "WORKGROUP"))
                             .disableAutocorrection(true).textInputAutocapitalization(.never)
                     }
                 }
-                if syncProtocol.supportsSshKey {
+                if targetProtocol.supportsSshKey {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("SSH 私钥（可选）").font(.caption).foregroundColor(HubTheme.secondary)
@@ -785,7 +806,7 @@ private struct WebDavSettingsView: View {
                             .disableAutocorrection(true)
                     }
                 }
-                if syncProtocol.supportsTlsInsecure {
+                if targetProtocol.supportsTlsInsecure {
                     Toggle("允许自签名 TLS 证书", isOn: $tlsInsecure)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -821,7 +842,7 @@ private struct WebDavSettingsView: View {
             }.listRowBackground(HubTheme.surface)
         }
         .listStyle(.insetGrouped).modifier(HubListStyle())
-        .navigationTitle("存档云同步").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(targetProtocol.displayName).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy)
         .onAppear { loadInitial() }
         .alert("清除配置", isPresented: $confirmClear) {

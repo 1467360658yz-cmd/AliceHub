@@ -55,6 +55,12 @@ endforeach()
 
 if(ALICEHUB_SYNC_BUILD_SHARED)
   target_compile_definitions(alicehub_sync_transport PRIVATE ALICE_SYNC_BUILD_DLL)
+  if(WIN32)
+    set_target_properties(alicehub_sync_transport PROPERTIES PREFIX "")
+  endif()
+  if(MINGW)
+    target_link_options(alicehub_sync_transport PRIVATE "-Wl,--exclude-libs,ALL")
+  endif()
 endif()
 
 find_package(PkgConfig QUIET)

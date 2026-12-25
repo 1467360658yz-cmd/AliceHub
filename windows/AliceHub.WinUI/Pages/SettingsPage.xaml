@@ -370,20 +370,14 @@
                 </StackPanel>
             </Border>
 
-            <!-- WebDAV -->
+            <!-- Save Sync -->
             <Border Style="{StaticResource HubCard}">
                 <StackPanel Spacing="8">
                     <TextBlock x:Name="WebDavHeader" Style="{StaticResource HubCardTitle}" />
-                    <ToggleSwitch x:Name="WebDavEnabled" />
-                    <TextBox x:Name="WebDavServer" />
-                    <TextBox x:Name="WebDavPath" />
-                    <TextBox x:Name="WebDavUser" />
-                    <PasswordBox x:Name="WebDavPassword" />
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <Button x:Name="WebDavTest" Style="{StaticResource HubSecondaryButton}" Click="WebDavTest_Click" />
-                        <Button x:Name="WebDavSave" Style="{StaticResource HubPrimaryButton}" Click="WebDavSave_Click" />
-                    </StackPanel>
-                    <TextBlock x:Name="WebDavStatus" TextWrapping="Wrap" />
+                    <TextBlock x:Name="WebDavSummary" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="OpenSaveSyncButton" Style="{StaticResource HubSecondaryButton}"
+                            Click="OpenSaveSyncButton_Click" />
                 </StackPanel>
             </Border>
 

@@ -862,9 +862,11 @@ try
     // 7. Engine launch args, default fonts, encoding, MIDI SoundFont, and REAL engine CLI execution
     if (!string.IsNullOrWhiteSpace(packagedAppDir))
     {
-        foreach (string license in new[] { "AliceHub", "xsystem4", "xsystem35", "libsys4", "SDL" })
+        foreach (string license in new[] { "AliceHub", "xsystem4", "xsystem35", "libsys4", "SDL", "libsmb2", "libnfs", "libssh2", "mbedtls" })
             Check(File.Exists(Path.Combine(packagedAppDir, "Licenses", license + ".txt")),
                 $"Help can read packaged license: {license}");
+        Check(File.Exists(Path.Combine(packagedAppDir, "engines", "alicehub_sync_transport.dll")),
+            "Packaged Windows distribution includes alicehub_sync_transport.dll");
         Check(File.Exists(Path.Combine(packagedAppDir, "engines", "share", "system3", "licenses", "system3-sdl2")),
             "Help can read the packaged System 1–3 license");
 

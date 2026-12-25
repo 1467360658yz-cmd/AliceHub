@@ -1083,7 +1083,6 @@
     <string name="sync_proto_webdav_desc">Synology, QNAP and other WebDAV servers.</string>
     <string name="sync_proto_ftp_desc">FTP and FTPS servers, NAS devices and web hosts.</string>
     <string name="sync_proto_nfs_desc">Network File System exports on Linux, NAS and Unix servers.</string>
-    <string name="sync_proto_hint_smb">Not sure? Most NAS drives and computers sharing folders on your network use SMB.</string>
     <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
     <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
     <string name="sync_url_hint_ftp">ftp://192.168.1.10:21 (or ftpes:// / ftps://)</string>

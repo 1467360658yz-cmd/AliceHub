@@ -6,7 +6,15 @@ using System.Xml.Linq;
 
 namespace AliceHub.Core;
 
-public sealed record WebDavEndpoint(string Server, string User, string Password, string RemotePath)
+public sealed record WebDavEndpoint(
+    string Server,
+    string User,
+    string Password,
+    string RemotePath,
+    SyncProtocol Protocol = SyncProtocol.WebDav,
+    string SmbDomain = "",
+    string SshPrivateKey = "",
+    bool TlsInsecure = false)
 {
     public const string DefaultRemotePath = "/AliceHub/Saves";
 }
@@ -15,7 +23,7 @@ internal sealed record WebDavEntry(string Name, bool Directory, long? Size, Enti
 
 internal sealed record WebDavUploadResult(bool Succeeded, string? ETag = null, string? LastModified = null);
 
-internal sealed class WebDavClient : IDisposable
+internal sealed class WebDavClient : IRemoteSaveTransport
 {
     private static readonly XNamespace Dav = "DAV:";
     private static readonly HttpMethod PropFind = new("PROPFIND");
@@ -25,6 +33,7 @@ internal sealed class WebDavClient : IDisposable
     private readonly Uri endpoint;
     public string Root { get; }
     public string StateScope { get; }
+    public bool RequiresStrongEtagForUpdate => true;
 
     public WebDavClient(WebDavEndpoint config)
     {
@@ -43,16 +52,8 @@ internal sealed class WebDavClient : IDisposable
         });
     }
 
-    internal static bool TryComputeStateScope(WebDavEndpoint config, out string stateScope)
-    {
-        stateScope = "";
-        if (!TryParseEndpoint(config, out _, out string root, out string computed))
-            return false;
-        if (root.Length != 0 && !root.Split('/').All(SafeSegment))
-            return false;
-        stateScope = computed;
-        return true;
-    }
+    internal static bool TryComputeStateScope(WebDavEndpoint config, out string stateScope) =>
+        RemoteSaveTransportFactory.TryComputeStateScope(config, out stateScope);
 
     private static bool TryParseEndpoint(WebDavEndpoint? config, out Uri normalizedEndpoint, out string root, out string stateScope)
     {

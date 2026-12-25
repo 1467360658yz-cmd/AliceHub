@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="AliceHub.WinUI.Pages.SaveSyncPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  SizeChanged="Viewport_SizeChanged">
+        <StackPanel x:Name="PageContent" Spacing="14" MaxWidth="720" HorizontalAlignment="Center"
+                    Padding="0,0,0,24">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Button x:Name="BackButton" Style="{StaticResource HubSecondaryButton}" Click="BackButton_Click">
+                    <FontIcon Glyph="&#xE72B;" FontSize="14" />
+                </Button>
+                <TextBlock x:Name="HeaderTitle" Style="{StaticResource HubPageTitle}" />
+            </StackPanel>
+
+            <!-- Level 1: Protocol Selection -->
+            <Border x:Name="ProtocolListCard" Style="{StaticResource HubCard}">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="ProtocolListSlide" />
+                </Border.RenderTransform>
+                <StackPanel Spacing="10">
+                    <TextBlock x:Name="SyncProtocolHeader" FontSize="12" FontWeight="SemiBold"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Border Background="{ThemeResource HubVariantBrush}" CornerRadius="14" Padding="6">
+                        <StackPanel Spacing="4">
+                            <Button x:Name="SyncProtoSmbButton" Tag="smb"
+                                    Background="{ThemeResource HubSurfaceBrush}" BorderThickness="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="10,9" CornerRadius="10" Click="SyncProtocolButton_Click">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="9" Background="#007AFF">
+                                        <FontIcon Glyph="&#xE977;" FontSize="16" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="SMB" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Border x:Name="SyncProtoSmbBadge" Style="{StaticResource HubBadge}" Visibility="Collapsed">
+                                                <TextBlock x:Name="SyncProtoSmbBadgeText" FontSize="11"
+                                                           Foreground="{ThemeResource HubChipTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SyncProtoSmbDesc" FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="13"
+                                              VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Button>
+
+                            <Button x:Name="SyncProtoSftpButton" Tag="sftp"
+                                    Background="{ThemeResource HubSurfaceBrush}" BorderThickness="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="10,9" CornerRadius="10" Click="SyncProtocolButton_Click">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="9" Background="#34C759">
+                                        <FontIcon Glyph="&#xE72E;" FontSize="16" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="SFTP" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Border x:Name="SyncProtoSftpBadge" Style="{StaticResource HubBadge}" Visibility="Collapsed">
+                                                <TextBlock x:Name="SyncProtoSftpBadgeText" FontSize="11"
+                                                           Foreground="{ThemeResource HubChipTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SyncProtoSftpDesc" FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="13"
+                                              VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Button>
+
+                            <Button x:Name="SyncProtoWebDavButton" Tag="webdav"
+                                    Background="{ThemeResource HubSurfaceBrush}" BorderThickness="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="10,9" CornerRadius="10" Click="SyncProtocolButton_Click">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="9" Background="#FF9500">
+                                        <FontIcon Glyph="&#xE774;" FontSize="16" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="WebDAV" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Border x:Name="SyncProtoWebDavBadge" Style="{StaticResource HubBadge}" Visibility="Collapsed">
+                                                <TextBlock x:Name="SyncProtoWebDavBadgeText" FontSize="11"
+                                                           Foreground="{ThemeResource HubChipTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SyncProtoWebDavDesc" FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="13"
+                                              VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Button>
+
+                            <Button x:Name="SyncProtoFtpButton" Tag="ftp"
+                                    Background="{ThemeResource HubSurfaceBrush}" BorderThickness="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="10,9" CornerRadius="10" Click="SyncProtocolButton_Click">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="9" Background="#AF52DE">
+                                        <FontIcon Glyph="&#xE7B8;" FontSize="16" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="FTP" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Border x:Name="SyncProtoFtpBadge" Style="{StaticResource HubBadge}" Visibility="Collapsed">
+                                                <TextBlock x:Name="SyncProtoFtpBadgeText" FontSize="11"
+                                                           Foreground="{ThemeResource HubChipTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SyncProtoFtpDesc" FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="13"
+                                              VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Button>
+
+                            <Button x:Name="SyncProtoNfsButton" Tag="nfs"
+                                    Background="{ThemeResource HubSurfaceBrush}" BorderThickness="0"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    Padding="10,9" CornerRadius="10" Click="SyncProtocolButton_Click">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="9" Background="#32ADE6">
+                                        <FontIcon Glyph="&#xE8FD;" FontSize="16" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="NFS" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <Border x:Name="SyncProtoNfsBadge" Style="{StaticResource HubBadge}" Visibility="Collapsed">
+                                                <TextBlock x:Name="SyncProtoNfsBadgeText" FontSize="11"
+                                                           Foreground="{ThemeResource HubChipTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock x:Name="SyncProtoNfsDesc" FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="13"
+                                              VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Level 2: Protocol Connection Configuration -->
+            <Border x:Name="ProtocolConfigCard" Style="{StaticResource HubCard}" Visibility="Collapsed">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="ProtocolConfigSlide" />
+                </Border.RenderTransform>
+                <StackPanel Spacing="10">
+                    <ToggleSwitch x:Name="WebDavEnabled" />
+                    <TextBox x:Name="WebDavServer" />
+                    <TextBox x:Name="WebDavPath" />
+                    <TextBox x:Name="WebDavUser" />
+                    <PasswordBox x:Name="WebDavPassword" />
+                    <TextBox x:Name="WebDavSmbDomain" Visibility="Collapsed" />
+                    <TextBox x:Name="WebDavSshKey" AcceptsReturn="True" TextWrapping="Wrap"
+                             MinHeight="84" MaxHeight="140" Visibility="Collapsed" />
+                    <CheckBox x:Name="WebDavTlsInsecure" Visibility="Collapsed" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Button x:Name="WebDavTest" Style="{StaticResource HubSecondaryButton}" Click="WebDavTest_Click" />
+                        <Button x:Name="WebDavSave" Style="{StaticResource HubPrimaryButton}" Click="WebDavSave_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="WebDavStatus" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

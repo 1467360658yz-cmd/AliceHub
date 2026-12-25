@@ -17,7 +17,6 @@ public sealed partial class SettingsPage : Page
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
     private Func<string, string>? _updateStatus;
     private Func<string, string>? _cacheStatus;
-    private Func<string, string>? _webDavStatus;
     private List<GameEntry> _installedGames = [];
     private AudioEnvironmentSnapshot? _lastAudioProbe;
 
@@ -31,7 +30,6 @@ public sealed partial class SettingsPage : Page
         RefreshDiagnostics();
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
-        _ = LoadWebDavAsync();
     }
 
     private void SettingsViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -399,7 +397,7 @@ public sealed partial class SettingsPage : Page
             "従来の Windows PC セーブ先との互換性を維持");
         OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
         AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
-        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle, WebDavEnabled })
+        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle })
         {
             toggle.OnContent = Strings.T(lang, "开", "On", "オン");
             toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
@@ -447,14 +445,8 @@ public sealed partial class SettingsPage : Page
         DeveloperHeader.Text = Strings.T(lang, "开发者与诊断", "Developer & Diagnostics", "開発者と診断");
         OpenDeveloperButton.Content = Strings.T(lang, "打开开发者选项", "Open Developer Options", "開発者オプションを開く");
         WebDavHeader.Text = WebDavText.Title;
-        WebDavEnabled.Header = WebDavText.T("启用 WebDAV", "Enable WebDAV", "WebDAV を有効化");
-        WebDavServer.Header = WebDavText.T("服务器地址", "Server URL", "サーバー URL");
-        WebDavPath.Header = WebDavText.T("远程存档目录", "Remote save folder", "リモートのセーブフォルダー");
-        WebDavUser.Header = WebDavText.T("用户名", "Username", "ユーザー名");
-        WebDavPassword.Header = WebDavText.T("密码", "Password", "パスワード");
-        WebDavTest.Content = WebDavText.T("测试连接", "Test Connection", "接続をテスト");
-        WebDavSave.Content = WebDavText.T("保存", "Save", "保存");
-        WebDavStatus.Text = _webDavStatus?.Invoke(lang) ?? "";
+        UpdateSaveSyncSummary(lang);
+        OpenSaveSyncButton.Content = WebDavText.T("配置存档云同步", "Configure Save Sync", "セーブ同期を設定");
         string commit = AliceHubBuildInfo.GitCommit;
         string shortSha = commit.Length >= 7 ? commit[..7] : commit;
         VersionText.Text = Strings.T(lang, $"AliceHub WinUI 3 · 提交 {shortSha}",
@@ -635,57 +627,26 @@ public sealed partial class SettingsPage : Page
         _loading = false;
     }
 
-    private async Task LoadWebDavAsync()
+    private void UpdateSaveSyncSummary(string lang)
     {
-        var settings = App.WebDav.Preferences;
-        WebDavEnabled.IsOn = settings.Enabled;
-        WebDavServer.Text = settings.Server;
-        WebDavPath.Text = settings.RemotePath;
-        WebDavUser.Text = settings.User;
-        WebDavSave.IsEnabled = WebDavTest.IsEnabled = false;
-        try
+        var prefs = App.WebDav.Preferences;
+        if (string.IsNullOrWhiteSpace(prefs.Server))
         {
-            WebDavPassword.Password = await App.WebDav.PasswordAsync();
-            if (!App.WebDav.IntegrationAvailable)
-                SetWebDavStatus(WebDavText.UnavailableMessage);
+            WebDavSummary.Text = WebDavText.T(
+                "未配置（支持 SMB / SFTP / WebDAV / FTP / NFS）",
+                "Not configured (supports SMB / SFTP / WebDAV / FTP / NFS)",
+                "未設定（SMB / SFTP / WebDAV / FTP / NFS 対応）");
+            return;
         }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavSave.IsEnabled = WebDavTest.IsEnabled = true; }
+        string proto = SyncProtocolInfo.DisplayName(prefs.ResolvedProtocol);
+        string state = prefs.Enabled
+            ? Strings.T(lang, "已启用", "Enabled", "有効")
+            : Strings.T(lang, "已停用", "Disabled", "無効");
+        WebDavSummary.Text = $"{proto} · {state} · {prefs.Server}";
     }
 
-    private WebDavEndpoint WebDavDraft() =>
-        new(WebDavServer.Text, WebDavUser.Text, WebDavPassword.Password, WebDavPath.Text);
-
-    private async void WebDavTest_Click(object sender, RoutedEventArgs e)
-    {
-        WebDavTest.IsEnabled = false;
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await App.WebDav.TestAsync(WebDavDraft(), timeout.Token);
-            SetWebDavStatus(lang => Strings.T(lang, "连接成功。", "Connection successful.", "接続しました。"));
-        }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavTest.IsEnabled = true; }
-    }
-
-    private async void WebDavSave_Click(object sender, RoutedEventArgs e)
-    {
-        WebDavSave.IsEnabled = false;
-        try
-        {
-            await App.WebDav.SaveAsync(WebDavDraft(), WebDavEnabled.IsOn);
-            SetWebDavStatus(lang => Strings.T(lang, "设置已保存。", "Settings saved.", "設定を保存しました。"));
-        }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavSave.IsEnabled = true; }
-    }
-
-    private void SetWebDavStatus(Func<string, string> status)
-    {
-        _webDavStatus = status;
-        WebDavStatus.Text = status(Lang);
-    }
+    private void OpenSaveSyncButton_Click(object sender, RoutedEventArgs e) =>
+        App.MainAppWindow?.NavigateTo("savesync");
 
     private void SettingsControl_Changed(object sender, RoutedEventArgs e)
     {

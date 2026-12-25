@@ -219,12 +219,7 @@ class SettingsActivity : ThemedActivity() {
             showLinkedPathsManagerDialog()
         }
         findViewById<View>(R.id.row_settings_webdav).setOnClickListener {
-            WebDavSettingsDialog.show(
-                activity = this,
-                scope = scope,
-                onConfigChanged = { refreshWebDavLabel() },
-                onTrackDialog = { trackDialog(it) }
-            )
+            startActivity(Intent(this, SaveSyncSettingsActivity::class.java))
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestErrorLogAsync(this) { trackDialog(it) }
