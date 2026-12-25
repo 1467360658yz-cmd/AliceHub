@@ -171,6 +171,8 @@ export interface PerGameSettings {
 
 export type StorageLocationStatus = 'public' | 'pending' | 'private';
 
+export type SyncProtocol = 'webdav' | 'smb' | 'sftp' | 'ftp' | 'nfs';
+
 export interface GlobalSettings {
   language: AppLanguage;
   themeMode: ThemeMode;
@@ -208,6 +210,10 @@ export interface GlobalSettings {
   webDavUsername: string;
   webDavPassword: string;
   webDavRemotePath: string;
+  syncProtocol: SyncProtocol;
+  syncSmbDomain: string;
+  syncSshPrivateKey: string;
+  syncTlsInsecure: boolean;
 }
 
 export interface GameDetailParams {
@@ -564,7 +570,11 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     webDavUrl: '',
     webDavUsername: '',
     webDavPassword: '',
-    webDavRemotePath: '/AliceHub/Saves'
+    webDavRemotePath: '/AliceHub/Saves',
+    syncProtocol: 'webdav',
+    syncSmbDomain: '',
+    syncSshPrivateKey: '',
+    syncTlsInsecure: false
   };
 }
 
@@ -600,7 +610,11 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     webDavPassword: src.webDavPassword !== undefined ? src.webDavPassword : '',
     webDavRemotePath: src.webDavRemotePath !== undefined && src.webDavRemotePath.length > 0
       ? src.webDavRemotePath
-      : '/AliceHub/Saves'
+      : '/AliceHub/Saves',
+    syncProtocol: src.syncProtocol !== undefined ? src.syncProtocol : 'webdav',
+    syncSmbDomain: src.syncSmbDomain !== undefined ? src.syncSmbDomain : '',
+    syncSshPrivateKey: src.syncSshPrivateKey !== undefined ? src.syncSshPrivateKey : '',
+    syncTlsInsecure: src.syncTlsInsecure === true
   };
 }
 

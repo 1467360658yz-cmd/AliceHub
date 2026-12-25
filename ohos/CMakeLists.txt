@@ -244,6 +244,54 @@ ohos_dependency(libarchive
 ExternalProject_Add_StepDependencies(libarchive configure xz)
 
 # ---------------------------------------------------------------------------
+# Multi-protocol save sync transport dependencies (mbedTLS, libsmb2, libnfs, libssh2)
+# ---------------------------------------------------------------------------
+
+ohos_dependency(mbedtls
+  https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2
+  SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+  -DENABLE_TESTING=OFF
+  -DENABLE_PROGRAMS=OFF
+  -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
+  -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+  -DMBEDTLS_FATAL_WARNINGS=OFF)
+
+ohos_dependency(libsmb2
+  https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
+  SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+  -DLIB_SUFFIX=
+  -DENABLE_EXAMPLES=OFF
+  -DENABLE_UTILS=OFF
+  -DENABLE_LIBKRB5=OFF
+  -DENABLE_GSSAPI=OFF
+  -DENABLE_LIBDCERPC=OFF
+  -DENABLE_LIBQUIC=OFF
+  -DENABLE_RDMA=OFF
+  -DENABLE_OPENSSL=OFF)
+
+ohos_dependency(libnfs
+  https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
+  SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+  -DENABLE_TESTS=OFF
+  -DENABLE_DOCUMENTATION=OFF
+  -DENABLE_UTILS=OFF
+  -DENABLE_EXAMPLES=OFF
+  -DENABLE_MULTITHREADING=OFF
+  -DENABLE_NFS4_2=ON
+  -DENABLE_TLS=OFF)
+
+ohos_dependency(libssh2
+  https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz
+  SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+  -DBUILD_STATIC_LIBS=ON
+  -DBUILD_EXAMPLES=OFF
+  -DENABLE_ZLIB_COMPRESSION=OFF
+  -DCRYPTO_BACKEND=mbedTLS
+  -DMBEDTLS_INCLUDE_DIR=${stage}/include
+  -DMBEDCRYPTO_LIBRARY=${stage}/lib/libmbedcrypto.a)
+ExternalProject_Add_StepDependencies(libssh2 configure mbedtls)
+
+# ---------------------------------------------------------------------------
 # SDL3 (pinned OpenHarmony backend commit + AliceHub OHOS patches) & sdl2-compat
 # ---------------------------------------------------------------------------
 
@@ -363,4 +411,4 @@ ExternalProject_Add(alicehub_ohos
   BUILD_ALWAYS YES
 )
 ExternalProject_Add_StepDependencies(alicehub_ohos configure
-  SDL3 sdl2-compat libarchive xz xsystem4 xsystem35 system3)
+  SDL3 sdl2-compat libarchive xz mbedtls libsmb2 libnfs libssh2 xsystem4 xsystem35 system3)

@@ -566,6 +566,57 @@ public class WebDavSaveSyncTest {
     }
 
     @Test
+    public void multiProtocolConfigPersistenceAndProtocolPickerUi() {
+        WebDavConfig smbCfg = new WebDavConfig(
+                true, true, "smb://192.168.1.50/Saves/", "alice", "s3cr3t",
+                "/AliceHub/Saves", 0L, true, Collections.emptySet(),
+                SyncProtocol.SMB, "WORKGROUP", "", false
+        );
+        WebDavSaveSync.INSTANCE.saveConfig(context, smbCfg);
+        WebDavConfig loadedSmb = WebDavSaveSync.INSTANCE.loadConfig(context);
+        assertEquals(SyncProtocol.SMB, loadedSmb.getProtocol());
+        assertEquals("smb://192.168.1.50/Saves", loadedSmb.getServerUrl());
+        assertEquals("WORKGROUP", loadedSmb.getSmbDomain());
+
+        String fakeKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----";
+        WebDavConfig sftpCfg = new WebDavConfig(
+                true, false, "sftp://192.168.1.50:22/home/alice", "alice", "passphrase",
+                "/AliceHub/Saves", 0L, true, Collections.emptySet(),
+                SyncProtocol.SFTP, "", fakeKey, false
+        );
+        WebDavSaveSync.INSTANCE.saveConfig(context, sftpCfg);
+        WebDavConfig loadedSftp = WebDavSaveSync.INSTANCE.loadConfig(context);
+        assertEquals(SyncProtocol.SFTP, loadedSftp.getProtocol());
+        assertEquals(fakeKey, loadedSftp.getSshPrivateKey());
+        // loadConfigSummary must not decrypt SSH private key on the UI thread.
+        WebDavConfig summary = WebDavSaveSync.INSTANCE.loadConfigSummary(context);
+        assertEquals(SyncProtocol.SFTP, summary.getProtocol());
+        assertEquals("", summary.getSshPrivateKey());
+
+        WebDavConfig ftpCfg = new WebDavConfig(
+                true, true, "ftpes://nas.local:21", "alice", "pw",
+                "/AliceHub/Saves", 0L, true, Collections.emptySet(),
+                SyncProtocol.FTP, "", "", true
+        );
+        WebDavSaveSync.INSTANCE.saveConfig(context, ftpCfg);
+        WebDavConfig loadedFtp = WebDavSaveSync.INSTANCE.loadConfig(context);
+        assertEquals(SyncProtocol.FTP, loadedFtp.getProtocol());
+        assertTrue(loadedFtp.getTlsInsecure());
+
+        // Dialog renders the 5-protocol picker card
+        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
+        activity.findViewById(R.id.row_settings_webdav).performClick();
+        ShadowLooper.idleMainLooper();
+        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dlg);
+        View picker = dlg.findViewById(R.id.sync_protocol_picker);
+        assertNotNull("Expected 5-protocol picker container", picker);
+        assertTrue(picker instanceof ViewGroup);
+        assertEquals(9, ((ViewGroup) picker).getChildCount()); // 5 rows + 4 dividers
+        dlg.dismiss();
+    }
+
+    @Test
     public void listAndResolveConflictsKeepLocalAndKeepCloud() throws Exception {
         WebDavConfig cfg = testConfig(true);
         File gameDir = AppStorage.INSTANCE.saveDir(context, "ConflictGame");

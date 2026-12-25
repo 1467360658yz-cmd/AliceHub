@@ -30,6 +30,7 @@
       "ENABLE_APP_SANDBOX": false,
       "ENABLE_USER_SCRIPT_SANDBOXING": false,
       "SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/App/MacBridge.h",
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) ALICEHUB_HAS_SYNC_TRANSPORT",
       "HEADER_SEARCH_PATHS": [
         "$(SRCROOT)/../build-macos-deps/stage/include",
         "$(inherited)"
@@ -41,8 +42,17 @@
       "OTHER_LDFLAGS": [
         "$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
         "$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libalicehub_sync_transport.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libsmb2.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libssh2.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libnfs.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libmbedtls.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libmbedx509.a",
+        "$(SRCROOT)/../build-macos-deps/stage/lib/libmbedcrypto.a",
         "-lz",
         "-liconv",
+        "-framework",
+        "Security",
         "-framework",
         "CoreText",
         "$(inherited)"

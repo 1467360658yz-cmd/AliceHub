@@ -6,6 +6,7 @@
 
 #include "archive_ohos.h"
 #include "ohos_engine_platform.h"
+#include "sync_transport.h"
 
 #include <atomic>
 #include <cctype>
@@ -28,6 +29,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -3718,6 +3720,502 @@ napi_value NapiExportPcSaveFile(napi_env env, napi_callback_info info)
 }
 
 /* ------------------------------------------------------------------------- */
+/* 10. Multi-Protocol Save Sync Transport (SMB2/3, SFTP, FTP/FTPS, NFS)      */
+/* ------------------------------------------------------------------------- */
+
+struct OhosSyncSession {
+    std::mutex op_mutex;
+    AliceSyncSession *sess = nullptr;
+    std::atomic<bool> cancelled{false};
+
+    ~OhosSyncSession() {
+        if (sess) {
+            alice_sync_session_close(sess);
+            sess = nullptr;
+        }
+    }
+};
+
+std::mutex g_sync_sessions_mutex;
+std::unordered_map<int32_t, std::shared_ptr<OhosSyncSession>> g_sync_sessions;
+std::atomic<int32_t> g_next_sync_session_id{1};
+
+bool ohos_sync_cancel_cb(void *ctx)
+{
+    auto *s = static_cast<OhosSyncSession *>(ctx);
+    return s ? s->cancelled.load(std::memory_order_acquire) : false;
+}
+
+std::shared_ptr<OhosSyncSession> lookup_sync_session(int32_t id)
+{
+    std::lock_guard<std::mutex> lock(g_sync_sessions_mutex);
+    auto it = g_sync_sessions.find(id);
+    if (it == g_sync_sessions.end())
+        return nullptr;
+    return it->second;
+}
+
+void append_json_escaped(std::string &out, const char *s)
+{
+    out.push_back('"');
+    if (s) {
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(s); *p; ++p) {
+            unsigned char c = *p;
+            if (c == '"' || c == '\\') {
+                out.push_back('\\');
+                out.push_back(static_cast<char>(c));
+            } else if (c == '\b') {
+                out += "\\b";
+            } else if (c == '\f') {
+                out += "\\f";
+            } else if (c == '\n') {
+                out += "\\n";
+            } else if (c == '\r') {
+                out += "\\r";
+            } else if (c == '\t') {
+                out += "\\t";
+            } else if (c < 0x20) {
+                char hex[8];
+                snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned>(c));
+                out += hex;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+    }
+    out.push_back('"');
+}
+
+void set_obj_prop(napi_env env, napi_value obj, const char *key, napi_value val)
+{
+    napi_set_named_property(env, obj, key, val);
+}
+
+AliceSyncEndpoint parse_sync_endpoint_args(napi_env env, size_t argc, napi_value *argv)
+{
+    AliceSyncEndpoint ep;
+    std::memset(&ep, 0, sizeof(ep));
+    std::string proto, url, user, pass, remote, domain, key;
+    bool tls_insecure = false;
+    if (argc >= 1 && argv[0]) get_napi_string(env, argv[0], &proto);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &url);
+    if (argc >= 3 && argv[2]) get_napi_string(env, argv[2], &user);
+    if (argc >= 4 && argv[3]) get_napi_string(env, argv[3], &pass);
+    if (argc >= 5 && argv[4]) get_napi_string(env, argv[4], &remote);
+    if (argc >= 6 && argv[5]) get_napi_string(env, argv[5], &domain);
+    if (argc >= 7 && argv[6]) get_napi_string(env, argv[6], &key);
+    if (argc >= 8 && argv[7]) napi_get_value_bool(env, argv[7], &tls_insecure);
+
+    ep.protocol = alice_sync_protocol_from_name(proto.c_str());
+    snprintf(ep.server_url, sizeof(ep.server_url), "%s", url.c_str());
+    snprintf(ep.username, sizeof(ep.username), "%s", user.c_str());
+    snprintf(ep.password, sizeof(ep.password), "%s", pass.c_str());
+    snprintf(ep.remote_path, sizeof(ep.remote_path), "%s", remote.c_str());
+    snprintf(ep.smb_domain, sizeof(ep.smb_domain), "%s", domain.c_str());
+    snprintf(ep.ssh_private_key, sizeof(ep.ssh_private_key), "%s", key.c_str());
+    ep.tls_insecure = tls_insecure;
+    ep.timeout_ms = ALICE_SYNC_DEFAULT_TIMEOUT_MS;
+    return ep;
+}
+
+struct SyncAsyncWork {
+    enum class Op { Test, Open, EnsureDir, ListDir, Download, Upload };
+    Op op = Op::Test;
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+
+    AliceSyncEndpoint endpoint{};
+    int32_t session_id = 0;
+    std::shared_ptr<OhosSyncSession> session;
+    std::string rel_path;
+    std::string parent_rel;
+    std::string expected_meta_tag;
+    bool create_only = false;
+    std::vector<uint8_t> payload;
+
+    bool ok = false;
+    int32_t code = 0;
+    bool not_found = false;
+    int32_t out_session_id = 0;
+    std::string error;
+    std::string entries_json;
+    std::string out_meta_tag;
+    int64_t out_mtime_sec = 0;
+    std::vector<uint8_t> out_data;
+};
+
+void sync_async_execute(napi_env /*env*/, void *raw)
+{
+    auto *wd = static_cast<SyncAsyncWork *>(raw);
+    char err[ALICE_SYNC_ERR_SIZE] = {0};
+
+    switch (wd->op) {
+    case SyncAsyncWork::Op::Test: {
+        AliceSyncResult rc = alice_sync_test(&wd->endpoint, nullptr, nullptr, err, sizeof(err));
+        wd->code = static_cast<int32_t>(rc);
+        wd->ok = (rc == ALICE_SYNC_OK);
+        if (!wd->ok)
+            wd->error = err[0] ? err : "Connection failed";
+        break;
+    }
+    case SyncAsyncWork::Op::Open: {
+        auto holder = std::make_shared<OhosSyncSession>();
+        AliceSyncSession *sess = alice_sync_session_open(
+            &wd->endpoint, ohos_sync_cancel_cb, holder.get(), err, sizeof(err));
+        if (!sess) {
+            wd->ok = false;
+            wd->code = static_cast<int32_t>(ALICE_SYNC_ERR_IO);
+            wd->error = err[0] ? err : "Failed to connect to sync server";
+        } else {
+            holder->sess = sess;
+            int32_t sid = g_next_sync_session_id.fetch_add(1, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> lock(g_sync_sessions_mutex);
+                g_sync_sessions[sid] = holder;
+            }
+            wd->ok = true;
+            wd->code = static_cast<int32_t>(ALICE_SYNC_OK);
+            wd->out_session_id = sid;
+        }
+        break;
+    }
+    case SyncAsyncWork::Op::EnsureDir: {
+        if (!wd->session) {
+            wd->code = static_cast<int32_t>(ALICE_SYNC_ERR_INVALID);
+            wd->error = "Sync session closed";
+            break;
+        }
+        std::lock_guard<std::mutex> lock(wd->session->op_mutex);
+        AliceSyncResult rc = alice_sync_ensure_dir(
+            wd->session->sess, wd->rel_path.c_str(),
+            ohos_sync_cancel_cb, wd->session.get(), err, sizeof(err));
+        wd->code = static_cast<int32_t>(rc);
+        wd->ok = (rc == ALICE_SYNC_OK);
+        if (!wd->ok)
+            wd->error = err[0] ? err : "Failed to create remote directory";
+        break;
+    }
+    case SyncAsyncWork::Op::ListDir: {
+        if (!wd->session) {
+            wd->code = static_cast<int32_t>(ALICE_SYNC_ERR_INVALID);
+            wd->error = "Sync session closed";
+            break;
+        }
+        std::lock_guard<std::mutex> lock(wd->session->op_mutex);
+        AliceSyncEntryList list{};
+        AliceSyncResult rc = alice_sync_list_dir(
+            wd->session->sess, wd->rel_path.c_str(), wd->parent_rel.c_str(), &list,
+            ohos_sync_cancel_cb, wd->session.get(), err, sizeof(err));
+        wd->code = static_cast<int32_t>(rc);
+        if (rc == ALICE_SYNC_ERR_NOT_FOUND) {
+            wd->ok = true;
+            wd->not_found = true;
+            wd->entries_json = "[]";
+        } else if (rc != ALICE_SYNC_OK) {
+            wd->ok = false;
+            wd->error = err[0] ? err : "Failed to list remote directory";
+        } else {
+            std::string json;
+            json.reserve(list.count * 96 + 4);
+            json.push_back('[');
+            for (size_t i = 0; i < list.count; ++i) {
+                const AliceSyncEntry &e = list.items[i];
+                if (i > 0) json.push_back(',');
+                json += "{\"name\":";
+                append_json_escaped(json, e.name);
+                json += ",\"relPath\":";
+                append_json_escaped(json, e.rel_path);
+                json += ",\"isDir\":";
+                json += e.is_dir ? "true" : "false";
+                char nums[96];
+                snprintf(nums, sizeof(nums), ",\"size\":%lld,\"mtimeSec\":%lld,\"metaTag\":",
+                         static_cast<long long>(e.size), static_cast<long long>(e.mtime_sec));
+                json += nums;
+                append_json_escaped(json, e.meta_tag);
+                json.push_back('}');
+            }
+            json.push_back(']');
+            wd->entries_json = std::move(json);
+            wd->ok = true;
+        }
+        alice_sync_entry_list_free(&list);
+        break;
+    }
+    case SyncAsyncWork::Op::Download: {
+        if (!wd->session) {
+            wd->code = static_cast<int32_t>(ALICE_SYNC_ERR_INVALID);
+            wd->error = "Sync session closed";
+            break;
+        }
+        std::lock_guard<std::mutex> lock(wd->session->op_mutex);
+        unsigned char *data = nullptr;
+        size_t len = 0;
+        AliceSyncResult rc = alice_sync_download(
+            wd->session->sess, wd->rel_path.c_str(), ALICE_SYNC_MAX_FILE_BYTES,
+            &data, &len, ohos_sync_cancel_cb, wd->session.get(), err, sizeof(err));
+        wd->code = static_cast<int32_t>(rc);
+        if (rc == ALICE_SYNC_OK) {
+            if (data && len > 0)
+                wd->out_data.assign(data, data + len);
+            wd->ok = true;
+        } else {
+            wd->ok = false;
+            wd->error = err[0] ? err : "Download failed";
+        }
+        alice_sync_free(data);
+        break;
+    }
+    case SyncAsyncWork::Op::Upload: {
+        if (!wd->session) {
+            wd->code = static_cast<int32_t>(ALICE_SYNC_ERR_INVALID);
+            wd->error = "Sync session closed";
+            break;
+        }
+        std::lock_guard<std::mutex> lock(wd->session->op_mutex);
+        AliceSyncEntry entry{};
+        AliceSyncResult rc = alice_sync_upload(
+            wd->session->sess,
+            wd->rel_path.c_str(),
+            wd->payload.empty() ? nullptr : wd->payload.data(),
+            wd->payload.size(),
+            wd->expected_meta_tag.empty() ? nullptr : wd->expected_meta_tag.c_str(),
+            wd->create_only,
+            &entry,
+            ohos_sync_cancel_cb,
+            wd->session.get(),
+            err,
+            sizeof(err));
+        wd->code = static_cast<int32_t>(rc);
+        wd->ok = (rc == ALICE_SYNC_OK);
+        if (wd->ok) {
+            wd->out_meta_tag = entry.meta_tag;
+            wd->out_mtime_sec = entry.mtime_sec;
+        } else {
+            wd->error = err[0] ? err : "Upload failed";
+        }
+        break;
+    }
+    }
+    std::memset(wd->endpoint.password, 0, sizeof(wd->endpoint.password));
+    std::memset(wd->endpoint.ssh_private_key, 0, sizeof(wd->endpoint.ssh_private_key));
+}
+
+void sync_async_complete(napi_env env, napi_status status, void *raw)
+{
+    std::unique_ptr<SyncAsyncWork> wd(static_cast<SyncAsyncWork *>(raw));
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    bool ok = (status == napi_ok) && wd->ok;
+    set_obj_prop(env, obj, "ok", make_bool(env, ok));
+    set_obj_prop(env, obj, "code", make_int32(env, ok ? 0 : wd->code));
+    set_obj_prop(env, obj, "error", make_string(env, ok ? "" : wd->error));
+
+    switch (wd->op) {
+    case SyncAsyncWork::Op::Open:
+        set_obj_prop(env, obj, "sessionId", make_int32(env, ok ? wd->out_session_id : 0));
+        break;
+    case SyncAsyncWork::Op::ListDir:
+        set_obj_prop(env, obj, "notFound", make_bool(env, wd->not_found));
+        set_obj_prop(env, obj, "entriesJson", make_string(env, wd->entries_json.empty() ? "[]" : wd->entries_json));
+        break;
+    case SyncAsyncWork::Op::Download: {
+        napi_value data_val = nullptr;
+        if (ok) {
+            void *dst = nullptr;
+            if (napi_create_arraybuffer(env, wd->out_data.size(), &dst, &data_val) == napi_ok) {
+                if (dst && !wd->out_data.empty())
+                    std::memcpy(dst, wd->out_data.data(), wd->out_data.size());
+            } else {
+                napi_get_null(env, &data_val);
+            }
+        } else {
+            napi_get_null(env, &data_val);
+        }
+        set_obj_prop(env, obj, "data", data_val);
+        break;
+    }
+    case SyncAsyncWork::Op::Upload: {
+        set_obj_prop(env, obj, "metaTag", make_string(env, wd->out_meta_tag));
+        napi_value mtime_val = nullptr;
+        napi_create_int64(env, wd->out_mtime_sec, &mtime_val);
+        set_obj_prop(env, obj, "mtimeSec", mtime_val);
+        break;
+    }
+    default:
+        break;
+    }
+
+    napi_resolve_deferred(env, wd->deferred, obj);
+    napi_delete_async_work(env, wd->work);
+}
+
+napi_value queue_sync_async_work(napi_env env, const char *name, std::unique_ptr<SyncAsyncWork> wd)
+{
+    napi_value promise = nullptr;
+    napi_create_promise(env, &wd->deferred, &promise);
+    napi_value res_name = make_string(env, name);
+    SyncAsyncWork *raw = wd.release();
+    if (napi_create_async_work(env, nullptr, res_name, sync_async_execute, sync_async_complete,
+                               raw, &raw->work) != napi_ok ||
+        napi_queue_async_work(env, raw->work) != napi_ok) {
+        if (raw->work)
+            napi_delete_async_work(env, raw->work);
+        napi_value obj = nullptr;
+        napi_create_object(env, &obj);
+        set_obj_prop(env, obj, "ok", make_bool(env, false));
+        set_obj_prop(env, obj, "code", make_int32(env, -8));
+        set_obj_prop(env, obj, "error", make_string(env, "Failed to queue async sync work"));
+        napi_resolve_deferred(env, raw->deferred, obj);
+        delete raw;
+    }
+    return promise;
+}
+
+napi_value NapiSyncTestConnection(napi_env env, napi_callback_info info)
+{
+    size_t argc = 8;
+    napi_value argv[8] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::Test;
+    wd->endpoint = parse_sync_endpoint_args(env, argc, argv);
+    return queue_sync_async_work(env, "AliceHubSyncTest", std::move(wd));
+}
+
+napi_value NapiSyncOpenSession(napi_env env, napi_callback_info info)
+{
+    size_t argc = 8;
+    napi_value argv[8] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::Open;
+    wd->endpoint = parse_sync_endpoint_args(env, argc, argv);
+    return queue_sync_async_work(env, "AliceHubSyncOpen", std::move(wd));
+}
+
+napi_value NapiSyncCloseSession(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    if (argc >= 1 && argv[0])
+        napi_get_value_int32(env, argv[0], &sid);
+    std::shared_ptr<OhosSyncSession> dropped;
+    {
+        std::lock_guard<std::mutex> lock(g_sync_sessions_mutex);
+        auto it = g_sync_sessions.find(sid);
+        if (it != g_sync_sessions.end()) {
+            dropped = std::move(it->second);
+            g_sync_sessions.erase(it);
+        }
+    }
+    if (dropped)
+        dropped->cancelled.store(true, std::memory_order_release);
+    return make_undefined(env);
+}
+
+napi_value NapiSyncCancelSession(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    if (argc >= 1 && argv[0])
+        napi_get_value_int32(env, argv[0], &sid);
+    auto sess = lookup_sync_session(sid);
+    if (sess)
+        sess->cancelled.store(true, std::memory_order_release);
+    return make_undefined(env);
+}
+
+napi_value NapiSyncEnsureDir(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    std::string rel_dir;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &sid);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &rel_dir);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::EnsureDir;
+    wd->session_id = sid;
+    wd->session = lookup_sync_session(sid);
+    wd->rel_path = std::move(rel_dir);
+    return queue_sync_async_work(env, "AliceHubSyncEnsureDir", std::move(wd));
+}
+
+napi_value NapiSyncListDir(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value argv[3] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    std::string rel_dir, parent_rel;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &sid);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &rel_dir);
+    if (argc >= 3 && argv[2]) get_napi_string(env, argv[2], &parent_rel);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::ListDir;
+    wd->session_id = sid;
+    wd->session = lookup_sync_session(sid);
+    wd->rel_path = std::move(rel_dir);
+    wd->parent_rel = std::move(parent_rel);
+    return queue_sync_async_work(env, "AliceHubSyncListDir", std::move(wd));
+}
+
+napi_value NapiSyncDownload(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    std::string rel_path;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &sid);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &rel_path);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::Download;
+    wd->session_id = sid;
+    wd->session = lookup_sync_session(sid);
+    wd->rel_path = std::move(rel_path);
+    return queue_sync_async_work(env, "AliceHubSyncDownload", std::move(wd));
+}
+
+napi_value NapiSyncUpload(napi_env env, napi_callback_info info)
+{
+    size_t argc = 5;
+    napi_value argv[5] = { nullptr };
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t sid = 0;
+    std::string rel_path, expected_tag;
+    bool create_only = false;
+    if (argc >= 1 && argv[0]) napi_get_value_int32(env, argv[0], &sid);
+    if (argc >= 2 && argv[1]) get_napi_string(env, argv[1], &rel_path);
+    auto wd = std::make_unique<SyncAsyncWork>();
+    wd->op = SyncAsyncWork::Op::Upload;
+    wd->session_id = sid;
+    wd->session = lookup_sync_session(sid);
+    wd->rel_path = std::move(rel_path);
+    if (argc >= 3 && argv[2]) {
+        bool is_ab = false;
+        if (napi_is_arraybuffer(env, argv[2], &is_ab) == napi_ok && is_ab) {
+            void *raw = nullptr;
+            size_t len = 0;
+            if (napi_get_arraybuffer_info(env, argv[2], &raw, &len) == napi_ok && raw && len > 0) {
+                const auto *p = static_cast<const uint8_t *>(raw);
+                wd->payload.assign(p, p + len);
+            }
+        }
+    }
+    if (argc >= 4 && argv[3]) get_napi_string(env, argv[3], &expected_tag);
+    if (argc >= 5 && argv[4]) napi_get_value_bool(env, argv[4], &create_only);
+    wd->expected_meta_tag = std::move(expected_tag);
+    wd->create_only = create_only;
+    return queue_sync_async_work(env, "AliceHubSyncUpload", std::move(wd));
+}
+
+/* ------------------------------------------------------------------------- */
 /* Module Init                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -3776,6 +4274,14 @@ napi_value Init(napi_env env, napi_value exports)
         { "readGlobalSaveSummary",   nullptr, NapiReadGlobalSaveSummary,   nullptr, nullptr, nullptr, napi_default, nullptr },
         { "writeGlobalSaveMod",      nullptr, NapiWriteGlobalSaveMod,      nullptr, nullptr, nullptr, napi_default, nullptr },
         { "exportPcSaveFile",        nullptr, NapiExportPcSaveFile,        nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncTestConnection",      nullptr, NapiSyncTestConnection,      nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncOpenSession",         nullptr, NapiSyncOpenSession,         nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncCloseSession",        nullptr, NapiSyncCloseSession,        nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncCancelSession",       nullptr, NapiSyncCancelSession,       nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncEnsureDir",           nullptr, NapiSyncEnsureDir,           nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncListDir",             nullptr, NapiSyncListDir,             nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncDownload",            nullptr, NapiSyncDownload,            nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "syncUpload",              nullptr, NapiSyncUpload,              nullptr, nullptr, nullptr, napi_default, nullptr },
     };
 
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

@@ -52,7 +52,7 @@ if [[ -z "$BISON_BIN" ]]; then
 fi
 
 need_deps=0
-if [[ "${ALICEHUB_MAC_REBUILD_DEPS:-0}" == "1" || ! -f "$deps/stage/lib/libarchive.a" || ! -f "$deps/stage/lib/libSDL2.a" ]]; then
+if [[ "${ALICEHUB_MAC_REBUILD_DEPS:-0}" == "1" || ! -f "$deps/stage/lib/libarchive.a" || ! -f "$deps/stage/lib/libSDL2.a" || ! -f "$deps/stage/lib/libalicehub_sync_transport.a" ]]; then
   need_deps=1
 elif [[ "$BUILD_BISON" == "ON" && ! -x "$deps/stage/bin/bison" ]]; then
   need_deps=1

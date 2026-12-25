@@ -20,6 +20,10 @@
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
 #endif
 
 typedef enum {
@@ -109,12 +113,27 @@ static bool ftp_tls_ctx_init(FtpImpl *impl, char *err, size_t err_cap)
     if (impl->tls_insecure) {
         mbedtls_ssl_conf_authmode(&impl->ssl_conf, MBEDTLS_SSL_VERIFY_NONE);
     } else {
+#ifdef __APPLE__
+        /* Apple platforms validate the full peer chain and hostname via Security.framework
+           (SecTrustEvaluateWithError) right after handshake, honoring system & user CAs. */
+        mbedtls_ssl_conf_authmode(&impl->ssl_conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
+#else
 #ifdef ALICEHUB_SYNC_CA_BUNDLE_PATH
         (void)mbedtls_x509_crt_parse_file(&impl->cacert, ALICEHUB_SYNC_CA_BUNDLE_PATH);
 #endif
+#ifdef __ANDROID__
+        (void)mbedtls_x509_crt_parse_path(&impl->cacert, "/apex/com.android.conscrypt/cacerts");
+        (void)mbedtls_x509_crt_parse_path(&impl->cacert, "/system/etc/security/cacerts");
+#endif
+#ifdef __OHOS__
+        (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/certs/cacert.pem");
+        (void)mbedtls_x509_crt_parse_path(&impl->cacert, "/etc/security/certificates");
+#endif
         (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/certs/ca-certificates.crt");
+        (void)mbedtls_x509_crt_parse_file(&impl->cacert, "/etc/ssl/cert.pem");
         mbedtls_ssl_conf_ca_chain(&impl->ssl_conf, &impl->cacert, NULL);
         mbedtls_ssl_conf_authmode(&impl->ssl_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+#endif
     }
     return true;
 #else
@@ -162,6 +181,75 @@ static int mbedtls_bio_recv(void *ctx, unsigned char *buf, size_t len)
         return MBEDTLS_ERR_NET_RECV_FAILED;
     return rc;
 }
+
+#ifdef __APPLE__
+static bool ftp_verify_apple_trust(FtpImpl *impl, mbedtls_ssl_context *ssl, char *err, size_t err_cap)
+{
+    const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(ssl);
+    if (!peer) {
+        alice_sync_set_err(err, err_cap, "FTPS server did not present a TLS certificate");
+        return false;
+    }
+    CFMutableArrayRef certs = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    if (!certs) {
+        alice_sync_set_err(err, err_cap, "FTPS certificate allocation failed");
+        return false;
+    }
+    for (const mbedtls_x509_crt *c = peer; c != NULL; c = c->next) {
+        CFDataRef der = CFDataCreate(kCFAllocatorDefault, c->raw.p, (CFIndex)c->raw.len);
+        if (der) {
+            SecCertificateRef sec_cert = SecCertificateCreateWithData(kCFAllocatorDefault, der);
+            CFRelease(der);
+            if (sec_cert) {
+                CFArrayAppendValue(certs, sec_cert);
+                CFRelease(sec_cert);
+            }
+        }
+    }
+    if (CFArrayGetCount(certs) == 0) {
+        CFRelease(certs);
+        alice_sync_set_err(err, err_cap, "FTPS server certificate could not be parsed");
+        return false;
+    }
+    CFStringRef host_cf = CFStringCreateWithCString(kCFAllocatorDefault, impl->host, kCFStringEncodingUTF8);
+    SecPolicyRef policy = SecPolicyCreateSSL(true, host_cf);
+    if (host_cf)
+        CFRelease(host_cf);
+    if (!policy) {
+        CFRelease(certs);
+        alice_sync_set_err(err, err_cap, "FTPS SSL trust policy creation failed");
+        return false;
+    }
+    SecTrustRef trust = NULL;
+    OSStatus status = SecTrustCreateWithCertificates(certs, policy, &trust);
+    CFRelease(policy);
+    CFRelease(certs);
+    if (status != errSecSuccess || !trust) {
+        alice_sync_set_err(err, err_cap, "FTPS trust evaluation init failed (%d)", (int)status);
+        return false;
+    }
+    CFErrorRef cf_err = NULL;
+    bool ok = SecTrustEvaluateWithError(trust, &cf_err);
+    CFRelease(trust);
+    if (!ok) {
+        char reason[160] = {0};
+        if (cf_err) {
+            CFStringRef desc = CFErrorCopyDescription(cf_err);
+            if (desc) {
+                (void)CFStringGetCString(desc, reason, (CFIndex)sizeof(reason), kCFStringEncodingUTF8);
+                CFRelease(desc);
+            }
+            CFRelease(cf_err);
+        }
+        alice_sync_set_err(err, err_cap, "FTPS TLS certificate verification failed: %s",
+                           reason[0] ? reason : "untrusted certificate");
+        return false;
+    }
+    if (cf_err)
+        CFRelease(cf_err);
+    return true;
+}
+#endif
 #endif
 
 static bool ftp_stream_upgrade_tls(FtpImpl *impl, FtpStream *st, bool reuse_ctrl_session, char *err, size_t err_cap)
@@ -218,6 +306,13 @@ static bool ftp_stream_upgrade_tls(FtpImpl *impl, FtpStream *st, bool reuse_ctrl
             return false;
         }
     }
+#ifdef __APPLE__
+    if (!impl->tls_insecure && !ftp_verify_apple_trust(impl, &st->ssl, err, err_cap)) {
+        mbedtls_ssl_free(&st->ssl);
+        st->ssl_inited = false;
+        return false;
+    }
+#endif
     if (!reuse_ctrl_session) {
         mbedtls_ssl_session_free(&impl->saved_session);
         mbedtls_ssl_session_init(&impl->saved_session);

@@ -5209,6 +5209,7 @@ class OpenSourceLicensesCompletenessTest(unittest.TestCase):
                 "SDL2-prefix/src/SDL2/LICENSE.txt": "SDL2 license",
                 "SDL2_mixer-prefix/src/SDL2_mixer/LICENSE.txt": "SDL2_mixer license",
                 "SDL2_mixer-prefix/src/SDL2_mixer/src/codecs/minimp3/LICENSE": "minimp3 cc0",
+                "mbedtls-prefix/src/mbedtls/LICENSE": "mbedtls apache-2.0",
                 "freetype-prefix/src/freetype/docs/GPLv2.TXT": "freetype gplv2",
                 "stage/share/system3/licenses/system3-sdl2": "system3 license",
                 "stage/share/system3/licenses/ymfm": "ymfm license",

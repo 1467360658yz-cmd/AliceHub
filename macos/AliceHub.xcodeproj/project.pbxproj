@@ -492,8 +492,17 @@
 				OTHER_LDFLAGS = (
 					"$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
 					"$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libalicehub_sync_transport.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libsmb2.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libssh2.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libnfs.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedtls.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedx509.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedcrypto.a",
 					"-lz",
 					"-liconv",
+					"-framework",
+					Security,
 					"-framework",
 					CoreText,
 					"$(inherited)",
@@ -503,6 +512,7 @@
 				SDKROOT = macosx;
 				STRIP_INSTALLED_PRODUCT = YES;
 				STRIP_STYLE = "non-global";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = ALICEHUB_HAS_SYNC_TRANSPORT;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/App/MacBridge.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -589,8 +599,17 @@
 				OTHER_LDFLAGS = (
 					"$(SRCROOT)/../build-macos-deps/stage/lib/libarchive.a",
 					"$(SRCROOT)/../build-macos-deps/stage/lib/liblzma.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libalicehub_sync_transport.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libsmb2.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libssh2.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libnfs.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedtls.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedx509.a",
+					"$(SRCROOT)/../build-macos-deps/stage/lib/libmbedcrypto.a",
 					"-lz",
 					"-liconv",
+					"-framework",
+					Security,
 					"-framework",
 					CoreText,
 					"$(inherited)",
@@ -598,7 +617,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.alicehub.macos;
 				PRODUCT_NAME = AliceHub;
 				SDKROOT = macosx;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG ALICEHUB_HAS_SYNC_TRANSPORT";
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/App/MacBridge.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_STRICT_CONCURRENCY = minimal;

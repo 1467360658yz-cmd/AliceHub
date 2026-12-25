@@ -572,7 +572,16 @@ struct SettingsPage {
     if (this.settings.webDavUrl.trim().length === 0) {
       return '未配置';
     }
-    return this.settings.webDavEnabled ? '已开启' : '已配置';
+    const protoLabel: string = this.settings.syncProtocol === 'smb'
+      ? 'SMB'
+      : this.settings.syncProtocol === 'sftp'
+        ? 'SFTP'
+        : this.settings.syncProtocol === 'ftp'
+          ? 'FTP'
+          : this.settings.syncProtocol === 'nfs'
+            ? 'NFS'
+            : 'WebDAV';
+    return protoLabel + ' · ' + (this.settings.webDavEnabled ? '已开启' : '已配置');
   }
 
   private storageSubtitleText(): string {
@@ -784,7 +793,7 @@ struct SettingsPage {
 
               ActionRowItem({
                 iconRes: $r('app.media.ic_cloud_sync'),
-                rowTitle: 'WebDAV 存档同步',
+                rowTitle: '存档云同步',
                 rowValue: this.webDavSummaryValue(),
                 palette: this.palette(),
                 onRowClick: () => {

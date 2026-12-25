@@ -64,6 +64,11 @@ find_path(ALICEHUB_SDL2_INCLUDE_DIR
   PATH_SUFFIXES SDL2
   HINTS "${CMAKE_PREFIX_PATH}/include" "${CMAKE_STAGING_PREFIX}/include")
 
+set(ALICEHUB_SYNC_TLS_BACKEND "mbedTLS" CACHE STRING "" FORCE)
+set(ALICEHUB_SYNC_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ALICEHUB_SYNC_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/sync" "${CMAKE_CURRENT_BINARY_DIR}/sync_transport")
+
 add_library(alicehub_ohos SHARED
   alicehub_ohos_napi.cpp
   archive_ohos.c
@@ -87,6 +92,7 @@ if(ALICEHUB_SDL2_INCLUDE_DIR)
 endif()
 
 target_link_libraries(alicehub_ohos PRIVATE
+  alicehub_sync_transport
   ${ALICEHUB_ARCHIVE_LIBS}
   ZLIB::ZLIB
   ace_napi.z
