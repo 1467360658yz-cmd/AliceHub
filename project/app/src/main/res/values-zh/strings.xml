@@ -1073,7 +1073,6 @@
     <string name="sync_proto_webdav_desc">群晖、威联通、坚果云等 WebDAV 服务器。</string>
     <string name="sync_proto_ftp_desc">FTP 与 FTPS 服务器、NAS 与主机空间。</string>
     <string name="sync_proto_nfs_desc">Linux、NAS 与 Unix 服务器的 NFS 网络文件系统。</string>
-    <string name="sync_proto_hint_smb">不确定？大多数局域网共享文件夹和 NAS 使用 SMB。</string>
     <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
     <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
     <string name="sync_url_hint_ftp">ftp://192.168.1.10:21（或 ftpes:// / ftps://）</string>

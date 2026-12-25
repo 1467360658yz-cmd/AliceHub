@@ -19,6 +19,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
@@ -57,6 +58,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertThrows;
 import static org.robolectric.Shadows.shadowOf;
@@ -520,39 +522,58 @@ public class WebDavSaveSyncTest {
 
     @Test
     public void webDavSettingsDialogButtonsCenteredAndGameRowPresent() {
-        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
-        View row = activity.findViewById(R.id.row_settings_webdav);
+        SettingsActivity settings = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
+        View row = settings.findViewById(R.id.row_settings_webdav);
         assertNotNull(row);
         row.performClick();
         ShadowLooper.idleMainLooper();
 
-        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
-        assertNotNull("Expected WebDAV dialog to be shown", dlg);
-        Button btnTest = dlg.findViewById(R.id.btn_webdav_test);
-        Button btnSync = dlg.findViewById(R.id.btn_webdav_sync_now);
-        View gamesRow = dlg.findViewById(R.id.row_webdav_games);
+        Intent started = Shadows.shadowOf(settings).getNextStartedActivity();
+        assertNotNull("Expected SaveSyncSettingsActivity to be launched", started);
+        assertEquals(SaveSyncSettingsActivity.class.getName(), started.getComponent().getClassName());
+
+        SaveSyncSettingsActivity syncActivity = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
+                .create().start().resume().get();
+        ViewGroup picker = syncActivity.findViewById(R.id.sync_protocol_picker);
+        assertNotNull("Expected Level 1 5-protocol picker", picker);
+        assertNull("Expected Level 2 buttons hidden on Level 1", syncActivity.findViewById(R.id.btn_webdav_test));
+
+        // Drill into Level 2 (WebDAV = index 4: 0=SMB, 1=div, 2=SFTP, 3=div, 4=WebDAV)
+        picker.getChildAt(4).performClick();
+        ShadowLooper.idleMainLooper();
+
+        Button btnTest = syncActivity.findViewById(R.id.btn_webdav_test);
+        Button btnSync = syncActivity.findViewById(R.id.btn_webdav_sync_now);
+        Button btnSave = syncActivity.findViewById(R.id.btn_webdav_save);
+        View gamesRow = syncActivity.findViewById(R.id.row_webdav_games);
         assertNotNull(btnTest);
         assertNotNull(btnSync);
+        assertNotNull(btnSave);
         assertNotNull(gamesRow);
         assertEquals(Gravity.CENTER, btnTest.getGravity());
         assertEquals(Gravity.CENTER, btnSync.getGravity());
         assertTrue("Expected horizontal padding on Test button", btnTest.getPaddingLeft() > 0 && btnTest.getPaddingRight() > 0);
         assertTrue("Expected horizontal padding on Sync button", btnSync.getPaddingLeft() > 0 && btnSync.getPaddingRight() > 0);
         assertTrue("Expected vertical padding on Test button", btnTest.getPaddingTop() > 0 && btnTest.getPaddingBottom() > 0);
-        dlg.dismiss();
+
+        // Back from Level 2 returns to Level 1 protocol picker
+        syncActivity.onBackPressed();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("Expected Level 1 protocol picker after back", syncActivity.findViewById(R.id.sync_protocol_picker));
     }
 
     @Test
     public void webDavPasswordStartsMaskedAndCanBeShownAndHidden() {
-        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
-        activity.findViewById(R.id.row_settings_webdav).performClick();
+        SaveSyncSettingsActivity syncActivity = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
+                .create().start().resume().get();
+        ViewGroup picker = syncActivity.findViewById(R.id.sync_protocol_picker);
+        assertNotNull(picker);
+        picker.getChildAt(4).performClick(); // WebDAV -> Level 2
         ShadowLooper.idleMainLooper();
 
-        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
-        assertNotNull(dlg);
         ArrayList<View> buttons = new ArrayList<>();
-        dlg.getWindow().getDecorView().findViewsWithText(
-                buttons, activity.getString(R.string.webdav_show_password), View.FIND_VIEWS_WITH_TEXT);
+        syncActivity.getWindow().getDecorView().findViewsWithText(
+                buttons, syncActivity.getString(R.string.webdav_show_password), View.FIND_VIEWS_WITH_TEXT);
         assertEquals(1, buttons.size());
         View toggle = buttons.get(0);
         EditText password = (EditText) ((ViewGroup) toggle.getParent()).getChildAt(0);
@@ -562,7 +583,6 @@ public class WebDavSaveSyncTest {
         assertFalse(password.getTransformationMethod() instanceof PasswordTransformationMethod);
         toggle.performClick();
         assertTrue(password.getTransformationMethod() instanceof PasswordTransformationMethod);
-        dlg.dismiss();
     }
 
     @Test
@@ -603,17 +623,21 @@ public class WebDavSaveSyncTest {
         assertEquals(SyncProtocol.FTP, loadedFtp.getProtocol());
         assertTrue(loadedFtp.getTlsInsecure());
 
-        // Dialog renders the 5-protocol picker card
-        SettingsActivity activity = Robolectric.buildActivity(SettingsActivity.class).create().start().resume().get();
-        activity.findViewById(R.id.row_settings_webdav).performClick();
-        ShadowLooper.idleMainLooper();
-        AlertDialog dlg = ShadowAlertDialog.getLatestAlertDialog();
-        assertNotNull(dlg);
-        View picker = dlg.findViewById(R.id.sync_protocol_picker);
+        // Two-level SaveSyncSettingsActivity renders 5-protocol picker on Level 1 (no SMB hint text)
+        SaveSyncSettingsActivity syncActivity = Robolectric.buildActivity(SaveSyncSettingsActivity.class)
+                .create().start().resume().get();
+        View picker = syncActivity.findViewById(R.id.sync_protocol_picker);
         assertNotNull("Expected 5-protocol picker container", picker);
         assertTrue(picker instanceof ViewGroup);
         assertEquals(9, ((ViewGroup) picker).getChildCount()); // 5 rows + 4 dividers
-        dlg.dismiss();
+        ArrayList<View> hintMatches = new ArrayList<>();
+        syncActivity.getWindow().getDecorView().findViewsWithText(hintMatches, "Not sure?", View.FIND_VIEWS_WITH_TEXT);
+        assertTrue("SMB recommendation hint text should be removed", hintMatches.isEmpty());
+        // Tap SMB (row 0) -> drills into Level 2 config page
+        ((ViewGroup) picker).getChildAt(0).performClick();
+        ShadowLooper.idleMainLooper();
+        assertNull(syncActivity.findViewById(R.id.sync_protocol_picker));
+        assertNotNull(syncActivity.findViewById(R.id.btn_webdav_save));
     }
 
     @Test

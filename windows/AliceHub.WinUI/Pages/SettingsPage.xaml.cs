@@ -1,7 +1,6 @@
 using AliceHub.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -18,8 +17,6 @@ public sealed partial class SettingsPage : Page
     private string Lang => Strings.ResolveLanguage(App.Settings.Language);
     private Func<string, string>? _updateStatus;
     private Func<string, string>? _cacheStatus;
-    private Func<string, string>? _webDavStatus;
-    private SyncProtocol _syncProtocol = SyncProtocol.WebDav;
     private List<GameEntry> _installedGames = [];
     private AudioEnvironmentSnapshot? _lastAudioProbe;
 
@@ -33,7 +30,6 @@ public sealed partial class SettingsPage : Page
         RefreshDiagnostics();
         _loading = false;
         Loaded += async (_, _) => await RefreshCacheSizeAsync();
-        _ = LoadWebDavAsync();
     }
 
     private void SettingsViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -401,7 +397,7 @@ public sealed partial class SettingsPage : Page
             "従来の Windows PC セーブ先との互換性を維持");
         OnlineFeaturesToggle.Header = Strings.T(lang, "启用在线功能（在线商店与自动更新检查）", "Enable Online Features (Store & Update Checks)", "オンライン機能を有効化（ストアと更新確認）");
         AutoCheckUpdatesToggle.Header = Strings.T(lang, "启动时自动检查更新", "Automatically Check for Updates on Startup", "起動時に自動で更新を確認");
-        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle, WebDavEnabled })
+        foreach (ToggleSwitch toggle in new[] { FullscreenToggle, LegacySaveToggle, OnlineFeaturesToggle, AutoCheckUpdatesToggle, AudioFallbackToggle })
         {
             toggle.OnContent = Strings.T(lang, "开", "On", "オン");
             toggle.OffContent = Strings.T(lang, "关", "Off", "オフ");
@@ -449,31 +445,8 @@ public sealed partial class SettingsPage : Page
         DeveloperHeader.Text = Strings.T(lang, "开发者与诊断", "Developer & Diagnostics", "開発者と診断");
         OpenDeveloperButton.Content = Strings.T(lang, "打开开发者选项", "Open Developer Options", "開発者オプションを開く");
         WebDavHeader.Text = WebDavText.Title;
-        WebDavEnabled.Header = WebDavText.T("启用存档同步", "Enable Save Sync", "セーブ同期を有効化");
-        SyncProtocolHeader.Text = WebDavText.T("同步协议", "PROTOCOLS", "同期プロトコル");
-        SyncProtoSmbDesc.Text = SyncProtocolInfo.Description(lang, SyncProtocol.Smb);
-        SyncProtoSftpDesc.Text = SyncProtocolInfo.Description(lang, SyncProtocol.Sftp);
-        SyncProtoWebDavDesc.Text = SyncProtocolInfo.Description(lang, SyncProtocol.WebDav);
-        SyncProtoFtpDesc.Text = SyncProtocolInfo.Description(lang, SyncProtocol.Ftp);
-        SyncProtoNfsDesc.Text = SyncProtocolInfo.Description(lang, SyncProtocol.Nfs);
-        SyncProtocolHint.Text = WebDavText.T(
-            "不确定选哪个？局域网内大多数 NAS 和电脑共享文件夹默认使用 SMB。",
-            "Not sure? Most NAS drives and computers sharing folders on your network use SMB.",
-            "迷ったら：ネットワーク上の多くの NAS や共有フォルダーは SMB を使用します。");
-        WebDavPath.Header = WebDavText.T("远程存档目录", "Remote save folder", "リモートのセーブフォルダー");
-        WebDavPath.PlaceholderText = WebDavEndpoint.DefaultRemotePath;
-        WebDavSmbDomain.Header = WebDavText.T("域 / 工作组（可选）", "Domain / Workgroup (optional)", "ドメイン / ワークグループ（任意）");
-        WebDavSmbDomain.PlaceholderText = "WORKGROUP";
-        WebDavSshKey.Header = WebDavText.T("SSH 私钥 PEM（可选）", "SSH Private Key PEM (optional)", "SSH 秘密鍵 PEM（任意）");
-        WebDavSshKey.PlaceholderText = "-----BEGIN OPENSSH PRIVATE KEY-----";
-        WebDavTlsInsecure.Content = WebDavText.T(
-            "允许自签名 / 未验证的 FTPS 证书",
-            "Allow self-signed / unverified FTPS certificates",
-            "自己署名または未検証の FTPS 証明書を許可");
-        WebDavTest.Content = WebDavText.T("测试连接", "Test Connection", "接続をテスト");
-        WebDavSave.Content = WebDavText.T("保存", "Save", "保存");
-        WebDavStatus.Text = _webDavStatus?.Invoke(lang) ?? "";
-        UpdateSyncProtocolUi();
+        UpdateSaveSyncSummary(lang);
+        OpenSaveSyncButton.Content = WebDavText.T("配置存档云同步", "Configure Save Sync", "セーブ同期を設定");
         string commit = AliceHubBuildInfo.GitCommit;
         string shortSha = commit.Length >= 7 ? commit[..7] : commit;
         VersionText.Text = Strings.T(lang, $"AliceHub WinUI 3 · 提交 {shortSha}",
@@ -654,142 +627,26 @@ public sealed partial class SettingsPage : Page
         _loading = false;
     }
 
-    private async Task LoadWebDavAsync()
+    private void UpdateSaveSyncSummary(string lang)
     {
-        var settings = App.WebDav.Preferences;
-        _syncProtocol = settings.ResolvedProtocol;
-        WebDavEnabled.IsOn = settings.Enabled;
-        WebDavServer.Text = settings.Server;
-        WebDavPath.Text = settings.RemotePath;
-        WebDavUser.Text = settings.User;
-        WebDavSmbDomain.Text = settings.SmbDomain ?? "";
-        WebDavTlsInsecure.IsChecked = settings.TlsInsecure;
-        UpdateSyncProtocolUi();
-        WebDavSave.IsEnabled = WebDavTest.IsEnabled = false;
-        try
+        var prefs = App.WebDav.Preferences;
+        if (string.IsNullOrWhiteSpace(prefs.Server))
         {
-            WebDavPassword.Password = await App.WebDav.PasswordAsync();
-            WebDavSshKey.Text = await App.WebDav.SshPrivateKeyAsync();
-            if (!App.WebDav.IntegrationAvailable)
-                SetWebDavStatus(WebDavText.UnavailableMessage);
+            WebDavSummary.Text = WebDavText.T(
+                "未配置（支持 SMB / SFTP / WebDAV / FTP / NFS）",
+                "Not configured (supports SMB / SFTP / WebDAV / FTP / NFS)",
+                "未設定（SMB / SFTP / WebDAV / FTP / NFS 対応）");
+            return;
         }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavSave.IsEnabled = WebDavTest.IsEnabled = true; }
+        string proto = SyncProtocolInfo.DisplayName(prefs.ResolvedProtocol);
+        string state = prefs.Enabled
+            ? Strings.T(lang, "已启用", "Enabled", "有効")
+            : Strings.T(lang, "已停用", "Disabled", "無効");
+        WebDavSummary.Text = $"{proto} · {state} · {prefs.Server}";
     }
 
-    private void SyncProtocolButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string tag })
-        {
-            _syncProtocol = SyncProtocolInfo.FromWireName(tag);
-            UpdateSyncProtocolUi();
-        }
-    }
-
-    private void UpdateSyncProtocolUi()
-    {
-        string lang = Lang;
-        var chipBrush = Application.Current.Resources.TryGetValue("HubChipBrush", out object? chip) ? chip as Brush : null;
-        var primaryBrush = Application.Current.Resources.TryGetValue("HubPrimaryBrush", out object? prim) ? prim as Brush : null;
-        var surfaceBrush = Application.Current.Resources.TryGetValue("HubSurfaceBrush", out object? surf) ? surf as Brush : null;
-
-        (SyncProtocol Proto, Button Btn, FontIcon Check)[] cards =
-        [
-            (SyncProtocol.Smb, SyncProtoSmbButton, SyncProtoSmbCheck),
-            (SyncProtocol.Sftp, SyncProtoSftpButton, SyncProtoSftpCheck),
-            (SyncProtocol.WebDav, SyncProtoWebDavButton, SyncProtoWebDavCheck),
-            (SyncProtocol.Ftp, SyncProtoFtpButton, SyncProtoFtpCheck),
-            (SyncProtocol.Nfs, SyncProtoNfsButton, SyncProtoNfsCheck),
-        ];
-
-        foreach (var (proto, btn, check) in cards)
-        {
-            bool active = proto == _syncProtocol;
-            if (active && chipBrush is not null)
-                btn.Background = chipBrush;
-            else if (surfaceBrush is not null)
-                btn.Background = surfaceBrush;
-            else
-                btn.ClearValue(Control.BackgroundProperty);
-
-            btn.BorderThickness = active ? new Thickness(1.5) : new Thickness(0);
-            if (active && primaryBrush is not null)
-                btn.BorderBrush = primaryBrush;
-            else
-                btn.ClearValue(Control.BorderBrushProperty);
-
-            check.Glyph = active ? "\uE73E" : "\uE76C";
-            if (active && primaryBrush is not null)
-                check.Foreground = primaryBrush;
-            else
-                check.ClearValue(IconElement.ForegroundProperty);
-        }
-
-        WebDavServer.Header = _syncProtocol switch
-        {
-            SyncProtocol.Smb => Strings.T(lang, "SMB 共享地址", "SMB Share URL", "SMB 共有 URL"),
-            SyncProtocol.Sftp => Strings.T(lang, "SFTP 服务器地址", "SFTP Server URL", "SFTP サーバー URL"),
-            SyncProtocol.Ftp => Strings.T(lang, "FTP / FTPS 服务器地址", "FTP / FTPS Server URL", "FTP / FTPS サーバー URL"),
-            SyncProtocol.Nfs => Strings.T(lang, "NFS 导出地址", "NFS Export URL", "NFS エクスポート URL"),
-            _ => Strings.T(lang, "服务器地址", "Server URL", "サーバー URL"),
-        };
-        WebDavServer.PlaceholderText = SyncProtocolInfo.PlaceholderUrl(_syncProtocol);
-
-        bool isNfs = _syncProtocol == SyncProtocol.Nfs;
-        WebDavUser.Visibility = isNfs ? Visibility.Collapsed : Visibility.Visible;
-        WebDavPassword.Visibility = isNfs ? Visibility.Collapsed : Visibility.Visible;
-        WebDavSmbDomain.Visibility = _syncProtocol == SyncProtocol.Smb ? Visibility.Visible : Visibility.Collapsed;
-        WebDavSshKey.Visibility = _syncProtocol == SyncProtocol.Sftp ? Visibility.Visible : Visibility.Collapsed;
-        WebDavTlsInsecure.Visibility = _syncProtocol == SyncProtocol.Ftp ? Visibility.Visible : Visibility.Collapsed;
-
-        WebDavUser.Header = _syncProtocol is SyncProtocol.Smb or SyncProtocol.Ftp
-            ? Strings.T(lang, "用户名（可选，留空按访客/匿名登录）", "Username (optional, blank for guest/anonymous)", "ユーザー名（任意・空欄でゲスト/匿名）")
-            : Strings.T(lang, "用户名", "Username", "ユーザー名");
-        WebDavPassword.Header = _syncProtocol == SyncProtocol.Sftp
-            ? Strings.T(lang, "密码 / 私钥口令", "Password / Key Passphrase", "パスワード / 鍵パスフレーズ")
-            : Strings.T(lang, "密码", "Password", "パスワード");
-    }
-
-    private WebDavEndpoint WebDavDraft() => new(
-        WebDavServer.Text,
-        WebDavUser.Text,
-        WebDavPassword.Password,
-        WebDavPath.Text,
-        _syncProtocol,
-        WebDavSmbDomain.Text,
-        WebDavSshKey.Text,
-        WebDavTlsInsecure.IsChecked == true);
-
-    private async void WebDavTest_Click(object sender, RoutedEventArgs e)
-    {
-        WebDavTest.IsEnabled = false;
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await App.WebDav.TestAsync(WebDavDraft(), timeout.Token);
-            SetWebDavStatus(lang => Strings.T(lang, "连接成功。", "Connection successful.", "接続しました。"));
-        }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavTest.IsEnabled = true; }
-    }
-
-    private async void WebDavSave_Click(object sender, RoutedEventArgs e)
-    {
-        WebDavSave.IsEnabled = false;
-        try
-        {
-            await App.WebDav.SaveAsync(WebDavDraft(), WebDavEnabled.IsOn);
-            SetWebDavStatus(lang => Strings.T(lang, "设置已保存。", "Settings saved.", "設定を保存しました。"));
-        }
-        catch (Exception ex) { SetWebDavStatus(lang => WebDavSyncStatus.FailureMessage(lang, ex)); }
-        finally { WebDavSave.IsEnabled = true; }
-    }
-
-    private void SetWebDavStatus(Func<string, string> status)
-    {
-        _webDavStatus = status;
-        WebDavStatus.Text = status(Lang);
-    }
+    private void OpenSaveSyncButton_Click(object sender, RoutedEventArgs e) =>
+        App.MainAppWindow?.NavigateTo("savesync");
 
     private void SettingsControl_Changed(object sender, RoutedEventArgs e)
     {

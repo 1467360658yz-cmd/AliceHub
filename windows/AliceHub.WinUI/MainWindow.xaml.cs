@@ -415,7 +415,7 @@ public sealed partial class MainWindow : Window
 
     public void NavigateTo(string tag)
     {
-        _activeTab = tag == "developer" ? "settings" : tag;
+        _activeTab = tag is "developer" or "savesync" ? "settings" : tag;
         UpdateActiveTabStyles();
 
         Type pageType = tag switch
@@ -426,6 +426,7 @@ public sealed partial class MainWindow : Window
             "downloads" => typeof(DownloadsPage),
             "saves" => typeof(SavesPage),
             "settings" => typeof(SettingsPage),
+            "savesync" => typeof(SaveSyncPage),
             "help" => typeof(HelpPage),
             "developer" => typeof(DeveloperPage),
             _ => typeof(LibraryPage),

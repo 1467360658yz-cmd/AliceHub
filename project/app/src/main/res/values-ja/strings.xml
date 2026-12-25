@@ -1073,7 +1073,6 @@
     <string name="sync_proto_webdav_desc">Synology、QNAP などの WebDAV サーバー。</string>
     <string name="sync_proto_ftp_desc">FTP / FTPS サーバー、NAS、Web ホスト。</string>
     <string name="sync_proto_nfs_desc">Linux、NAS、Unix サーバーの NFS エクスポート。</string>
-    <string name="sync_proto_hint_smb">迷ったら SMB：ほとんどの NAS や共有フォルダは SMB を使用します。</string>
     <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
     <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
     <string name="sync_url_hint_ftp">ftp://192.168.1.10:21（ftpes:// / ftps:// 対応）</string>

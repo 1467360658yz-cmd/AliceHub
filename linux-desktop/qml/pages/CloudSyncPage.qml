@@ -6,12 +6,23 @@ import org.kde.kirigami as Kirigami
 import org.alicehub.app
 
 // Multi-protocol cloud save sync configuration page (SMB, SFTP, WebDAV, FTP/FTPS, NFS).
+// Two-level navigation: Level 1 selects a protocol, Level 2 configures connection & sync options.
 Kirigami.ScrollablePage {
     id: page
     globalToolBarStyle: Kirigami.ApplicationHeaderStyle.ToolBar
-    title: I18n.tr("存档同步协议与服务器", "Save Sync Protocols", "セーブ同期プロトコル")
+    title: editingProto === ""
+        ? I18n.tr("存档云同步", "Cloud Save Sync", "クラウドセーブ同期")
+        : I18n.tr("%1 存档同步", "%1 Save Sync", "%1 セーブ同期").arg(protoDisplayName(selectedProto))
 
+    function protoDisplayName(id) {
+        return id === "webdav" ? "WebDAV" : (id || "").toUpperCase()
+    }
+
+    property string editingProto: ""
     property string selectedProto: "webdav"
+    property string savedProto: "webdav"
+    property bool savedConfigured: false
+    property bool savedEnabled: false
 
     readonly property var protocols: [
         {
@@ -61,19 +72,28 @@ Kirigami.ScrollablePage {
         }
     ]
 
-    function loadFromConfig() {
+    function loadSummary() {
         const c = WebDav.config || ({})
         const proto = (c.protocol || "webdav").toLowerCase()
-        selectedProto = ["smb", "sftp", "webdav", "ftp", "nfs"].indexOf(proto) >= 0 ? proto : "webdav"
-        syncEnabled.checked = !!c.enabled
+        savedProto = ["smb", "sftp", "webdav", "ftp", "nfs"].indexOf(proto) >= 0 ? proto : "webdav"
+        savedConfigured = ((c.serverUrl || "").trim().length > 0)
+        savedEnabled = !!c.enabled
+    }
+
+    function openProtocol(proto) {
+        const c = WebDav.config || ({})
+        loadSummary()
+        selectedProto = proto
+        const same = savedConfigured && savedProto === proto
+        syncEnabled.checked = same ? !!c.enabled : true
         syncAuto.checked = c.autoSync !== undefined ? !!c.autoSync : true
         remotePathField.text = c.remotePath || "/AliceHub/Saves"
-        userField.text = c.username || ""
+        userField.text = same ? (c.username || "") : ""
         passField.text = ""
-        smbDomainField.text = c.smbDomain || ""
-        tlsInsecureCheck.checked = !!c.tlsInsecure
+        smbDomainField.text = same ? (c.smbDomain || "") : ""
+        tlsInsecureCheck.checked = same ? !!c.tlsInsecure : false
 
-        const url = (c.serverUrl || "").trim()
+        const url = same ? (c.serverUrl || "").trim() : ""
         davUrlField.text = selectedProto === "webdav" ? url : ""
         hostField.text = ""
         portField.text = ""
@@ -82,7 +102,7 @@ Kirigami.ScrollablePage {
         nfsExportField.text = ""
         ftpSecurityBox.currentIndex = 0
 
-        if (selectedProto !== "webdav" && url.length > 0) {
+        if (same && selectedProto !== "webdav" && url.length > 0) {
             const m = url.match(/^([a-zA-Z0-9+.-]+):\/\/(?:\[([^\]]+)\]|([^\/:]+))(?::(\d+))?(\/.*)?$/)
             if (m) {
                 const scheme = (m[1] || "").toLowerCase()
@@ -101,6 +121,7 @@ Kirigami.ScrollablePage {
                 }
             }
         }
+        editingProto = proto
     }
 
     function assembleServerUrl() {
@@ -147,21 +168,31 @@ Kirigami.ScrollablePage {
             tlsInsecure: selectedProto === "ftp" ? tlsInsecureCheck.checked : false,
             remotePath: remotePathField.text.trim() || "/AliceHub/Saves"
         })
-        if (!err && selectedProto !== "nfs" && passField.text.length > 0) {
-            WebDav.setPassword(passField.text)
-            passField.text = ""
+        if (!err) {
+            if (selectedProto !== "nfs" && passField.text.length > 0) {
+                WebDav.setPassword(passField.text)
+                passField.text = ""
+            }
+            loadSummary()
         }
         return err
     }
 
-    Component.onCompleted: loadFromConfig()
+    Component.onCompleted: loadSummary()
 
     actions: [
         Kirigami.Action {
             text: I18n.tr("返回", "Back", "戻る")
             icon.name: "go-previous"
             displayHint: Kirigami.DisplayHint.KeepVisible
-            onTriggered: applicationWindow().pageStack.layers.pop()
+            onTriggered: {
+                if (page.editingProto !== "") {
+                    page.editingProto = ""
+                    page.loadSummary()
+                } else {
+                    applicationWindow().pageStack.layers.pop()
+                }
+            }
         }
     ]
 
@@ -169,11 +200,13 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
+            visible: page.editingProto === ""
             level: 4
             text: I18n.tr("同步协议", "Protocols", "プロトコル")
         }
 
         ColumnLayout {
+            visible: page.editingProto === ""
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing
 
@@ -181,16 +214,10 @@ Kirigami.ScrollablePage {
                 model: page.protocols
                 Kirigami.AbstractCard {
                     required property var modelData
-                    readonly property bool active: page.selectedProto === modelData.id
+                    readonly property bool isConfiguredActive: page.savedConfigured && page.savedProto === modelData.id
                     Layout.fillWidth: true
                     showClickFeedback: true
-                    highlighted: active
-                    onClicked: {
-                        if (page.selectedProto !== modelData.id) {
-                            page.selectedProto = modelData.id
-                            portField.text = ""
-                        }
-                    }
+                    onClicked: page.openProtocol(modelData.id)
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.largeSpacing
                         Rectangle {
@@ -217,9 +244,11 @@ Kirigami.ScrollablePage {
                                     font.pointSize: Kirigami.Theme.defaultFont.pointSize + 1
                                 }
                                 QQC2.Label {
-                                    visible: active
-                                    text: I18n.tr("已选择", "Selected", "選択中")
-                                    color: Kirigami.Theme.positiveTextColor
+                                    visible: isConfiguredActive
+                                    text: page.savedEnabled
+                                        ? I18n.tr("已启用", "Enabled", "有効")
+                                        : I18n.tr("已停用", "Paused", "停止中")
+                                    color: page.savedEnabled ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
                                     font.bold: true
                                 }
                             }
@@ -231,33 +260,25 @@ Kirigami.ScrollablePage {
                             }
                         }
                         Kirigami.Icon {
-                            source: active ? "checkmark" : "go-next"
+                            source: "go-next"
                             implicitWidth: Kirigami.Units.iconSizes.small
                             implicitHeight: implicitWidth
-                            opacity: active ? 1.0 : 0.45
+                            opacity: 0.55
                         }
                     }
                 }
             }
         }
 
-        QQC2.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            opacity: 0.72
-            text: I18n.tr("不确定选哪个？局域网内大多数 NAS 和共享文件夹优先推荐 SMB。",
-                          "Not sure? Most NAS drives and computers sharing folders on your network use SMB.",
-                          "迷った場合は？多くの NAS や共有フォルダーは SMB に対応しています。")
-        }
-
         Kirigami.AbstractCard {
+            visible: page.editingProto !== ""
             Layout.fillWidth: true
             contentItem: Kirigami.FormLayout {
                 Layout.fillWidth: true
 
                 Kirigami.Separator {
                     Kirigami.FormData.isSection: true
-                    Kirigami.FormData.label: I18n.tr("连接配置（%1）", "Connection (%1)", "接続設定（%1）").arg(page.selectedProto.toUpperCase())
+                    Kirigami.FormData.label: I18n.tr("连接配置（%1）", "Connection (%1)", "接続設定（%1）").arg(page.protoDisplayName(page.selectedProto))
                 }
 
                 QQC2.CheckBox {
