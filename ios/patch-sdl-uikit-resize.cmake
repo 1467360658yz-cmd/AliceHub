@@ -97,3 +97,54 @@ set(start_old [=[    if (shouldStartTextInput) {
 set(start_new [=[    /* Text input is started explicitly by the game. */]=])
 patch_file_checked("src/video/uikit/SDL_uikitviewcontroller.m" "${keyboard_old}" "${keyboard_new}" "SDL keyboard notification ownership" "${keyboard_previous}")
 patch_file_checked("src/video/uikit/SDL_uikitviewcontroller.m" "${start_old}" "${start_new}" "SDL implicit text session")
+
+# During iPad rotation UIKit can call viewDidLayoutSubviews with a transient
+# view size (e.g. 1522x355 on a 1133x744 iPad) while the window/scene bounds
+# are already in their final state. Feeding that value to SDL leaves the
+# viewport isolated to a tiny area because no further layout pass arrives.
+# Ignore transient sizes during the rotation, then resynchronize the view with
+# the final window bounds when the transition completes.
+set(rotation_guard_old [==[- (void)viewDidLayoutSubviews
+{
+    const CGSize size = self.view.bounds.size;
+    int w = (int) size.width;
+    int h = (int) size.height;
+
+    SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, w, h);
+}]==])
+set(rotation_guard_new [==[- (void)viewDidLayoutSubviews
+{
+    const CGSize size = self.view.bounds.size;
+    int w = (int) size.width;
+    int h = (int) size.height;
+
+    SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
+    UIWindow *uiwindow = data ? data.uiwindow : nil;
+    if (rotatingOrientation && uiwindow &&
+        (w != (int)uiwindow.bounds.size.width || h != (int)uiwindow.bounds.size.height)) {
+        return;
+    }
+    SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, w, h);
+}]==])
+patch_file_checked("src/video/uikit/SDL_uikitviewcontroller.m" "${rotation_guard_old}" "${rotation_guard_new}" "SDL transient rotation size guard")
+
+set(rotation_resync_old [==[    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {}
+                                 completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        self->rotatingOrientation = NO;
+    }];]==])
+set(rotation_resync_new [==[    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {}
+                                 completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        self->rotatingOrientation = NO;
+        UIWindow *uiwindow = self.view.window;
+        if (uiwindow) {
+            CGRect bounds = uiwindow.bounds;
+            if (bounds.size.width > 0 && bounds.size.height > 0) {
+                self.view.frame = bounds;
+                [self.view setNeedsLayout];
+                [self.view layoutIfNeeded];
+                SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED,
+                                    (int)bounds.size.width, (int)bounds.size.height);
+            }
+        }
+    }];]==])
+patch_file_checked("src/video/uikit/SDL_uikitviewcontroller.m" "${rotation_resync_old}" "${rotation_resync_new}" "SDL UIKit rotation completion resync")

@@ -181,7 +181,26 @@ int main(void) {
             modes = uikit_path.with_name('SDL_uikitmodes.m')
             modes.write_text('            CFRelease(SDL_GetDisplayDriverData(i));\n            SDL_DelVideoDisplay(i);')
             controller = uikit_path.with_name('SDL_uikitviewcontroller.m')
-            controller.write_text("""    BOOL shouldStartTextInput = NO;
+            controller.write_text("""- (void)viewDidLayoutSubviews
+{
+    const CGSize size = self.view.bounds.size;
+    int w = (int) size.width;
+    int h = (int) size.height;
+
+    SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, w, h);
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator
+{
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    rotatingOrientation = YES;
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {}
+                                 completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        self->rotatingOrientation = NO;
+    }];
+}
+
+    BOOL shouldStartTextInput = NO;
 
     if (!SDL_IsTextInputActive() && !hidingKeyboard && !rotatingOrientation) {
         shouldStartTextInput = YES;
@@ -193,6 +212,10 @@ int main(void) {
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertIn('SDL_GetDisplay(i)->driverdata = NULL;', modes.read_text())
             self.assertNotIn("SDL_StartTextInput();", controller.read_text())
+            controller_patched = controller.read_text()
+            self.assertIn('if (rotatingOrientation && uiwindow &&', controller_patched)
+            self.assertIn('self.view.frame = bounds;', controller_patched)
+            self.assertIn('(int)bounds.size.width, (int)bounds.size.height);', controller_patched)
             video_patched = video_path.read_text()
             uikit_patched = uikit_path.read_text()
             self.assertIn('SDL_strcmp(_this->name, "uikit") != 0', video_patched)
