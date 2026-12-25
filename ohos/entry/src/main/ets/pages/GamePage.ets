@@ -5,7 +5,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import alicehub, { LaunchConfig } from 'libalicehub_ohos.so';
-import { contrastOnColor } from '../model/Theme';
+import { contrastOnColor, resolveActivePalette, ThemePalette } from '../model/Theme';
 import {
   clonePerGameSettings,
   EngineLaunchBundle,
@@ -21,6 +21,7 @@ import { httpRequestRawBytes } from '../services/HttpUtil';
 import { SettingsService } from '../services/SettingsService';
 import { InGameOverlay, OverlayPage } from '../overlay/InGameOverlay';
 import { VirtualGamepadOverlay } from '../overlay/VirtualGamepadOverlay';
+import { AppLockOverlay } from '../components/PrivacyDialog';
 
 const LOG_DOMAIN: number = 0xA11C;
 const LOG_TAG: string = 'AliceHubGamePage';
@@ -141,6 +142,11 @@ struct GamePage {
   @State safeRightVp: number = 0;
   @State safeBottomVp: number = 0;
   @State safeLeftVp: number = 0;
+  @StorageProp('alicehub_color_mode') colorMode: number = 0;
+  @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
+  @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
+  @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
+  @StorageProp('alicehub_privacy_locked') privacyLocked: boolean = false;
 
   private parsedArgs: string[] = [];
   private parsedEnv: Record<string, string> = {};
@@ -285,6 +291,9 @@ struct GamePage {
   }
 
   onBackPress(): boolean {
+    if (this.privacyLocked) {
+      return true;
+    }
     if (this.isExiting) {
       return true;
     }
@@ -1283,6 +1292,17 @@ struct GamePage {
         .backgroundColor('#B3000000')
         .hitTestBehavior(HitTestMode.Default)
         .onClick(() => {})
+      }
+
+      if (this.privacyLocked) {
+        AppLockOverlay({
+          themePalette: resolveActivePalette(
+            this.colorMode,
+            this.themeMode,
+            this.colorPalette,
+            this.customPaletteColor
+          )
+        })
       }
     }
     .width('100%')

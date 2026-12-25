@@ -42,6 +42,7 @@ import {
   CardDivider,
   TonalIconBox
 } from '../components/AndroidUiKit';
+import { AppLockOverlay } from '../components/PrivacyDialog';
 
 interface SortOption {
   key: CatalogSort;
@@ -231,6 +232,7 @@ struct CachedGameIcon {
 struct Index {
   @State private screenInset: number = 16;
   @StorageProp('alicehub_color_mode') colorMode: number = 0;
+  @StorageProp('alicehub_privacy_locked') privacyLocked: boolean = false;
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
@@ -340,6 +342,9 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.privacyLocked) {
+      return true;
+    }
     if (this.importing) {
       this.cancelActiveImport();
       return true;
@@ -1297,6 +1302,12 @@ struct Index {
         .width('100%')
         .height('100%')
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      }
+
+      if (this.privacyLocked) {
+        AppLockOverlay({
+          themePalette: this.palette()
+        })
       }
     }
     .width('100%')

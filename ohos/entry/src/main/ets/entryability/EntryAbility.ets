@@ -8,6 +8,7 @@ import pointer from '@ohos.multimodalInput.pointer';
 import sdl from 'libSDL3.so';
 import alicehub from 'libalicehub_ohos.so';
 import { SettingsService } from '../services/SettingsService';
+import { PrivacyService } from '../services/PrivacyService';
 import { CatalogService } from '../services/CatalogService';
 import { IconCacheService } from '../services/IconCacheService';
 import { resolveActivePalette, ThemePalette } from '../model/Theme';
@@ -36,6 +37,7 @@ export default class EntryAbility extends UIAbility {
     const initialMode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
     AppStorage.setOrCreate<number>('alicehub_color_mode', initialMode);
     SettingsService.getInstance().ensureInit(this.context);
+    PrivacyService.getInstance().initializeOnLaunch();
 
     try {
       sdl.provideArkTSObjects(
@@ -71,6 +73,7 @@ export default class EntryAbility extends UIAbility {
     }
     const mode: number = this.context.config.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
     this.applySystemBarStyle(win, mode);
+    PrivacyService.getInstance().applySecureScreen(win);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -116,6 +119,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onForeground');
     AppStorage.setOrCreate<boolean>('alicehub_app_foreground', true);
+    PrivacyService.getInstance().onAppForeground();
     try {
       CatalogService.getInstance().notifyIconViewsVisible();
     } catch (_err) {
@@ -136,6 +140,7 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onBackground');
     AppStorage.setOrCreate<boolean>('alicehub_app_foreground', false);
+    PrivacyService.getInstance().onAppBackground();
     try {
       sdl.onBackground();
     } catch (_err) {

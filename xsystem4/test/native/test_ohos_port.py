@@ -2096,6 +2096,26 @@ int main(void) {{
             self.assertTrue(engine_fgs.isdisjoint(other_fgs), f"{mode_name} engine fg must not collide with status/warning")
             self.assertTrue(engine_bgs.isdisjoint(other_bgs), f"{mode_name} engine bg must not collide with status/warning")
 
+    def test_privacy_popup_secure_screen_and_pattern_app_lock(self):
+        module_json = (OHOS_DIR / "entry/src/main/module.json5").read_text(encoding="utf-8")
+        self.assertIn("ohos.permission.PRIVACY_WINDOW", module_json)
+
+        privacy_svc = (OHOS_DIR / "entry/src/main/ets/services/PrivacyService.ets").read_text(encoding="utf-8")
+        self.assertIn("setWindowPrivacyMode", privacy_svc)
+        self.assertIn("PRIVACY_LOCKED_STORAGE_KEY", privacy_svc)
+
+        privacy_dlg = (OHOS_DIR / "entry/src/main/ets/components/PrivacyDialog.ets").read_text(encoding="utf-8")
+        self.assertIn("安全屏幕", privacy_dlg)
+        self.assertIn("应用锁", privacy_dlg)
+        self.assertNotIn("隐藏通知内容", privacy_dlg)
+        self.assertNotIn("HitTestMode.Block", privacy_dlg)
+        self.assertIn("PatternLock(", privacy_dlg)
+
+        for page_name in ("Index.ets", "GameDetailPage.ets", "GamePage.ets", "SettingsPage.ets", "Rance10UidPage.ets"):
+            page_src = (OHOS_DIR / "entry/src/main/ets/pages" / page_name).read_text(encoding="utf-8")
+            self.assertIn("AppLockOverlay", page_src, f"{page_name} must mount AppLockOverlay")
+            self.assertIn("this.privacyLocked", page_src, f"{page_name} must track privacyLocked state")
+
 
 if __name__ == "__main__":
     unittest.main()

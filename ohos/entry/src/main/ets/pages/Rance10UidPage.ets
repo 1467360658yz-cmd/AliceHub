@@ -20,6 +20,7 @@ import {
   StatusChip,
   TonalIconBox
 } from '../components/AndroidUiKit';
+import { AppLockOverlay } from '../components/PrivacyDialog';
 
 export interface Rance10UidPageParams {
   dirPath?: string;
@@ -36,6 +37,7 @@ struct Rance10UidPage {
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
+  @StorageProp('alicehub_privacy_locked') privacyLocked: boolean = false;
 
   @State private dirPath: string = '';
   @State private dirName: string = '';
@@ -217,9 +219,14 @@ struct Rance10UidPage {
     });
   }
 
+  onBackPress(): boolean {
+    return this.privacyLocked;
+  }
+
   build() {
-    Column() {
-      AndroidTopBar({
+    Stack() {
+      Column() {
+        AndroidTopBar({
         titleText: 'MOD UID 管理',
         palette: this.palette(),
         screenInset: $screenInset,
@@ -455,5 +462,14 @@ struct Rance10UidPage {
     .height('100%')
     .backgroundColor(this.palette().background)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+
+      if (this.privacyLocked) {
+        AppLockOverlay({
+          themePalette: this.palette()
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }

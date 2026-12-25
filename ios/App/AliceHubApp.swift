@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UITableView.appearance().backgroundColor = UIColor(HubTheme.background)
         UITableViewCell.appearance().backgroundColor = UIColor(HubTheme.surface)
+        HubPrivacyWindowController.shared.install()
         ModifierBridge.onCleanScreenshotSaved = { path in
             Self.saveScreenshotToPhotosIfConfigured(path: path)
         }
@@ -630,6 +631,7 @@ struct AliceHubApp: App {
 
 private struct AliceHubRootView: View {
     @AppStorage(OnboardingSettings.completeKey) private var onboardingComplete = false
+    @ObservedObject private var privacyStore = HubPrivacyStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingOpenURL: URL?
 
@@ -638,25 +640,28 @@ private struct AliceHubRootView: View {
     }
 
     var body: some View {
-        Group {
-            if shouldShowOnboarding {
-                OnboardingView { onlineEnabled in
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                        OnboardingSettings.complete(
-                            onlineInstallEnabled: onlineEnabled,
-                            onlineInstallKey: OnlineInstall.storageKey
-                        )
-                        onboardingComplete = true
+        HubSecureRootContainer(isSecure: privacyStore.secureScreenEnabled) {
+            Group {
+                if shouldShowOnboarding {
+                    OnboardingView { onlineEnabled in
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                            OnboardingSettings.complete(
+                                onlineInstallEnabled: onlineEnabled,
+                                onlineInstallKey: OnlineInstall.storageKey
+                            )
+                            onboardingComplete = true
+                        }
                     }
+                } else {
+                    LauncherView(pendingOpenURL: $pendingOpenURL)
                 }
-            } else {
-                LauncherView(pendingOpenURL: $pendingOpenURL)
+            }
+            .onOpenURL { url in
+                if url.isFileURL && ArchiveExtractor.isSupportedArchiveName(url.lastPathComponent) {
+                    pendingOpenURL = url
+                }
             }
         }
-        .onOpenURL { url in
-            if url.isFileURL && ArchiveExtractor.isSupportedArchiveName(url.lastPathComponent) {
-                pendingOpenURL = url
-            }
-        }
+        .ignoresSafeArea()
     }
 }

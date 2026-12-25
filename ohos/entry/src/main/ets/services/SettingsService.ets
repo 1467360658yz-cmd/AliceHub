@@ -63,6 +63,10 @@ interface RawGlobalSettings {
   defaultSort?: string;
   defaultHomeFilter?: string;
   keepScreenOn?: boolean;
+  privacySecureScreen?: boolean;
+  privacyAppLockEnabled?: boolean;
+  privacyPatternSalt?: string;
+  privacyPatternHash?: string;
   onlineDisclaimerAgreed?: boolean;
   onlineInstallEnabled?: boolean;
   autoCheckUpdates?: boolean;
@@ -435,6 +439,10 @@ export class SettingsService {
         defaultSort: normalizeCatalogSort(parsed.defaultSort),
         defaultHomeFilter: normalizeCatalogFilter(parsed.defaultHomeFilter),
         keepScreenOn: parsed.keepScreenOn !== undefined ? parsed.keepScreenOn === true : defaults.keepScreenOn,
+        privacySecureScreen: parsed.privacySecureScreen === true,
+        privacyAppLockEnabled: parsed.privacyAppLockEnabled === true,
+        privacyPatternSalt: typeof parsed.privacyPatternSalt === 'string' ? parsed.privacyPatternSalt.trim() : '',
+        privacyPatternHash: typeof parsed.privacyPatternHash === 'string' ? parsed.privacyPatternHash.trim() : '',
         onlineDisclaimerAgreed: onlineEnabled,
         onlineInstallEnabled: onlineEnabled,
         autoCheckUpdates: parsed.autoCheckUpdates !== undefined ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,

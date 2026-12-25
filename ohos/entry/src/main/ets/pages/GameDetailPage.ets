@@ -73,6 +73,7 @@ import { AiTranslateSheet } from '../components/AiTranslateSheet';
 import { GamepadSettingsSheet } from '../components/GamepadSettingsSheet';
 import { Rance10SaveEditorSheet } from '../components/Rance10SaveEditorSheet';
 import { WebDavSettingsSheet } from '../components/WebDavSettingsSheet';
+import { AppLockOverlay } from '../components/PrivacyDialog';
 
 interface EncodingOption {
   key: TextEncoding;
@@ -95,6 +96,7 @@ const SPEED_QUICK_PRESETS: number[] = [100, 150, 200, 300];
 struct GameDetailPage {
   @State private screenInset: number = 16;
   @StorageProp('alicehub_color_mode') colorMode: number = 0;
+  @StorageProp('alicehub_privacy_locked') privacyLocked: boolean = false;
   @StorageProp('alicehub_theme_mode') themeMode: string = 'auto';
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
@@ -388,6 +390,9 @@ struct GameDetailPage {
   }
 
   onBackPress(): boolean {
+    if (this.privacyLocked) {
+      return true;
+    }
     if (this.showModifierDialog) {
       this.showModifierDialog = false;
       return true;
@@ -2906,6 +2911,12 @@ struct GameDetailPage {
         .width('100%')
         .height('100%')
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      }
+
+      if (this.privacyLocked) {
+        AppLockOverlay({
+          themePalette: this.palette()
+        })
       }
     }
     .width('100%')

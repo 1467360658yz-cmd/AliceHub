@@ -27,6 +27,7 @@ import {
   ThemePalette
 } from '../model/Theme';
 import { SettingsService } from '../services/SettingsService';
+import { PrivacyService } from '../services/PrivacyService';
 import { GameStorageService } from '../services/GameStorageService';
 import { AiTranslateService } from '../services/AiTranslateService';
 import { UpdateCheckService } from '../services/UpdateCheckService';
@@ -45,6 +46,7 @@ import {
 } from '../components/AndroidUiKit';
 import { AiTranslateSheet } from '../components/AiTranslateSheet';
 import { WebDavSettingsSheet } from '../components/WebDavSettingsSheet';
+import { AppLockOverlay, PrivacySettingsModal } from '../components/PrivacyDialog';
 
 interface ThemeModeOption {
   key: ThemeMode;
@@ -124,6 +126,7 @@ struct SettingsPage {
   @StorageProp('alicehub_color_palette') colorPalette: string = 'indigo';
   @StorageProp('alicehub_custom_palette_color') customPaletteColor: string = '#D84374';
   @StorageProp('alicehub_settings_rev') settingsRev: number = 0;
+  @StorageProp('alicehub_privacy_locked') privacyLocked: boolean = false;
 
   @State private settings: GlobalSettings = createDefaultGlobalSettings();
   @State private gamesSizeBytes: number = 0;
@@ -149,6 +152,8 @@ struct SettingsPage {
   @State private onlineInstallToggleRev: number = 0;
   @State private showAiSheet: boolean = false;
   @State private showWebDavSheet: boolean = false;
+  @State private showPrivacyModal: boolean = false;
+  @State private privacySummary: string = '未开启';
   @State private showLicensesDialog: boolean = false;
   @State private showAboutDialog: boolean = false;
 
@@ -182,6 +187,14 @@ struct SettingsPage {
   }
 
   onBackPress(): boolean {
+    if (this.privacyLocked) {
+      return true;
+    }
+    if (this.showPrivacyModal) {
+      this.showPrivacyModal = false;
+      this.reloadData();
+      return true;
+    }
     if (this.updatingStorage) {
       promptAction.showToast({ message: '正在准备储存目录，请稍候' });
       return true;
@@ -220,6 +233,7 @@ struct SettingsPage {
     this.settings = SettingsService.getInstance().getGlobalSettings();
     this.concurrencyDraft = this.settings.downloadConcurrency;
     this.onlineInstallToggleOn = this.settings.onlineInstallEnabled;
+    this.privacySummary = PrivacyService.getInstance().formatSummary();
     this.refreshStorageLocationDisplay();
     this.refreshStorageStats();
   }
@@ -708,6 +722,18 @@ struct SettingsPage {
                 palette: this.palette(),
                 onRowClick: () => {
                   this.activePicker = 'filter';
+                }
+              })
+
+              CardDivider({ palette: this.palette() })
+
+              ActionRowItem({
+                iconRes: $r('app.media.ic_privacy_lock'),
+                rowTitle: '隐私设置',
+                rowValue: this.privacySummary,
+                palette: this.palette(),
+                onRowClick: () => {
+                  this.showPrivacyModal = true;
                 }
               })
             }
@@ -1826,6 +1852,25 @@ struct SettingsPage {
           onConfigSaved: () => {
             this.reloadData();
           }
+        })
+      }
+
+      if (this.showPrivacyModal) {
+        PrivacySettingsModal({
+          themePalette: this.palette(),
+          onCloseModal: () => {
+            this.showPrivacyModal = false;
+            this.reloadData();
+          },
+          onPrivacyChanged: () => {
+            this.privacySummary = PrivacyService.getInstance().formatSummary();
+          }
+        })
+      }
+
+      if (this.privacyLocked) {
+        AppLockOverlay({
+          themePalette: this.palette()
         })
       }
     }

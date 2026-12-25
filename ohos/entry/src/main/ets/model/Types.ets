@@ -181,6 +181,10 @@ export interface GlobalSettings {
   defaultSort: CatalogSort;
   defaultHomeFilter: CatalogFilter;
   keepScreenOn: boolean;
+  privacySecureScreen: boolean;
+  privacyAppLockEnabled: boolean;
+  privacyPatternSalt: string;
+  privacyPatternHash: string;
   onlineDisclaimerAgreed: boolean;
   onlineInstallEnabled: boolean;
   autoCheckUpdates: boolean;
@@ -549,6 +553,10 @@ export function createDefaultGlobalSettings(): GlobalSettings {
     defaultSort: 'default',
     defaultHomeFilter: 'all',
     keepScreenOn: true,
+    privacySecureScreen: false,
+    privacyAppLockEnabled: false,
+    privacyPatternSalt: '',
+    privacyPatternHash: '',
     onlineDisclaimerAgreed: false,
     onlineInstallEnabled: false,
     autoCheckUpdates: true,
@@ -587,6 +595,10 @@ export function cloneGlobalSettings(src: GlobalSettings): GlobalSettings {
     defaultSort: src.defaultSort,
     defaultHomeFilter: src.defaultHomeFilter,
     keepScreenOn: src.keepScreenOn,
+    privacySecureScreen: src.privacySecureScreen === true,
+    privacyAppLockEnabled: src.privacyAppLockEnabled === true,
+    privacyPatternSalt: src.privacyPatternSalt !== undefined ? src.privacyPatternSalt : '',
+    privacyPatternHash: src.privacyPatternHash !== undefined ? src.privacyPatternHash : '',
     onlineDisclaimerAgreed: src.onlineDisclaimerAgreed,
     onlineInstallEnabled: src.onlineInstallEnabled,
     autoCheckUpdates: src.autoCheckUpdates,

@@ -129,6 +129,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_sort, accent))
         findViewById<ImageView>(R.id.icon_settings_default_home)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_home, accent))
+        findViewById<ImageView>(R.id.icon_settings_privacy)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_privacy_lock, accent))
         findViewById<ImageView>(R.id.icon_settings_online)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
@@ -177,6 +179,13 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_default_home).setOnClickListener {
             showDefaultHomeDialog()
+        }
+        findViewById<View>(R.id.row_settings_privacy).setOnClickListener {
+            PrivacySettingsDialog.show(
+                activity = this,
+                onChanged = { refreshPrivacyLabel() },
+                onTrackDialog = { trackDialog(it) }
+            )
         }
         findViewById<View>(R.id.row_settings_online_install).setOnClickListener {
             onOnlineInstallClicked()
@@ -648,6 +657,7 @@ class SettingsActivity : ThemedActivity() {
         findViewById<TextView>(R.id.value_settings_default_home).text = defaultHomeLabel
         findViewById<View>(R.id.row_settings_default_home).contentDescription =
             getString(R.string.settings_default_home) + ", " + defaultHomeLabel
+        refreshPrivacyLabel()
         val lang = AppSettings.getLanguageMode(this)
         findViewById<TextView>(R.id.value_settings_language).text = when (lang) {
             AppSettings.LANG_ZH -> getString(R.string.lang_zh)
@@ -676,6 +686,13 @@ class SettingsActivity : ThemedActivity() {
             else -> GamepadBridge.tr(this, "已关闭", "OFF", "OFF")
         }
         refreshCacheSizeAsync()
+    }
+
+    private fun refreshPrivacyLabel() {
+        val summary = PrivacyPreferences.formatSummary(this)
+        findViewById<TextView>(R.id.value_settings_privacy)?.text = summary
+        findViewById<View>(R.id.row_settings_privacy)?.contentDescription =
+            getString(R.string.settings_privacy) + ", " + summary
     }
 
     private fun refreshUpdateNowLabel() {

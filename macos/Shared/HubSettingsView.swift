@@ -16,6 +16,8 @@ struct HubSettingsView: View {
     @AppStorage(HubTargetFps.storageKey) private var targetFpsRaw = HubTargetFps.auto.rawValue
 #if os(iOS)
     @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
+    @ObservedObject private var privacyStore = HubPrivacyStore.shared
+    @State private var showingPrivacyPopup = false
 #endif
 #if !os(macOS)
     @AppStorage("hub.longPressCtrl") private var longPressCtrl = false
@@ -199,6 +201,22 @@ struct HubSettingsView: View {
                             Text(localized(filter.title)).tag(filter)
                         }
                     }
+#if os(iOS)
+                    Button { showingPrivacyPopup = true } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "lock.shield").font(.system(size: 18, weight: .medium))
+                                .foregroundColor(HubTheme.primary)
+                                .frame(width: 42, height: 42).background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("隐私设置").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
+                            Spacer(minLength: 8)
+                            Text(privacyStore.statusSummary(localized: localized))
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(HubTheme.secondary)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+#endif
                 }.listRowBackground(HubTheme.surface)
                 Section("显示与性能") {
                     Picker("目标帧率", selection: Binding(
@@ -377,6 +395,15 @@ struct HubSettingsView: View {
             .alert("存档同步", isPresented: Binding(get: { syncMessage != nil }, set: { if !$0 { syncMessage = nil } })) {
                 Button("好", role: .cancel) { syncMessage = nil }
             } message: { Text(syncMessage ?? "") }
+#if os(iOS)
+            .overlay {
+                if showingPrivacyPopup {
+                    HubPrivacySettingsPopup {
+                        showingPrivacyPopup = false
+                    }
+                }
+            }
+#endif
             .task {
                 refreshWebDavStatus()
                 guard SaveSyncFolder.isConfigured else { syncFolder = nil; return }
